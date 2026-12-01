@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Vet, Test & Cross-Build
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run tests
+        run: go test -count=1 ./...
+
+      - name: Build Windows (amd64)
+        shell: pwsh
+        run: |
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -ldflags="-s -w -H=windowsgui" -o dist/mdmygo-windows-amd64.exe ./cmd/mdmygo
+
+      - name: Cross-build macOS (arm64)
+        shell: pwsh
+        run: |
+          $env:GOOS = "darwin"
+          $env:GOARCH = "arm64"
+          go build -ldflags="-s -w" -o dist/mdmygo-darwin-arm64 ./cmd/mdmygo
+
+      - name: Cross-build Linux (amd64)
+        shell: pwsh
+        run: |
+          $env:GOOS = "linux"
+          $env:GOARCH = "amd64"
+          go build -ldflags="-s -w" -o dist/mdmygo-linux-amd64 ./cmd/mdmygo

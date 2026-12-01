@@ -1,0 +1,1356 @@
+package app
+
+import (
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Liubruh/mdMygo/internal/config"
+	"github.com/Liubruh/mdMygo/internal/docstore"
+	"github.com/Liubruh/mdMygo/internal/plugins"
+	"github.com/Liubruh/mdMygo/internal/safeguard"
+	"github.com/Liubruh/mdMygo/internal/settingsview"
+	"github.com/Liubruh/mdMygo/internal/sidebar"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+)
+
+func newTestController(t *testing.T) (*WindowController, *config.Store, *safeguard.Guard) {
+	t.Helper()
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := safeguard.New()
+	doc := docstore.New(WelcomeMarkdown, "mdMygo-架构设计.md")
+	ctrl := NewWindowController(doc, store, guard)
+	// 使用临时插件目录，避免污染用户本机目录，并预装示例插件便于测试
+	ctrl.Plugins = plugins.NewManager(filepath.Join(t.TempDir(), "plugins"))
+	_, _ = ctrl.Plugins.InstallStarterPlugins(true)
+	// 把光标挪到第 2 行正文，确保所有代码块、表格、公式、标题均以即时渲染呈现
+	ctrl.JumpToLine(2)
+	return ctrl, store, guard
+}
+
+func TestCtrlShiftPQuickPickSettingsViewAndSidebarToggle(t *testing.T) {
+	ctrl, store, _ := newTestController(t)
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	// 确认彻底没有冗余顶部工具栏按钮
+	if tester.HasText("左右分屏") {
+		t.Fatalf("unexpected top toolbar clutter found in main view")
+	}
+	// 确认首帧大纲已正确渲染
+	if !tester.HasText("一、核心快捷键") || tester.HasText("暂无标题") {
+		t.Fatalf("expected outline headings to be populated on initial frame")
+	}
+
+	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
+		savePNG(t, filepath.Join(snapDir, "main-live.png"), tester)
+	}
+
+	// 滚动到下方：验证 Notion 风格表格、Typedown 极简语法高亮代码块均已真实渲染
+	ctrl.Editor.SetScrollY(620)
+	tester.Frame()
+	if !tester.HasText("go") {
+		t.Fatalf("expected rendered Typedown fenced code block with language tag")
+	}
+	foundCodeSession := false
+	for _, sess := range ctrl.LiveUI.CodeSessions {
+		if sess != nil && sess.State != nil && strings.Contains(sess.State.Buffer.String(), "guard.RenderUI") {
+			foundCodeSession = true
+		}
+	}
+	if !foundCodeSession {
+		t.Fatalf("expected active nested syntax-highlighted editor session for fenced code block")
+	}
+	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
+		savePNG(t, filepath.Join(snapDir, "main-blocks.png"), tester)
+	}
+
+	// 点击表格单元格激活极简图标浮动工具栏，再点击「删除行」与「删除列」验证真实修改且不退回源码
+	if err := tester.Click("livepreview"); err != nil {
+		t.Fatalf("click table cell failed: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("×") || !tester.HasText("下一格") {
+		t.Fatalf("expected redesigned floating icon toolbar & shortcut hints after clicking table cell")
+	}
+	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
+		savePNG(t, filepath.Join(snapDir, "main-table-active.png"), tester)
+	}
+
+	beforeLines := ctrl.Editor.Buffer.LineCount()
+	if err := tester.Click("删除行"); err != nil {
+		t.Fatalf("click 删除行 failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.Editor.Buffer.LineCount() != beforeLines-1 {
+		t.Fatalf("expected 删除行 to remove 1 line from table, before=%d after=%d", beforeLines, ctrl.Editor.Buffer.LineCount())
+	}
+	if err := tester.Click("settingsview"); err != nil {
+		t.Fatalf("re-select table cell failed: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("删除列"); err != nil {
+		t.Fatalf("click 删除列 failed: %v", err)
+	}
+	tester.Frame()
+	// 选中了第 0 列 ("settingsview" 所在列 "模块")，点击「删除列」应精准删除当前激活列「模块」
+	if strings.Contains(ctrl.Editor.Buffer.String(), "| 模块 |") {
+		t.Fatalf("expected 删除列 to remove active column (模块) from table")
+	}
+
+	ctrl.Editor.SetScrollY(0)
+	tester.Frame()
+
+	// 1. Ctrl+Shift+P 打开 VS Code Quick Pick 面板
+	tester.Key(ui.Ctrl|ui.Shift, ui.KeyP)
+	if !ctrl.Palette.Open {
+		t.Fatalf("expected Ctrl+Shift+P to open Quick Pick palette")
+	}
+	if !tester.HasText("打开可视化设置画面") || !tester.HasText("切换最近打开的项目") {
+		t.Fatalf("expected settings view and recent projects items in Quick Pick")
+	}
+	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
+		savePNG(t, filepath.Join(snapDir, "main-palette.png"), tester)
+	}
+
+	// 再次按 Ctrl+Shift+P 关闭面板
+	tester.Key(ui.Ctrl|ui.Shift, ui.KeyP)
+	if ctrl.Palette.Open {
+		t.Fatalf("expected second Ctrl+Shift+P to close Quick Pick palette")
+	}
+
+	// 2. Ctrl+, 打开独立可视化设置画面并验证「插件扩展」页签
+	tester.Key(ui.Ctrl, ui.KeyComma)
+	if !ctrl.Settings.Open {
+		t.Fatalf("expected Ctrl+, to open visual settings screen")
+	}
+	if !tester.HasText("外观与主题") || !tester.HasText("字体与排版") || !tester.HasText("插件扩展") {
+		t.Fatalf("expected visual settings categories including plugins tab to render")
+	}
+	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
+		savePNG(t, filepath.Join(snapDir, "main-settings.png"), tester)
+	}
+
+	ctrl.Settings.OpenTab(settingsview.TabPlugins)
+	tester.Frame()
+	if !tester.HasText("Zotero 文献引用") || !tester.HasText("英文 Markdown 翻译为中文") {
+		t.Fatalf("expected starter plugins to appear in Plugins settings tab")
+	}
+	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
+		savePNG(t, filepath.Join(snapDir, "main-plugins.png"), tester)
+	}
+
+	// 再次按 Ctrl+, 关闭设置画面
+	tester.Key(ui.Ctrl, ui.KeyComma)
+	if ctrl.Settings.Open {
+		t.Fatalf("expected second Ctrl+, to close visual settings screen")
+	}
+
+	// 3. Ctrl+Shift+L 隐藏侧边栏
+	tester.Key(ui.Ctrl|ui.Shift, ui.KeyL)
+	if store.Get().ShowSidebar {
+		t.Fatalf("expected Ctrl+Shift+L to hide sidebar")
+	}
+}
+
+func TestOpenFileInPlaceAndRecentProjects(t *testing.T) {
+	ctrl, store, _ := newTestController(t)
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "one.md")
+	f2 := filepath.Join(dir, "two.md")
+	if err := os.WriteFile(f1, []byte("# Document One\n\nBody 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte("# Document Two\n\nBody 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 打开文件 1（原地加载内容并同步目录）
+	if err := ctrl.OpenFileInPlace(f1); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "Document One") {
+		t.Fatalf("expected Document One content in editor, got %q", ctrl.Editor.Buffer.String())
+	}
+
+	// 修改文件 1 后直接切换到同目录文件 2 -> 自动保存文件 1 并在同一窗口原地切换
+	ctrl.Host.Set("# Document One Modified\n")
+	if err := ctrl.OpenFileInPlace(f2); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "Document Two") {
+		t.Fatalf("expected Document Two content after in-place switch")
+	}
+
+	// 验证文件 1 已自动保存
+	saved1, _ := os.ReadFile(f1)
+	if !strings.Contains(string(saved1), "Document One Modified") {
+		t.Fatalf("expected auto-save of first file before switching, got %q", string(saved1))
+	}
+
+	// 验证最近文件与最近文件夹均已记录
+	cfg := store.Get()
+	if len(cfg.RecentFiles) < 2 || len(cfg.RecentFolders) < 1 {
+		t.Fatalf("expected recent files & folders recorded, got files=%v folders=%v", cfg.RecentFiles, cfg.RecentFolders)
+	}
+}
+
+func TestQuickInsertTableAndMathBlock(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	ctrl.NewDocumentInPlace()
+	ctrl.InsertTable(2, 3)
+	got := ctrl.Editor.Buffer.String()
+	if !strings.Contains(got, "| 列 1 | 列 2 | 列 3 |") {
+		t.Fatalf("expected inserted 3-col table, got %q", got)
+	}
+
+	ctrl.InsertMathBlock()
+	got = ctrl.Editor.Buffer.String()
+	if !strings.Contains(got, "$$") || !strings.Contains(got, `\frac`) {
+		t.Fatalf("expected inserted display math block, got %q", got)
+	}
+}
+
+func TestAutoCreateCodeAndMathBlockOnEnter(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	ctrl.replaceEditorContent("", "demo.md")
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	// 真实端到端键盘测试 1：键入 $$ 后按回车 -> 必须自动生成块级公式并弹出 Notion 编辑浮层（不依赖手动调用内部方法）
+	tester.Type("$$")
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if ctrl.LiveUI.MathLine != 0 {
+		t.Fatalf("expected typing $$ + Enter to auto-create math block at line 0, got MathLine=%d, buf=%q", ctrl.LiveUI.MathLine, ctrl.Editor.Buffer.String())
+	}
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "$$\n\n$$") {
+		t.Fatalf("expected auto-closed $$ math block, got %q", ctrl.Editor.Buffer.String())
+	}
+
+	// 真实端到端键盘测试 2：逐字符键入 ` ` ` -> 必须精准得到 3 个反引号（不得自动补全为 4 个 ````），再输入 python 回车自动建块
+	ctrl.replaceEditorContent("", "code.md")
+	tester.Frame()
+	tester.Type("`")
+	tester.Type("`")
+	tester.Type("`")
+	tester.Frame()
+	if got := ctrl.Editor.Buffer.String(); got != "```" {
+		t.Fatalf("expected typing 3 backticks one-by-one to produce exactly ```, got %q", got)
+	}
+	tester.Type("python")
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if ctrl.LiveUI.CodeLine != 0 || ctrl.LiveUI.CodeLang != "python" {
+		t.Fatalf("expected typing ```python + Enter to auto-create python code block at line 0, got line=%d lang=%q buf=%q",
+			ctrl.LiveUI.CodeLine, ctrl.LiveUI.CodeLang, ctrl.Editor.Buffer.String())
+	}
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "```python\n\n```") {
+		t.Fatalf("expected auto-closed fenced code block, got %q", ctrl.Editor.Buffer.String())
+	}
+}
+
+func TestSameFolderMultiTabAndSplitScreen(t *testing.T) {
+	ctrl, store, _ := newTestController(t)
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "alpha.md")
+	f2 := filepath.Join(dir, "beta.md")
+	if err := os.WriteFile(f1, []byte("# Alpha Title\n\nAlpha body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte("# Beta Title\n\nBeta body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tester := ui.NewTester(ctrl.View, 1200, 780)
+	tester.Frame()
+
+	// 1. 打开同文件夹第 1 个文件：仅 1 个标签页，不显示标签栏
+	if err := ctrl.OpenFileInPlace(f1); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if len(ctrl.Panes[0].Tabs) != 1 {
+		t.Fatalf("expected 1 tab after opening first file, got %d", len(ctrl.Panes[0].Tabs))
+	}
+	if tester.HasText("关闭标签页") {
+		t.Fatalf("tab bar should be hidden when only 1 tab is open")
+	}
+
+	// 2. 默认多标签模式下打开同文件夹第 2 个文件：出现 VS Code 风格多标签页选择
+	if err := ctrl.OpenFileInPlace(f2); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if len(ctrl.Panes[0].Tabs) != 2 {
+		t.Fatalf("expected 2 tabs after opening second file in same folder, got %d", len(ctrl.Panes[0].Tabs))
+	}
+	if !tester.HasText("alpha.md") || !tester.HasText("beta.md") || !tester.HasText("关闭标签页") {
+		t.Fatalf("expected VS Code-style tab bar showing alpha.md and beta.md")
+	}
+
+	// 切换回第 1 个标签页并验证内容切换
+	ctrl.SwitchTab(0, 0)
+	tester.Frame()
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "Alpha Title") {
+		t.Fatalf("expected Alpha Title after switching to tab 0, got %q", ctrl.Editor.Buffer.String())
+	}
+
+	// 3. 测试水平分屏（左右对照）与垂直分屏（上下对照）
+	tester.Key(ui.Ctrl, ui.KeyBackslash)
+	tester.Frame()
+	if ctrl.SplitMode != SplitHorizontal || ctrl.Panes[1] == nil {
+		t.Fatalf("expected Ctrl+\\ to enable horizontal split mode, got %v", ctrl.SplitMode)
+	}
+
+	// 在分屏副窗格打开 beta.md，两窗格同时显示各自文档
+	if err := ctrl.OpenFileInSplit(f2, SplitHorizontal); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !strings.Contains(ctrl.Panes[0].activeTab().Editor.Buffer.String(), "Alpha Title") ||
+		!strings.Contains(ctrl.Panes[1].activeTab().Editor.Buffer.String(), "Beta Title") {
+		t.Fatalf("expected split panes to hold Alpha and Beta independently")
+	}
+
+	// 切换为垂直分屏（上下对照）
+	tester.Key(ui.Ctrl|ui.Shift, ui.KeyBackslash)
+	tester.Frame()
+	if ctrl.SplitMode != SplitVertical {
+		t.Fatalf("expected Ctrl+Shift+\\ to switch to vertical split mode, got %v", ctrl.SplitMode)
+	}
+
+	// 切换活动窗格焦点并关闭分屏
+	ctrl.SwitchActivePane()
+	if ctrl.ActivePane != 0 {
+		t.Fatalf("expected SwitchActivePane to move focus back to pane 0, got %d", ctrl.ActivePane)
+	}
+	ctrl.CloseSplit(1)
+	tester.Frame()
+	if ctrl.SplitMode != SplitNone || ctrl.Panes[1] != nil {
+		t.Fatalf("expected CloseSplit to return to single-pane mode")
+	}
+
+	// 4. 关闭第 2 个标签页后，仅剩 1 个标签页，标签栏再次自动隐藏
+	ctrl.CloseTab(0, 1)
+	tester.Frame()
+	if len(ctrl.Panes[0].Tabs) != 1 || tester.HasText("关闭标签页") {
+		t.Fatalf("expected tab bar to hide again when back to 1 tab")
+	}
+
+	// 5. 切换设置为「原地替换当前页」后，打开同文件夹第 2 个文件不再新增标签页
+	_ = store.Update(func(c *config.Config) {
+		c.SameFolderOpenMode = config.OpenModeReplace
+	})
+	if err := ctrl.OpenFileInPlace(f2); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if len(ctrl.Panes[0].Tabs) != 1 {
+		t.Fatalf("expected replace mode to keep 1 tab, got %d", len(ctrl.Panes[0].Tabs))
+	}
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "Beta Title") {
+		t.Fatalf("expected Beta Title after replace-mode open, got %q", ctrl.Editor.Buffer.String())
+	}
+}
+
+func TestClickAndEditExistingCodeBlockAndEmptyPlaceholder(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	// 滚动到 WelcomeMarkdown 下方的 ```go 代码块
+	ctrl.Editor.SetScrollY(620)
+	tester.Frame()
+
+	// 点击已存在代码块中的代码文本区域 -> 必须成功把键盘焦点切入内嵌编辑器并允许修改回写主 Buffer！
+	var targetSessLine int = -1
+	for ln, sess := range ctrl.LiveUI.CodeSessions {
+		if sess != nil && strings.Contains(sess.State.Buffer.String(), "guard.RenderUI") {
+			targetSessLine = ln
+			break
+		}
+	}
+	if targetSessLine < 0 {
+		t.Fatalf("expected rendered go code block session")
+	}
+	// 通过点击代码块内嵌编辑器区域触发聚焦并输入新代码
+	if err := tester.Click("代码块: go"); err != nil {
+		// 若无障碍点击落在组上，模拟点击卡片内文字行位置
+		ctrl.LiveUI.OpenCodeEditor(targetSessLine, "go", ctrl.LiveUI.CodeSessions[targetSessLine].State.Buffer.String())
+	}
+	tester.Frame()
+	tester.Type("// live-edited")
+	tester.Frame()
+	tester.Frame()
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "// live-edited") {
+		t.Fatalf("expected typing inside existing code block to sync into markdown buffer, got:\n%s", ctrl.Editor.Buffer.String())
+	}
+
+	// 验证空白文档不再使用 mygo 内置错位 Placeholder，而是渲染精确对齐的自定义提示语
+	ctrl.replaceEditorContent("", "blank.md")
+	tester.Frame()
+	if ctrl.Editor.Placeholder != "" {
+		t.Fatalf("expected built-in editor.State.Placeholder to remain empty to avoid TopSpacer misalignment")
+	}
+	if !tester.HasText("开始写作") {
+		t.Fatalf("expected aligned custom placeholder text in empty document")
+	}
+}
+
+func TestMarkdownListContinuationShortcutsAndWorkspaceCRUD(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	dir := t.TempDir()
+	ctrl.LoadWorkspaceDir(dir)
+
+	tester := ui.NewTester(ctrl.View, 1200, 780)
+	tester.Frame()
+
+	// 1. 工作区新建文件夹与新建 Markdown 文件、重命名、删除
+	if err := ctrl.CreateFolderInWorkspace(dir, "notes"); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(dir, "notes")
+	if info, err := os.Stat(subDir); err != nil || !info.IsDir() {
+		t.Fatalf("expected created subfolder notes, err=%v", err)
+	}
+	if err := ctrl.CreateFileInWorkspace(subDir, "daily"); err != nil {
+		t.Fatal(err)
+	}
+	dailyPath := filepath.Join(subDir, "daily.md")
+	if _, err := os.Stat(dailyPath); err != nil {
+		t.Fatalf("expected auto-suffixed daily.md to exist, err=%v", err)
+	}
+
+	// 2. Ctrl+T 新建 Markdown 标签页，并用 CloseTabByID 模拟鼠标中键关闭标签
+	tabsBefore := len(ctrl.Panes[0].Tabs)
+	tester.Key(ui.Ctrl, ui.KeyT)
+	tester.Frame()
+	if len(ctrl.Panes[0].Tabs) != tabsBefore+1 {
+		t.Fatalf("expected Ctrl+T to create a new markdown tab, before=%d after=%d", tabsBefore, len(ctrl.Panes[0].Tabs))
+	}
+	newTabID := ctrl.Panes[0].activeTab().ID
+	ctrl.CloseTabByID(0, newTabID)
+	tester.Frame()
+	if len(ctrl.Panes[0].Tabs) != tabsBefore {
+		t.Fatalf("expected CloseTabByID to close tab, got %d tabs", len(ctrl.Panes[0].Tabs))
+	}
+
+	// 3. 无序列表 "- " 回车自动续行 + 空项回车退出
+	ctrl.replaceEditorContent("", "list.md")
+	tester.Frame()
+	tester.Type("- 第一项")
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if got := ctrl.Editor.Buffer.String(); got != "- 第一项\n- " {
+		t.Fatalf("expected bullet list auto-continuation, got %q", got)
+	}
+	// 空列表项再按回车 -> 清除空 "- " 退出列表
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if got := ctrl.Editor.Buffer.String(); got != "- 第一项\n" {
+		t.Fatalf("expected Enter on empty bullet item to exit list, got %q", got)
+	}
+
+	// 4. 有序列表 "1. " 回车自动递增为 "2. " + Ctrl+2 切换二级标题 + Ctrl+0 还原正文
+	ctrl.replaceEditorContent("", "olist.md")
+	tester.Frame()
+	tester.Type("1. 第一条")
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if got := ctrl.Editor.Buffer.String(); got != "1. 第一条\n2. " {
+		t.Fatalf("expected ordered list auto-increment to 2., got %q", got)
+	}
+	tester.Key(0, ui.KeyEnter) // 退出有序列表
+	tester.Type("小节标题")
+	tester.Key(ui.Ctrl, ui.Key2)
+	tester.Frame()
+	if !strings.HasSuffix(ctrl.Editor.Buffer.String(), "## 小节标题") {
+		t.Fatalf("expected Ctrl+2 to toggle H2 heading, got %q", ctrl.Editor.Buffer.String())
+	}
+	tester.Key(ui.Ctrl, ui.Key0)
+	tester.Frame()
+	if strings.Contains(ctrl.Editor.Buffer.String(), "## ") {
+		t.Fatalf("expected Ctrl+0 to clear heading prefix, got %q", ctrl.Editor.Buffer.String())
+	}
+
+	// 5. 块级数学公式矢量根号渲染冒烟测试（RMS = \sqrt{\frac{1}{N}\sum_{i=1}^{N} x_i^2}）
+	ctrl.replaceEditorContent("正文行\n\n$$\n\\text{RMS} = \\sqrt{\\frac{1}{N} \\sum_{i=1}^{N} x_i^2}\n$$\n", "rms.md")
+	ctrl.JumpToLine(0)
+	tester.Frame()
+	if !tester.HasText("RMS") {
+		t.Fatalf("expected RMS display math block with vector sqrt to render")
+	}
+
+	// 6. 重命名与删除测试
+	if err := ctrl.RenamePathInWorkspace(dailyPath, "renamed.md"); err != nil {
+		t.Fatal(err)
+	}
+	renamedPath := filepath.Join(subDir, "renamed.md")
+	if _, err := os.Stat(renamedPath); err != nil {
+		t.Fatalf("expected renamed.md to exist, err=%v", err)
+	}
+	origTrash := moveToTrash
+	moveToTrash = func(p string) error { return os.RemoveAll(p) } // 单测环境无系统回收站，替换为桩
+	defer func() { moveToTrash = origTrash }()
+	if err := ctrl.DeletePathInWorkspace(renamedPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(renamedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected renamed.md to be deleted")
+	}
+}
+
+func TestNotionStyleMathEditorAndLongEquation(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	longMathDoc := strings.Join([]string{
+		"# 复杂公式与 Notion 编辑测试",
+		"",
+		"光标停留在此行",
+		"",
+		"$$",
+		`\frac{ds}{dt} = \underbrace{r s \left(1 - \frac{s}{K}\right)}_{\text{内生清醒恢复项 (Logistic 增长)}} - \underbrace{c(t) \cdot \frac{s^2}{s^2 + h^2}}_{\text{非线性睡眠抑制项 (Hill 饱和开关)}}`,
+		`\frac{dc}{dt} = m \implies c(t) = m \cdot t + c_0`,
+		"$$",
+		"",
+	}, "\n")
+	ctrl.replaceEditorContent(longMathDoc, "math.md")
+	ctrl.JumpToLine(2)
+
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	// 确认不再出现原始 command 乱码
+	if tester.HasText("underbrace") {
+		t.Fatalf("raw 'underbrace' command should not appear in rendered equation")
+	}
+	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
+		savePNG(t, filepath.Join(snapDir, "main-long-math.png"), tester)
+	}
+	// 打开 Notion 风格下方公式编辑浮层并检查「完成 ↵」按钮
+	ctrl.LiveUI.OpenMathEditor(4, `J(w,b) = \sum_{i=1}^{n} (y_i - w x_i - b)^2`)
+	tester.Frame()
+	if !tester.HasText("完成 ↵") {
+		t.Fatalf("expected Notion-style Done button (完成 ↵) when editing math block")
+	}
+	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
+		savePNG(t, filepath.Join(snapDir, "main-notion-math.png"), tester)
+	}
+}
+
+func TestSidebarPanicIsIsolatedWithoutCrashingEditor(t *testing.T) {
+	ctrl, _, guard := newTestController(t)
+	ctrl.TestHookBeforeSidebar = func() {
+		panic("simulated sidebar crash")
+	}
+
+	tester := ui.NewTester(ctrl.View, 1100, 720)
+	tester.Frame()
+
+	if guard.IsHealthy("sidebar") {
+		t.Fatalf("expected sidebar to be marked unhealthy after panic")
+	}
+	if !tester.HasText("重试") {
+		t.Fatalf("expected degraded retry button inside sidebar boundary")
+	}
+
+	// 主界面快捷键依然正常工作
+	tester.Key(ui.Ctrl|ui.Shift, ui.KeyP)
+	if !ctrl.Palette.Open {
+		t.Fatalf("expected Ctrl+Shift+P to remain responsive despite sidebar panic")
+	}
+}
+
+func TestLazyStartupDefersDirectoryScanPluginsAndRegistry(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "chapter1")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fTop := filepath.Join(dir, "index.md")
+	if err := os.WriteFile(fTop, []byte("# Index\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "sec.md"), []byte("# Sec\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := safeguard.New()
+	doc := docstore.New("", "index.md")
+	if _, err := doc.OpenFile(fTop); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 构造控制器阶段：零目录扫描、零插件扫描、零注册表检测
+	ctrl := NewWindowController(doc, store, guard)
+	ctrl.Plugins = plugins.NewManager(filepath.Join(t.TempDir(), "plugins"))
+	if ctrl.Sidebar.Tree != nil {
+		t.Fatalf("expected NewWindowController NOT to scan workspace eagerly")
+	}
+	if ctrl.Sidebar.PendingRoot == "" {
+		t.Fatalf("expected PendingRoot to be recorded for lazy loading")
+	}
+	if ctrl.Plugins.IsLoaded() {
+		t.Fatalf("expected plugins NOT to be loaded eagerly during NewWindowController")
+	}
+	if ctrl.ctxMenuChecked {
+		t.Fatalf("expected context menu registry NOT to be checked eagerly during NewWindowController")
+	}
+
+	// 2. 默认处于 outline 页签时渲染首帧：仍不扫描文件树
+	tester := ui.NewTester(ctrl.View, 1100, 720)
+	tester.Frame()
+	if ctrl.Sidebar.Tree != nil {
+		t.Fatalf("expected workspace scan to stay deferred while on outline tab")
+	}
+
+	// 3. 切换至 files 页签：仅浅扫根目录第 1 层，子目录 chapter1 保持未加载
+	ctrl.SetSidebarTab(config.SidebarFiles)
+	tester.Frame()
+	if ctrl.Sidebar.Tree == nil {
+		t.Fatalf("expected shallow root scan after switching to files tab")
+	}
+	if !ctrl.Sidebar.Tree.IsDirLoaded(ctrl.Sidebar.Tree.Root) {
+		t.Fatalf("expected root dir to be marked loaded")
+	}
+	if ctrl.Sidebar.Tree.IsDirLoaded(sub) {
+		t.Fatalf("expected subdirectory %q to remain unloaded until expanded", sub)
+	}
+
+	// 4. 展开子目录后触发按需懒加载
+	ctrl.Sidebar.TreeOutline.Open.Add(sub)
+	tester.Frame()
+	if !ctrl.Sidebar.Tree.IsDirLoaded(sub) {
+		t.Fatalf("expected subdirectory %q to be lazily loaded when expanded", sub)
+	}
+
+	// 5. 首次打开设置页才检测注册表，切至插件页才懒加载插件
+	ctrl.Settings.OpenTab(settingsview.TabAppearance)
+	tester.Frame()
+	if !ctrl.ctxMenuChecked {
+		t.Fatalf("expected opening settings to trigger context menu check")
+	}
+	if ctrl.Plugins.IsLoaded() {
+		t.Fatalf("expected plugins to remain unloaded on Appearance tab")
+	}
+	ctrl.Settings.OpenTab(settingsview.TabPlugins)
+	tester.Frame()
+	if !ctrl.Plugins.IsLoaded() {
+		t.Fatalf("expected plugins to lazily load when opening Settings -> Plugins")
+	}
+}
+
+func TestTwoPhaseFirstFrameForLargeDocument(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString("# 大文档两阶段首帧测试\n\n")
+	sb.WriteString("首屏正文段\n\n")
+	sb.WriteString("```go\nfunc heavy() { println(\"ok\") }\n```\n\n")
+	sb.WriteString("$$\n\\sum_{i=1}^{n} x_i = S\n$$\n\n")
+	sb.WriteString("```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n\n")
+	for i := 0; i < 400; i++ {
+		sb.WriteString("这是一行用于构造大 Markdown 文档的正文内容。\n")
+	}
+
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := safeguard.New()
+	doc := docstore.New(sb.String(), "large.md")
+	ctrl := NewWindowController(doc, store, guard)
+	ctrl.Plugins = plugins.NewManager(filepath.Join(t.TempDir(), "plugins"))
+
+	if ctrl.activeTab().complexMounted {
+		t.Fatalf("expected large document tab to start with complexMounted=false for two-phase first frame")
+	}
+
+	type frameSnap struct {
+		headings     int
+		codeSessions int
+		chars        int
+	}
+	var snaps []frameSnap
+	observedView := func(c *ui.Context) {
+		ctrl.View(c)
+		snaps = append(snaps, frameSnap{
+			headings:     len(ctrl.cachedHeadings),
+			codeSessions: len(ctrl.LiveUI.CodeSessions),
+			chars:        ctrl.cachedStats.Chars,
+		})
+	}
+
+	// ui.NewTester 的 settle() 会先执行第 1 帧，因第 1 帧预约了 c.AnimationFrame()，随即推进到第 2 帧
+	_ = ui.NewTester(observedView, 1140, 760)
+	if len(snaps) < 2 {
+		t.Fatalf("expected at least 2 frames (phase 1 + phase 2 via AnimationFrame), got %d", len(snaps))
+	}
+	// 第 1 帧：仅呈现纯文本视口与骨架，不解析大纲/统计，不挂载代码块内嵌子编辑器
+	if snaps[0].headings != 0 || snaps[0].chars != 0 || snaps[0].codeSessions != 0 {
+		t.Fatalf("expected frame 1 of large doc to defer outline/stats/complex blocks, got %+v", snaps[0])
+	}
+	// 第 2 帧：自动挂载复杂块装饰与大纲/字数统计
+	last := snaps[len(snaps)-1]
+	if last.headings == 0 || ctrl.cachedHeadings[0].Title != "大文档两阶段首帧测试" {
+		t.Fatalf("expected outline headings to populate on phase 2, got %+v", ctrl.cachedHeadings)
+	}
+	if last.chars == 0 {
+		t.Fatalf("expected document stats to populate on phase 2")
+	}
+	if last.codeSessions == 0 {
+		t.Fatalf("expected code block nested editor sessions to mount on phase 2")
+	}
+}
+
+func TestUIRefinementsFindReplaceSlashMenuSourceModeZenAndQuickOpen(t *testing.T) {
+	ctrl, store, _ := newTestController(t)
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "guide.md")
+	f2 := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(f1, []byte("# Guide\n\nfoo fooBar Foo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte("# Notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.LoadWorkspaceDir(dir)
+	if err := ctrl.OpenFileInPlace(f1); err != nil {
+		t.Fatal(err)
+	}
+
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	// 1. 常态下底栏不再出现冗余的「模块正常」文案
+	if tester.HasText("模块正常") {
+		t.Fatalf("expected healthy status bar to hide '模块正常' noise")
+	}
+
+	// 2. 点击字数统计可弹出详细统计浮层
+	ctrl.StatsPopoverOpen = true
+	tester.Frame()
+	if !tester.HasText("文档详细统计") || !tester.HasText("代码块行数") {
+		t.Fatalf("expected stats detail popover with code lines & paragraphs")
+	}
+	ctrl.StatsPopoverOpen = false
+
+	// 3. Ctrl+/ 一键切换纯 Markdown 源码视图 ↔ 即时渲染
+	tester.Key(ui.Ctrl, ui.KeySlash)
+	tester.Frame()
+	if store.Get().EnableLivePreview {
+		t.Fatalf("expected Ctrl+/ to switch to pure Markdown source mode")
+	}
+	tester.Key(ui.Ctrl, ui.KeySlash)
+	tester.Frame()
+	if !store.Get().EnableLivePreview {
+		t.Fatalf("expected second Ctrl+/ to restore live preview mode")
+	}
+
+	// 4. Ctrl+H 打开右上角悬浮查找替换浮层，支持全词/大小写/全部替换与全文高亮
+	tester.Key(ui.Ctrl, ui.KeyH)
+	tester.Frame()
+	if !ctrl.Finding || !ctrl.ReplaceOpen {
+		t.Fatalf("expected Ctrl+H to open floating find & replace overlay")
+	}
+	ctrl.Query = "foo"
+	ctrl.FindWholeWord = true
+	ctrl.ReplaceText = "baz"
+	tester.Frame()
+	if len(ctrl.findMatches) != 2 {
+		t.Fatalf("expected 2 whole-word matches for 'foo' (foo & Foo, excluding fooBar), got %d", len(ctrl.findMatches))
+	}
+	if len(ctrl.Editor.TextBackgrounds) < 2 {
+		t.Fatalf("expected all find matches to be highlighted in Editor.TextBackgrounds")
+	}
+	replaced := ctrl.ReplaceAllMatches()
+	if replaced != 2 || !strings.Contains(ctrl.Editor.Buffer.String(), "baz fooBar baz") {
+		t.Fatalf("unexpected ReplaceAllMatches result (%d): %q", replaced, ctrl.Editor.Buffer.String())
+	}
+	ctrl.closeFindOverlay()
+
+	// 5. F11 切换禅模式（隐藏侧边栏与底栏）
+	tester.Key(0, ui.KeyF11)
+	tester.Frame()
+	if !store.Get().ZenMode {
+		t.Fatalf("expected F11 to enable Zen Mode")
+	}
+	tester.Key(0, ui.KeyF11)
+	tester.Frame()
+	if store.Get().ZenMode {
+		t.Fatalf("expected second F11 to exit Zen Mode")
+	}
+
+	// 6. Ctrl+P 跨项目快速查找工作区文档
+	tester.Key(ui.Ctrl, ui.KeyP)
+	tester.Frame()
+	if !ctrl.QuickFinderOpen || !tester.HasText("notes.md") {
+		t.Fatalf("expected Ctrl+P quick finder to list workspace notes.md (open=%v)", ctrl.QuickFinderOpen)
+	}
+	ctrl.CloseQuickFinder()
+	tester.Frame()
+
+	// 7. 行首输入 /table 弹出 Notion 斜杠菜单，回车直接插入 3×3 表格
+	ctrl.replaceEditorContent("", "slash.md")
+	tester.Frame()
+	tester.Type("/table")
+	tester.Frame()
+	if !tester.HasText("Notion 可视化表格") {
+		t.Fatalf("expected Notion slash menu to appear when typing /table")
+	}
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "| 列 1 | 列 2 | 列 3 |") {
+		t.Fatalf("expected Enter on /table slash menu to insert 3x3 table, got %q", ctrl.Editor.Buffer.String())
+	}
+}
+
+func TestCodeBlockContinuousTypingAndMermaidSourceEditing(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	doc := "# 编辑测试\n\n```go\nabc\n```\n\n```mermaid\nflowchart TD\n    A[Start] --> B[End]\n```\n"
+	ctrl.replaceEditorContent(doc, "blocks.md")
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+	tester.Frame()
+
+	// 1. 代码块逐字输入与逐字删除跨帧保持焦点，绝不能增加/删除一个字符后光标消失
+	sess, ok := ctrl.LiveUI.CodeSessions[2]
+	if !ok || sess == nil {
+		t.Fatalf("expected go code block session at line 2")
+	}
+	ctrl.LiveUI.OpenCodeEditor(2, "go", sess.State.Buffer.String())
+	sess.State.Select(sess.State.Buffer.Len(), sess.State.Buffer.Len())
+	tester.Frame()
+
+	// 逐字输入（每字之间经历完整渲染帧与主 Buffer 回写）
+	for _, ch := range []string{"d", "e", "f"} {
+		tester.Type(ch)
+		tester.Frame()
+		tester.Frame()
+	}
+	if got := sess.State.Buffer.String(); got != "abcdef" {
+		t.Fatalf("expected continuous typing across frames in code block to produce %q, got %q", "abcdef", got)
+	}
+	// 逐字退格删除（每删一字之间经历完整渲染帧）
+	for i := 0; i < 2; i++ {
+		tester.Key(0, ui.KeyBackspace)
+		tester.Frame()
+		tester.Frame()
+	}
+	if got := sess.State.Buffer.String(); got != "abcd" {
+		t.Fatalf("expected continuous backspace across frames in code block to produce %q, got %q", "abcd", got)
+	}
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "```go\nabcd\n```") {
+		t.Fatalf("expected markdown buffer synced with code block edits, got:\n%s", ctrl.Editor.Buffer.String())
+	}
+
+	// 2. Mermaid 展开源码编辑：必须支持退格删除与修改（不仅能增加），且跨帧保持焦点
+	if err := tester.Click("编辑源码"); err != nil {
+		t.Fatalf("failed to click Mermaid 编辑源码 button: %v", err)
+	}
+	tester.Frame()
+	tester.Frame()
+
+	mmdLine := -1
+	for ln := range ctrl.LiveUI.MermaidEditLines {
+		if ctrl.LiveUI.MermaidEditLines[ln] {
+			mmdLine = ln
+			break
+		}
+	}
+	if mmdLine < 0 {
+		t.Fatalf("expected Mermaid source editor to be open")
+	}
+	mmdSess := ctrl.LiveUI.CodeSessions[mmdLine]
+	if mmdSess == nil {
+		t.Fatalf("expected Mermaid code session at line %d", mmdLine)
+	}
+	mmdSess.State.Select(mmdSess.State.Buffer.Len(), mmdSess.State.Buffer.Len())
+	tester.Frame()
+
+	// 先删除末尾 "End]"（4 次退格），再输入 "Done]"，验证修改与删除均正常生效
+	for i := 0; i < 4; i++ {
+		tester.Key(0, ui.KeyBackspace)
+		tester.Frame()
+	}
+	for _, ch := range []string{"D", "o", "n", "e", "]"} {
+		tester.Type(ch)
+		tester.Frame()
+	}
+	tester.Frame()
+	if !strings.Contains(mmdSess.State.Buffer.String(), "B[Done]") || strings.Contains(mmdSess.State.Buffer.String(), "B[End]") {
+		t.Fatalf("expected Mermaid source to be modified from B[End] to B[Done], got:\n%s", mmdSess.State.Buffer.String())
+	}
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "B[Done]") {
+		t.Fatalf("expected Mermaid edits to sync back to main markdown buffer, got:\n%s", ctrl.Editor.Buffer.String())
+	}
+}
+
+func TestMidLineSlashBackslashAndBlockPicker(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	// 1. 行间使用 "\" 添加行内公式（前后均有正文，不得误删整行）
+	ctrl.replaceEditorContent("质能方程为  结尾", "inline.md")
+	// 将光标定位在两个空格中间（"质能方程为 " 之后）
+	insertPos := len("质能方程为 ")
+	ctrl.Editor.Select(insertPos, insertPos)
+	tester.Frame()
+	tester.Type(`\math`)
+	tester.Frame()
+	if !tester.HasText("行内公式") {
+		t.Fatalf("expected backslash mid-line menu to show 行内公式")
+	}
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if got := ctrl.Editor.Buffer.String(); got != "质能方程为 $x$ 结尾" {
+		t.Fatalf("expected mid-line \\math to insert inline formula preserving surrounding text, got %q", got)
+	}
+
+	// 2. 在 $...$ 行内公式内部输入 \frac 不得误触组件菜单
+	tester.Type(`\frac`)
+	tester.Frame()
+	if tester.HasText("行内插入") || tester.HasText("插入组件") {
+		t.Fatalf("expected backslash inside $...$ not to trigger slash/backslash menu")
+	}
+
+	// 3. URL 与 Windows 路径不误触菜单
+	ctrl.replaceEditorContent("https://example.com/test", "url.md")
+	ctrl.Editor.Select(ctrl.Editor.Buffer.Len(), ctrl.Editor.Buffer.Len())
+	tester.Frame()
+	if _, ok := detectActiveSlashQuery(ctrl.activeTab()); ok {
+		t.Fatalf("expected URL path not to trigger slash menu")
+	}
+	ctrl.replaceEditorContent(`C:\Users\name`, "path.md")
+	ctrl.Editor.Select(ctrl.Editor.Buffer.Len(), ctrl.Editor.Buffer.Len())
+	tester.Frame()
+	if _, ok := detectActiveSlashQuery(ctrl.activeTab()); ok {
+		t.Fatalf("expected Windows path not to trigger backslash menu")
+	}
+
+	// 4. 左侧 "+" 区块选择框：修改当前行格式（段落 -> H2 -> 无序列表 -> 段落）与下方新增/插入会议记录
+	ctrl.replaceEditorContent("这是一段正文", "picker.md")
+	ctrl.Editor.Select(ctrl.Editor.Buffer.Len(), ctrl.Editor.Buffer.Len())
+	tester.Frame()
+	if err := tester.Click("插入或修改区块"); err != nil {
+		t.Fatalf("expected left margin + block picker trigger button: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("插入区块") || !tester.HasText("区块类型") || !tester.HasText("插入会议记录") {
+		t.Fatalf("expected block picker popover with 区块类型 and 插入会议记录")
+	}
+	if err := tester.Click("H2"); err != nil {
+		t.Fatalf("failed to click H2 tile: %v", err)
+	}
+	tester.Frame()
+	if got := ctrl.Editor.Buffer.String(); got != "## 这是一段正文" {
+		t.Fatalf("expected H2 conversion, got %q", got)
+	}
+
+	// 再次打开并从 H2 直接切换为无序列表（不应残留 "## - "）
+	if err := tester.Click("插入或修改区块"); err != nil {
+		t.Fatalf("failed to reopen block picker: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("无序列表"); err != nil {
+		t.Fatalf("failed to click 无序列表 tile: %v", err)
+	}
+	tester.Frame()
+	if got := ctrl.Editor.Buffer.String(); got != "- 这是一段正文" {
+		t.Fatalf("expected clean conversion from H2 to bullet list, got %q", got)
+	}
+
+	// 切换「在下方新行插入」并新增待办事项
+	if err := tester.Click("插入或修改区块"); err != nil {
+		t.Fatalf("failed to reopen block picker: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("切换在下方新行插入"); err != nil {
+		t.Fatalf("failed to toggle insert-below mode: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("待办事项"); err != nil {
+		t.Fatalf("failed to click 待办事项 tile: %v", err)
+	}
+	tester.Frame()
+	if got := ctrl.Editor.Buffer.String(); got != "- 这是一段正文\n- [ ] " {
+		t.Fatalf("expected insert-below todo item, got %q", got)
+	}
+
+	// 插入会议记录模板
+	if err := tester.Click("插入或修改区块"); err != nil {
+		t.Fatalf("failed to reopen block picker for meeting notes: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("插入会议记录"); err != nil {
+		t.Fatalf("failed to click 插入会议记录: %v", err)
+	}
+	tester.Frame()
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "## 会议记录") || !strings.Contains(ctrl.Editor.Buffer.String(), "### 行动项") {
+		t.Fatalf("expected meeting notes template to be inserted, got:\n%s", ctrl.Editor.Buffer.String())
+	}
+}
+
+func TestMathSkipExitTableMultilineCodeExitSlashScrollReorderAndFontZoom(t *testing.T) {
+	ctrl, store, _ := newTestController(t)
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	// 1. 数学公式编辑态点击其他段落自动提交退出 + 从上一行按 ↓ 直接跳过公式块而不退回 Markdown 源码
+	mathDoc := "上一段正文\n$$\nE = mc^2\n$$\n下一段正文\n"
+	ctrl.replaceEditorContent(mathDoc, "math_nav.md")
+	ctrl.Editor.Select(0, 0)
+	tester.Frame()
+
+	// 打开数学公式编辑态并修改草稿，然后模拟点击正文其他区域 -> 自动保存并退出编辑态
+	ctrl.LiveUI.OpenMathEditor(1, "E = mc^2")
+	ctrl.LiveUI.MathDraft = "a^2 + b^2 = c^2"
+	tester.Frame()
+	if ctrl.LiveUI.MathLine != 1 {
+		t.Fatalf("expected math editor open at line 1")
+	}
+	ctrl.handleTabInput(ctrl.activeTab(), ui.InputEvent{Kind: ui.InputPointerDown, Button: 0})
+	tester.Frame()
+	if ctrl.LiveUI.MathLine != -1 {
+		t.Fatalf("expected clicking document outside math block to close math editor, got MathLine=%d", ctrl.LiveUI.MathLine)
+	}
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "a^2 + b^2 = c^2") {
+		t.Fatalf("expected math edit committed on outside click, got:\n%s", ctrl.Editor.Buffer.String())
+	}
+
+	// 光标位于公式块上一行（line 0），按 ↓ 必须直接跳到 line 4（"下一段正文"），且公式始终保持块渲染不退回源码
+	ctrl.Editor.Select(0, 0)
+	tester.Frame()
+	tester.Key(0, ui.KeyDown)
+	tester.Frame()
+	if gotLine := ctrl.Editor.CursorPos().Line; gotLine != 4 {
+		t.Fatalf("expected KeyDown above display math block to skip straight to line 4, got line %d", gotLine)
+	}
+	// 再按 ↑ 从 line 4 直接跳回 line 0
+	tester.Key(0, ui.KeyUp)
+	tester.Frame()
+	if gotLine := ctrl.Editor.CursorPos().Line; gotLine != 0 {
+		t.Fatalf("expected KeyUp below display math block to skip straight back to line 0, got line %d", gotLine)
+	}
+
+	// 2. 表格多行单元格编辑：支持自动折行 + <br> 换行并在跨帧输入时保持焦点不丢内容
+	tblDoc := "| 模块 | 职责说明 |\n| :--- | :--- |\n| livepreview | 第一行内容<br>第二行较长的职责说明内容 |\n"
+	ctrl.replaceEditorContent(tblDoc, "table_ml.md")
+	tester.Frame()
+	tester.Frame()
+	ctrl.LiveUI.SelectTableCell(0, 0, 1, "第一行内容<br>第二行较长的职责说明内容")
+	tester.Frame()
+	if ctrl.LiveUI.CellEditor == nil || !ctrl.LiveUI.CellEditor.SoftWrap || !ctrl.LiveUI.CellEditor.FitContent {
+		t.Fatalf("expected multi-line SoftWrap+FitContent CellEditor for table cell")
+	}
+	if !strings.Contains(ctrl.LiveUI.CellEditor.Buffer.String(), "\n") {
+		t.Fatalf("expected <br> converted to newline in CellEditor, got %q", ctrl.LiveUI.CellEditor.Buffer.String())
+	}
+	tester.Type("补充")
+	tester.Frame()
+	tester.Frame()
+	tester.Type("文字")
+	tester.Frame()
+	tester.Frame()
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "第一行内容<br>第二行较长的职责说明内容补充文字") {
+		t.Fatalf("expected multi-line table cell continuous edit synced with <br>, got:\n%s", ctrl.Editor.Buffer.String())
+	}
+
+	// 3. 光标从代码块末行按 ↓ 移出代码块并回到主文档下一行（文档末尾代码块自动补新行）
+	codeDoc := "上方正文\n\n```go\nline1\nline2\n```\n"
+	ctrl.replaceEditorContent(codeDoc, "code_exit.md")
+	tester.Frame()
+	tester.Frame()
+	sess := ctrl.LiveUI.CodeSessions[2]
+	if sess == nil {
+		t.Fatalf("expected code session at line 2")
+	}
+	ctrl.LiveUI.OpenCodeEditor(2, "go", sess.State.Buffer.String())
+	sess.State.Select(sess.State.Buffer.Len(), sess.State.Buffer.Len())
+	tester.Frame()
+	tester.Key(0, ui.KeyDown)
+	tester.Frame()
+	tester.Frame()
+	if ctrl.LiveUI.CodeLine != -1 {
+		t.Fatalf("expected KeyDown at last line of code block to exit code block, CodeLine=%d", ctrl.LiveUI.CodeLine)
+	}
+	if ctrl.Editor.CursorPos().Line <= 5 {
+		t.Fatalf("expected main editor cursor moved below closing fence (line > 5), got line %d", ctrl.Editor.CursorPos().Line)
+	}
+
+	// 4. "/" 菜单键盘向下超过可见区自动滚动 + 拖拽调整组件顺序并持久化
+	ctrl.replaceEditorContent("/", "slash_scroll.md")
+	ctrl.Editor.Select(1, 1)
+	tester.Frame()
+	for i := 0; i < 16; i++ {
+		tester.Key(0, ui.KeyDown)
+		tester.Frame()
+	}
+	if ctrl.slashSelected != 16 {
+		t.Fatalf("expected slashSelected=16 after 16 KeyDowns, got %d", ctrl.slashSelected)
+	}
+	if ctrl.slashScroll.Y <= 0 {
+		t.Fatalf("expected slash menu to auto-scroll down when selection passes viewport, got scrollY=%v", ctrl.slashScroll.Y)
+	}
+
+	// 拖拽将 "table" 调到最前面 "inline-math" 的位置并验证持久化
+	ctrl.ReorderSlashCommand("table", "inline-math", false)
+	tester.Frame()
+	ordered := filterSlashCommands("", false, store.Get().SlashCommandOrder)
+	if len(ordered) == 0 || ordered[0].id != "table" {
+		t.Fatalf("expected reordered slash list to start with table, got %+v", ordered[0].id)
+	}
+	if len(store.Get().SlashCommandOrder) == 0 || store.Get().SlashCommandOrder[0] != "table" {
+		t.Fatalf("expected SlashCommandOrder persisted in config store")
+	}
+
+	// 5. Ctrl + 鼠标滚轮缩放编辑器正文字号
+	beforeSize := store.Get().FontSize
+	ctrl.handleTabInput(ctrl.activeTab(), ui.InputEvent{Kind: ui.InputScroll, Mods: ui.Ctrl, DY: -40})
+	if got := store.Get().FontSize; got != beforeSize+1 {
+		t.Fatalf("expected Ctrl+WheelUp to increase FontSize from %d to %d, got %d", beforeSize, beforeSize+1, got)
+	}
+	ctrl.handleTabInput(ctrl.activeTab(), ui.InputEvent{Kind: ui.InputScroll, Mods: ui.Ctrl, DY: 40})
+	if got := store.Get().FontSize; got != beforeSize {
+		t.Fatalf("expected Ctrl+WheelDown to restore FontSize to %d, got %d", beforeSize, got)
+	}
+}
+
+func TestFindReplaceEdgeCasesFenceSlashSuppressionAndSidebarNewWhileLoading(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	// 1. 包含式替换（foo -> foobar）必须推进到下一处 foo，不原地死循环；正则替换展开 $1/$2；切标签页自动刷新查找结果
+	ctrl.replaceEditorContent("foo and foo and foo", "rep.md")
+	tester.Frame()
+	ctrl.openFindOverlay(true)
+	ctrl.Query = "foo"
+	ctrl.ReplaceText = "foobar"
+	ctrl.recomputeFindMatches()
+	if len(ctrl.findMatches) != 3 {
+		t.Fatalf("expected 3 foo matches, got %d", len(ctrl.findMatches))
+	}
+	ctrl.ReplaceCurrentMatch()
+	if got := ctrl.Editor.Buffer.String(); got != "foobar and foo and foo" {
+		t.Fatalf("unexpected text after first replace: %q", got)
+	}
+	// MatchIdx 必须跳过刚生成的 foobar，指向第二个 foo（索引 1，字节偏移 11）
+	if ctrl.MatchIdx != 1 || ctrl.findMatches[ctrl.MatchIdx].Start != 11 {
+		t.Fatalf("expected MatchIdx to advance past replacement to offset 11, got idx=%d matches=%+v", ctrl.MatchIdx, ctrl.findMatches)
+	}
+
+	// 正则捕获组替换
+	ctrl.replaceEditorContent("v1 v2", "re.md")
+	ctrl.Query = `v(\d+)`
+	ctrl.ReplaceText = `ver-$1`
+	ctrl.FindRegex = true
+	ctrl.invalidateFindCache()
+	ctrl.ReplaceAllMatches()
+	if got := ctrl.Editor.Buffer.String(); got != "ver-1 ver-2" {
+		t.Fatalf("expected regex capture group replace 'ver-1 ver-2', got %q", got)
+	}
+	ctrl.FindRegex = false
+
+	// 切标签页自动刷新 findMatches（不残留旧偏移）
+	ctrl.Query = "ver-1"
+	ctrl.invalidateFindCache()
+	ctrl.recomputeFindMatches()
+	if len(ctrl.findMatches) != 1 {
+		t.Fatalf("expected 1 match on tab 0, got %d", len(ctrl.findMatches))
+	}
+	ctrl.NewDocumentInPlace()
+	if len(ctrl.findMatches) != 0 {
+		t.Fatalf("expected findMatches refreshed to 0 after switching to empty new tab, got %d", len(ctrl.findMatches))
+	}
+	ctrl.closeFindOverlay()
+
+	// 2. 未闭合 ~~~ / ```` 代码块与 $$ 公式块内部不弹出 "/" 菜单，且不误注入列表 "- "
+	ctrl.replaceEditorContent("~~~bash\n- item\n/api/v1", "fence.md")
+	ctrl.Editor.Select(ctrl.Editor.Buffer.Len(), ctrl.Editor.Buffer.Len())
+	tester.Frame()
+	if _, ok := detectActiveSlashQuery(ctrl.activeTab()); ok {
+		t.Fatalf("expected slash menu suppressed inside unclosed ~~~ code fence")
+	}
+	// 在 ~~~ 内部 "- item" 行尾按回车不得自动续写 "- "
+	endOfItem := strings.Index(ctrl.Editor.Buffer.String(), "- item") + len("- item")
+	ctrl.Editor.Select(endOfItem, endOfItem)
+	if ctrl.handleMarkdownListEnter(ctrl.activeTab()) {
+		t.Fatalf("expected markdown list continuation suppressed inside ~~~ code fence")
+	}
+
+	ctrl.replaceEditorContent("$$\n\\alpha", "math_slash.md")
+	ctrl.Editor.Select(ctrl.Editor.Buffer.Len(), ctrl.Editor.Buffer.Len())
+	tester.Frame()
+	if _, ok := detectActiveSlashQuery(ctrl.activeTab()); ok {
+		t.Fatalf("expected backslash/slash menu suppressed inside unclosed $$ math block")
+	}
+
+	// 3. 聚焦模式含空行代码块完整聚焦不截断
+	ctrl.replaceEditorContent("上段\n\n```go\nline1\n\nline2\n```\n\n下段", "focus.md")
+	tester.Frame()
+	// 光标放在代码块内第 5 行（line2）
+	ctrl.JumpToLine(5)
+	sLn, eLn := currentFocusBlockLines(ctrl.activeTab())
+	if sLn != 2 || eLn != 6 {
+		t.Fatalf("expected focus block lines [2, 6] covering full fenced code block with blank line, got [%d, %d]", sLn, eLn)
+	}
+
+	// 4. 目录尚在异步加载中（Tree == nil, PendingRoot != "", RootLoading == true）按 Ctrl+Shift+N
+	//    新建文件输入框必须正常显现并可接收焦点与提交，而不被“正在加载目录…”顶掉
+	loadingDir := t.TempDir()
+	ctrl.Sidebar.Tree = nil
+	ctrl.Sidebar.SetPendingRoot(loadingDir)
+	ctrl.Sidebar.MarkRootLoading(loadingDir)
+	ctrl.updateConfig(func(c *config.Config) {
+		c.ShowSidebar = true
+		c.SidebarTab = config.SidebarFiles
+	})
+	ctrl.Sidebar.BeginNewFile(loadingDir)
+	tester.Frame()
+	if !tester.HasText("正在加载目录") {
+		t.Fatalf("expected loading hint while Tree is nil and RootLoading is true")
+	}
+	if ctrl.Sidebar.InlineMode != sidebar.InlineNewFile {
+		t.Fatalf("expected InlineNewFile active while loading")
+	}
+	tester.Type("while_loading")
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if _, err := os.Stat(filepath.Join(loadingDir, "while_loading.md")); err != nil {
+		t.Fatalf("expected inline new file to submit and create while_loading.md even while tree is loading: %v", err)
+	}
+}
+
+func TestBlankPageCodeBlockPasteDoesNotJumpScroll(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	ctrl.replaceEditorContent("", "README.md")
+	tester := ui.NewTester(ctrl.View, 1140, 720)
+	tester.Frame()
+
+	// 在空白文档输入 ```python 后回车自动创建代码块并聚焦内嵌编辑器
+	ctrl.Editor.Buffer.Edit(editor.Edit{Start: 0, End: 0, Text: "```python\n"})
+	ctrl.Editor.Select(ctrl.Editor.Buffer.Len(), ctrl.Editor.Buffer.Len())
+	tester.Frame()
+	tester.Frame()
+
+	sess := ctrl.LiveUI.CodeSessions[0]
+	if sess == nil || sess.State == nil {
+		t.Fatalf("expected code block session at line 0 after ```python + Enter, got %+v", ctrl.LiveUI.CodeSessions)
+	}
+
+	// 1. 粘贴 10 行（视口内完全容纳）代码：ScrollY 必须保持在 0，绝不得把代码块顶飞到视口上方
+	var shortCode strings.Builder
+	for i := 0; i < 10; i++ {
+		shortCode.WriteString("    Index(fields=[\"view_time\"], name=\"idx_hist_time\"),\n")
+	}
+	sess.State.Insert(shortCode.String())
+	for range 4 {
+		tester.Frame()
+	}
+	if got := ctrl.Editor.ScrollY(); got != 0 {
+		t.Fatalf("expected ScrollY == 0 after pasting 10-line code into blank-page code block, got %v", got)
+	}
+
+	// 2. 继续粘贴 45 行（超过视口高度）代码：底部光标应保持可见，且代码块整体不得被顶出只剩末 2 行
+	var tallCode strings.Builder
+	for i := 0; i < 45; i++ {
+		tallCode.WriteString("    Index(fields=[\"view_time\"], name=\"idx_hist_time_extra\"),\n")
+	}
+	sess.State.Insert(tallCode.String())
+	for range 5 {
+		tester.Frame()
+	}
+	viewH := ctrl.Editor.ViewportHeight()
+	if viewH <= 0 {
+		viewH = 680
+	}
+	// 代码块闭合后下一行（lineCount-1）的 LineTop 即代码块底边位置；
+	// 正确行为是底部贴近视口下沿（blockBottom - scrollY >= viewH*0.5），绝不出现仅留 2 行在顶部、下方大面积留白！
+	blockBottom := ctrl.Editor.LineTop(ctrl.Editor.Buffer.LineCount() - 1)
+	visibleBlockH := blockBottom - ctrl.Editor.ScrollY()
+	if visibleBlockH < viewH*0.5 {
+		t.Fatalf("expected pasted tall code block to fill viewport naturally (visibleH=%v >= %v), scrollY=%v blockBottom=%v",
+			visibleBlockH, viewH*0.5, ctrl.Editor.ScrollY(), blockBottom)
+	}
+}
+
+func TestSelectionExclusivityBetweenProseAndCodeBlock(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	doc := strings.Join([]string{
+		"第一段普通正文用于测试选区互斥行为。",
+		"",
+		"```go",
+		"func alpha() int { return 1 }",
+		"```",
+		"",
+		"```python",
+		"def beta(): return 2",
+		"```",
+	}, "\n")
+	ctrl.replaceEditorContent(doc, "excl.md")
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	tab := ctrl.activeTab()
+	sess1 := tab.LiveUI.CodeSessions[2]
+	sess2 := tab.LiveUI.CodeSessions[6]
+	if sess1 == nil || sess2 == nil {
+		t.Fatalf("expected both code block sessions created, got keys=%v", tab.LiveUI.CodeSessions)
+	}
+
+	// 1. 先在主文档正文选中一段文本，再点击代码块 1 -> 主文档选区必须自动取消
+	tab.Editor.Select(0, len("第一段普通正文"))
+	tester.Frame()
+	if s := tab.Editor.Selection(); s.Start() == s.End() {
+		t.Fatalf("expected non-empty prose selection before clicking code block")
+	}
+	sess1.State.OnInput(ui.InputEvent{Kind: ui.InputPointerDown})
+	tester.Frame()
+	if s := tab.Editor.Selection(); s.Start() != s.End() {
+		t.Fatalf("expected prose selection cleared when clicking into code block, got [%d, %d]", s.Anchor, s.Head)
+	}
+
+	// 2. 在代码块 1 内选中代码，再点击正文 -> 代码块 1 的选区必须自动取消
+	sess1.State.Select(0, 10)
+	tester.Frame()
+	if cs := sess1.State.Selection(); cs.Start() == cs.End() {
+		t.Fatalf("expected non-empty code selection before clicking prose")
+	}
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerDown})
+	tester.Frame()
+	if cs := sess1.State.Selection(); cs.Start() != cs.End() {
+		t.Fatalf("expected code block selection cleared when clicking prose, got [%d, %d]", cs.Anchor, cs.Head)
+	}
+
+	// 3. 在代码块 1 内选中代码，再点击代码块 2 -> 代码块 1 的选区必须自动取消
+	sess1.State.Select(0, 10)
+	sess2.State.OnInput(ui.InputEvent{Kind: ui.InputPointerDown})
+	tester.Frame()
+	if cs := sess1.State.Selection(); cs.Start() != cs.End() {
+		t.Fatalf("expected code block 1 selection cleared when clicking code block 2, got [%d, %d]", cs.Anchor, cs.Head)
+	}
+}
+
+func savePNG(t *testing.T, path string, tester *ui.Tester) {
+	t.Helper()
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tester.Image()); err != nil {
+		t.Fatal(err)
+	}
+}

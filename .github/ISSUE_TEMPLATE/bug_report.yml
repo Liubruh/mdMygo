@@ -1,0 +1,52 @@
+name: Bug Report
+description: 反馈一个缺陷或异常行为 / Report a bug or unexpected behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 / Description
+      description: 清晰简洁地描述发生了什么问题。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 打开 mdMygo
+        2. 输入 ...
+        3. 点击 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为 / Expected Behavior
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (X11 / Wayland)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: mdMygo 版本或 Commit / Version
+      placeholder: "例如 v0.1.0 或 commit hash"
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图、示例 Markdown 或日志 / Screenshots or Sample Markdown
+      description: 如可提供最小复现 Markdown 片段或截图将极大加快排查速度。

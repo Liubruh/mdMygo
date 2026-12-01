@@ -1,0 +1,531 @@
+package livepreview
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/Liubruh/mdMygo/internal/i18n"
+	"github.com/Liubruh/mdMygo/internal/icons"
+	"github.com/Liubruh/mdMygo/internal/themes"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+)
+
+type quoteLineItem struct {
+	lineIdx int
+	depth   int
+	bodyCol int
+	text    string
+}
+
+type githubAlertMeta struct {
+	kind       string // NOTE / TIP / IMPORTANT / WARNING / CAUTION
+	title      string
+	accent     ui.Color
+	icon       *ui.SVG
+	bodyItems  []quoteLineItem
+	headerLine int
+}
+
+var reGitHubAlertHeader = regexp.MustCompile(`(?i)^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$`)
+
+// detectGitHubAlert 检测引用块首行是否为 GitHub Alerts 语法（> [!NOTE] / [!TIP] / [!IMPORTANT] / [!WARNING] / [!CAUTION]）。
+func detectGitHubAlert(items []quoteLineItem) (githubAlertMeta, bool) {
+	if len(items) == 0 || items[0].depth != 1 {
+		return githubAlertMeta{}, false
+	}
+	sub := reGitHubAlertHeader.FindStringSubmatch(items[0].text)
+	if sub == nil {
+		return githubAlertMeta{}, false
+	}
+	kind := strings.ToUpper(sub[1])
+	customTitle := strings.TrimSpace(sub[2])
+
+	meta := githubAlertMeta{
+		kind:       kind,
+		bodyItems:  items[1:],
+		headerLine: items[0].lineIdx,
+	}
+	switch kind {
+	case "NOTE":
+		meta.title = "Note"
+		meta.accent = ui.Hex("#2563EB")
+		meta.icon = icons.AlertNote
+	case "TIP":
+		meta.title = "Tip"
+		meta.accent = ui.Hex("#16A34A")
+		meta.icon = icons.AlertTip
+	case "IMPORTANT":
+		meta.title = "Important"
+		meta.accent = ui.Hex("#7C3AED")
+		meta.icon = icons.AlertImportant
+	case "WARNING":
+		meta.title = "Warning"
+		meta.accent = ui.Hex("#D97706")
+		meta.icon = icons.AlertWarning
+	case "CAUTION":
+		meta.title = "Caution"
+		meta.accent = ui.Hex("#DC2626")
+		meta.icon = icons.AlertCaution
+	}
+	if customTitle != "" {
+		meta.title = customTitle
+	}
+	return meta, true
+}
+
+// blockquoteRange 收集从 first 行开始的连续 Markdown 引用块（`> ...` / `>> ...`）。
+func blockquoteRange(b *editor.Buffer, first int) (items []quoteLineItem, last int, ok bool) {
+	if b == nil || first < 0 || first >= b.LineCount() {
+		return nil, first, false
+	}
+	m := reQuote.FindStringSubmatchIndex(strings.TrimRight(b.Line(first), "\r"))
+	if m == nil {
+		return nil, first, false
+	}
+	last = first
+	for ln := first; ln < b.LineCount(); ln++ {
+		raw := strings.TrimRight(b.Line(ln), "\r")
+		sub := reQuote.FindStringSubmatchIndex(raw)
+		if sub == nil {
+			break
+		}
+		depth := sub[5] - sub[4]
+		if depth < 1 {
+			depth = 1
+		}
+		body := raw[sub[1]:]
+		items = append(items, quoteLineItem{
+			lineIdx: ln,
+			depth:   depth,
+			bodyCol: sub[1],
+			text:    body,
+		})
+		last = ln
+	}
+	return items, last, len(items) > 0
+}
+
+// blockquoteBlock 将连续引用行渲染为自适应换行的完整竖线引用块：
+//   - 左侧竖线通过 AlignItems(ui.Stretch) 自动随折行行数完整延伸到最后一行；
+//   - 引用文本使用比正文更柔和的淡雅色（Text.Alpha(0.68)），并完整渲染行内粗体/代码/公式/链接；
+//   - 点击任意引用段落立即将光标定位到该行展开源码编辑；点击引用内链接直接触发跳转。
+func projectLineFindMatches(b *editor.Buffer, lineIdx, bodyCol, bodyLen int, findMatches []FindMatch) []FindMatch {
+	if len(findMatches) == 0 || b == nil || lineIdx < 0 || lineIdx >= b.LineCount() || bodyLen <= 0 {
+		return nil
+	}
+	absLo := b.Offset(editor.Pos{Line: lineIdx, Col: bodyCol})
+	absHi := absLo + bodyLen
+	var out []FindMatch
+	for _, m := range findMatches {
+		if m.End <= absLo || m.Start >= absHi {
+			continue
+		}
+		s := max(m.Start, absLo) - absLo
+		e := min(m.End, absHi) - absLo
+		if e > s {
+			out = append(out, FindMatch{Start: s, End: e, Active: m.Active})
+		}
+	}
+	return out
+}
+
+func blockquoteBlock(
+	st *editor.State,
+	first, last int,
+	items []quoteLineItem,
+	fontFamily string,
+	baseSize float32,
+	spec themes.Spec,
+	uiState *InteractiveState,
+	onModify func(),
+	onCopy func(string),
+	onOpenLink func(string),
+	findMatches []FindMatch,
+) editor.Block {
+	// GitHub Alerts Callout 彩色圆角提示卡片（> [!NOTE] / [!TIP] / [!IMPORTANT] / [!WARNING] / [!CAUTION]）
+	if alert, ok := detectGitHubAlert(items); ok {
+		return githubAlertBlock(st, first, alert, fontFamily, baseSize, spec, uiState, onModify, onCopy, onOpenLink, findMatches)
+	}
+
+	// 估算折行后的高度（块组件渲染后 mygo 会自动采用真实测量高度）
+	linePx := baseSize * 1.68
+	estH := float32(14)
+	for _, it := range items {
+		rc := utf8.RuneCountInString(it.text)
+		wrapped := max(1, (rc+34)/35)
+		estH += float32(wrapped) * linePx
+	}
+
+	return editor.Block{
+		Line:        first,
+		Height:      estH,
+		Interactive: true,
+		Label:       i18n.T("引用块", "Blockquote"),
+		Content: func(c *ui.Context, e ui.Element, blk editor.Block) {
+			t := c.Theme()
+			barCol := spec.QuoteBorder
+			if barCol.A == 0 {
+				barCol = t.TextMuted.Alpha(0.45)
+			}
+			quoteTextCol := spec.QuoteText
+			if quoteTextCol.A == 0 {
+				quoteTextCol = t.Text.Alpha(0.70)
+			}
+			codeCol := spec.TokInline
+			if codeCol.A == 0 {
+				codeCol = t.Accent
+			}
+			codeBg := spec.InlineCodeBg
+			if codeBg.A == 0 {
+				codeBg = codeCol.Alpha(0.11)
+			}
+
+			e.Padding(5, 0).Children(func() {
+				outer := ui.Row(c.Key(fmt.Sprintf("bq-wrap-%d", blk.Line))).FillWidth().
+					AlignItems(ui.Stretch).Gap(12).Padding(3, 8, 3, 2)
+				if spec.QuoteBg.A > 0 {
+					outer.Background(spec.QuoteBg).Radius(6).Padding(8, 12, 8, 8)
+				}
+				outer.Children(func() {
+					// 贯穿全部折行与多段落的左侧圆角引用竖线
+					ui.Box(c).Width(3.5).Radius(2).Background(barCol).Shrink(0)
+
+					ui.Column(c).Grow(1).Gap(5).Children(func() {
+						for idx, it := range items {
+							item := it
+							rowKey := fmt.Sprintf("bq-ln-%d-%d", blk.Line, idx)
+							if strings.TrimSpace(item.text) == "" {
+								ui.Box(c.Key(rowKey)).FillWidth().Height(baseSize * 0.65)
+								continue
+							}
+
+							renderParagraph := func() {
+								pRow := ui.Row(c.Key(rowKey)).FillWidth().AlignItems(ui.Start)
+								var linkTarget string
+								pRow.Children(func() {
+									_, linkTarget = renderInlineMarkdownText(c, item.text, inlineRichOpts{
+										FontFamily:  fontFamily,
+										FontSize:    baseSize,
+										TextColor:   quoteTextCol,
+										CodeColor:   codeCol.Alpha(0.88),
+										CodeBg:      codeBg,
+										AccentColor: t.Accent,
+										Align:       ui.Start,
+										LineHeight:  1.68,
+										FindMatches: projectLineFindMatches(st.Buffer, item.lineIdx, item.bodyCol, len(item.text), findMatches),
+										DarkTheme:   t.Dark,
+									})
+								})
+								if pRow.Clicked() {
+									if linkTarget != "" && onOpenLink != nil && len(parseInlineMarkdownSegs(item.text)) == 1 {
+										onOpenLink(linkTarget)
+										return
+									}
+									// 点击引用文本直接定位光标到该行进入编辑
+									if st != nil && st.Buffer != nil && item.lineIdx < st.Buffer.LineCount() {
+										lineRaw := strings.TrimRight(st.Buffer.Line(item.lineIdx), "\r")
+										off := st.Buffer.Offset(editor.Pos{Line: item.lineIdx, Col: len(lineRaw)})
+										st.Select(off, off)
+									}
+								}
+							}
+
+							if item.depth > 1 {
+								// 嵌套引用（>> ）叠加内层竖线
+								ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(10).Children(func() {
+									for d := 1; d < item.depth; d++ {
+										ui.Box(c).Width(3).Radius(1.5).Background(barCol.Alpha(0.75)).Shrink(0)
+									}
+									ui.Box(c).Grow(1).Children(renderParagraph)
+								})
+							} else {
+								renderParagraph()
+							}
+						}
+					})
+				})
+			})
+		},
+	}
+}
+
+func githubAlertBlock(
+	st *editor.State,
+	first int,
+	alert githubAlertMeta,
+	fontFamily string,
+	baseSize float32,
+	spec themes.Spec,
+	uiState *InteractiveState,
+	onModify func(),
+	onCopy func(string),
+	onOpenLink func(string),
+	findMatches []FindMatch,
+) editor.Block {
+	linePx := baseSize * 1.65
+	estH := float32(46)
+	for _, it := range alert.bodyItems {
+		rc := utf8.RuneCountInString(it.text)
+		wrapped := max(1, (rc+32)/33)
+		estH += float32(wrapped) * linePx
+	}
+
+	var localPress htmlBlockPressState
+
+	return editor.Block{
+		Line:        first,
+		Height:      estH,
+		Interactive: true,
+		Label:       fmt.Sprintf("GitHub Alert (%s)", alert.kind),
+		Content: func(c *ui.Context, e ui.Element, blk editor.Block) {
+			t := c.Theme()
+			tintAlpha := float32(0.075)
+			borderAlpha := float32(0.24)
+			if t.Dark {
+				tintAlpha = 0.14
+				borderAlpha = 0.34
+			}
+			cardBg := alert.accent.Alpha(tintAlpha)
+			borderCol := alert.accent.Alpha(borderAlpha)
+			codeCol := spec.TokInline
+			if codeCol.A == 0 {
+				codeCol = alert.accent
+			}
+			codeBg := codeCol.Alpha(0.11)
+
+			// 实时读取当前 Alert 正文行，避免旧闭包快照覆盖修改
+			liveItems := alert.bodyItems
+			liveLast := blk.Line
+			if st != nil && st.Buffer != nil {
+				if curItems, curLast, ok := blockquoteRange(st.Buffer, blk.Line); ok {
+					liveLast = curLast
+					if curAlert, ok2 := detectGitHubAlert(curItems); ok2 {
+						liveItems = curAlert.bodyItems
+					}
+				}
+			}
+			bodyLines := make([]string, 0, len(liveItems))
+			for _, it := range liveItems {
+				bodyLines = append(bodyLines, it.text)
+			}
+			liveBodyText := strings.Join(bodyLines, "\n")
+
+			// 仅改写 > [!TIP] 头部之后的引用正文行（从 blk.Line+1 开始），不触碰块首行偏移，保持块 ID 稳定绝不退回 Markdown！
+			syncAlertBody := func(newBody string) {
+				if st == nil || st.Buffer == nil {
+					return
+				}
+				buf := st.Buffer
+				_, curLast, ok := blockquoteRange(buf, blk.Line)
+				if !ok {
+					return
+				}
+				normalized := strings.ReplaceAll(newBody, "\r\n", "\n")
+				splitLines := strings.Split(normalized, "\n")
+				var sb strings.Builder
+				for idx, ln := range splitLines {
+					if idx > 0 {
+						sb.WriteByte('\n')
+					}
+					if ln == "" {
+						sb.WriteString(">")
+					} else {
+						sb.WriteString("> ")
+						sb.WriteString(ln)
+					}
+				}
+				if curLast == blk.Line {
+					// 原本仅有首行 > [!TIP]，在其行尾追加换行和正文
+					hdrEnd := buf.Offset(editor.Pos{Line: blk.Line, Col: len(strings.TrimRight(buf.Line(blk.Line), "\r"))})
+					buf.Edit(editor.Edit{Start: hdrEnd, End: hdrEnd, Text: "\n" + sb.String()})
+				} else {
+					startOff := buf.Offset(editor.Pos{Line: blk.Line + 1, Col: 0})
+					endOff := buf.Offset(editor.Pos{Line: curLast, Col: len(strings.TrimRight(buf.Line(curLast), "\r"))})
+					buf.Edit(editor.Edit{Start: startOff, End: endOff, Text: sb.String()})
+				}
+				if onModify != nil {
+					onModify()
+				}
+			}
+			_ = liveLast
+
+			press := &localPress
+			if uiState != nil {
+				press = &uiState.alertPress
+			}
+			editingNow := uiState != nil && uiState.AlertLine == blk.Line && uiState.AlertEditor != nil
+
+			e.Padding(6, 0).Children(func() {
+				card := ui.Row(c.Key(fmt.Sprintf("alert-card-%d", blk.Line))).FillWidth().
+					AlignItems(ui.Stretch).Radius(10).Background(cardBg).Border(1, borderCol).Clip()
+				if editingNow {
+					editBorderAlpha := float32(0.48)
+					if t.Dark {
+						editBorderAlpha = 0.58
+					}
+					card.Border(1.2, alert.accent.Alpha(editBorderAlpha))
+					if card.PressedOutside() {
+						uiState.CloseAlertEditor()
+						editingNow = false
+					}
+				}
+				card.Children(func() {
+					// 左侧语义彩色强调条
+					ui.Box(c).Width(4).Background(alert.accent).Shrink(0)
+
+					ui.Column(c).Grow(1).Padding(10, 0).Gap(6).Children(func() {
+						// 顶部图标与标题栏
+						ui.Row(c.Key(fmt.Sprintf("alert-hdr-%d", blk.Line))).FillWidth().
+							Padding(0, 14).AlignItems(ui.Center).Gap(7).Children(func() {
+							ui.Icon(c, alert.icon).FontSize(baseSize + 1).TextColor(alert.accent)
+							ui.Text(c, alert.title).Font(fontFamily).FontSize(baseSize - 0.5).Bold().TextColor(alert.accent).Grow(1)
+							if editingNow {
+								if ui.Button(c.Key(fmt.Sprintf("alert-done-%d", blk.Line)), i18n.T("完成", "Done")).KeepFocus().
+									FontSize(11).Padding(2, 8).Radius(6).Border(0, ui.Transparent).
+									Background(alert.accent.Alpha(0.16)).TextColor(alert.accent).Clicked() {
+									uiState.CloseAlertEditor()
+									uiState.NeedMainEditorFocus = true
+									c.AnimationFrame()
+									editingNow = false
+								}
+							}
+						})
+
+						if editingNow && uiState != nil && uiState.AlertEditor != nil {
+							// 卡片内原地实时渲染编辑正文：透明底色 + 词元级即时渲染 + 像素级对齐，永不退回原始 Markdown 割裂视图
+							ed := uiState.AlertEditor
+							alTheme := buildSubEditorTheme(spec, t, t.Text.Alpha(0.90), alert.accent, codeCol.Alpha(0.92), alert.accent)
+							ed.Font = ui.Font{Family: fontFamily, Size: baseSize - 0.2}
+							ed.LineHeight = 1.65
+							ed.Theme = alTheme
+							ed.SoftWrap = true
+							ed.FitContent = true
+							ed.NoScrollbars = true
+							ed.NoActiveLine = true
+							ed.NoFolding = true
+							ed.NoIndentGuides = true
+							ed.LineNumbers = editor.LineNumbersOff
+
+							curSubVer := ed.Buffer.Version()
+							curSel := ed.Selection()
+							if curSubVer != uiState.AlertDecVer || curSel.Anchor != uiState.AlertDecAnchor || curSel.Head != uiState.AlertDecHead {
+								subDec := Compute(ed, Options{
+									FontFamily:        fontFamily,
+									BaseFontSize:      baseSize - 0.2,
+									ThemeSpec:         spec,
+									CompactBlankLines: false,
+									OnCopyText:        onCopy,
+									OnOpenLink:        onOpenLink,
+								})
+								ed.SetReplacements(subDec.Replacements)
+								ed.SetBlocks(subDec.Blocks)
+								ed.SetLineStyles(subDec.LineStyles)
+								ed.TextBackgrounds = subDec.TextBackgrounds
+								uiState.AlertDecVer = curSubVer
+								uiState.AlertDecAnchor = curSel.Anchor
+								uiState.AlertDecHead = curSel.Head
+							}
+
+							ed.OnInput = func(ev ui.InputEvent) bool {
+								if ev.Kind == ui.InputPointerDown {
+									CollapseMainEditorSelection(st, uiState)
+									uiState.AlertNeedFocus = true
+									return false
+								}
+								if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
+									uiState.CloseAlertEditor()
+									uiState.NeedMainEditorFocus = true
+									c.AnimationFrame()
+									return true
+								}
+								return false
+							}
+							ui.Box(c).FillWidth().Padding(0, 14, 0, 6).Children(func() {
+								edEl := editor.View(c.Key(fmt.Sprintf("alert-ed-%d", blk.Line)), ed).
+									FillWidth().FocusRingColor(ui.Transparent)
+								if uiState.AlertNeedFocus {
+									edEl.Focus()
+									uiState.AlertNeedFocus = false
+								}
+							})
+							if curVer := ed.Buffer.Version(); curVer != uiState.AlertEditorSyncVer {
+								uiState.AlertEditorSyncVer = curVer
+								syncAlertBody(ed.Buffer.String())
+							}
+						} else {
+							// 渲染态：支持原生鼠标拖拽划选复制 + 轻点行内原地编辑（永不因划选误触发跳转，也不退回 [!TIP] 源码）
+							if len(liveItems) > 0 {
+								bodyCol := ui.Column(c.Key(fmt.Sprintf("alert-body-%d", blk.Line))).FillWidth().Padding(0, 14).Gap(6)
+								bindSelectableClickToEdit(bodyCol, press, blk.Line, 0, func(targetBodyIdx int, url string) {
+									if url != "" && onOpenLink != nil {
+										onOpenLink(url)
+										return
+									}
+									if uiState != nil {
+										CollapseMainEditorSelection(st, uiState)
+										uiState.OpenAlertEditor(blk.Line, liveBodyText, targetBodyIdx)
+										c.AnimationFrame()
+									}
+								})
+								bodyCol.Children(func() {
+									for idx, it := range liveItems {
+										rowBodyIdx := idx
+										item := it
+										rowKey := fmt.Sprintf("alert-ln-%d-%d", blk.Line, idx)
+										if strings.TrimSpace(item.text) == "" {
+											ui.Box(c.Key(rowKey)).FillWidth().Height(baseSize * 0.45)
+											continue
+										}
+										text := item.text
+										bullet := ""
+										if bm := reBullet.FindStringSubmatch(item.text); bm != nil {
+											bullet = "•"
+											text = strings.TrimSpace(item.text[len(bm[0]):])
+										}
+										pRow := ui.Row(c.Key(rowKey)).FillWidth().Gap(6).AlignItems(ui.Start)
+										var singleURL string
+										pRow.ObserveInput(func(ev ui.InputEvent) {
+											if ev.Kind == ui.InputPointerDown && ev.Button == 0 && ev.Mods == 0 && press.active && press.blockLine == blk.Line {
+												press.targetLine = rowBodyIdx
+												press.url = singleURL
+											}
+										})
+										pRow.Children(func() {
+											if bullet != "" {
+												ui.Text(c, bullet).Font(fontFamily).FontSize(baseSize - 0.2).TextColor(alert.accent.Alpha(0.85)).LineHeight(1.65).Shrink(0).Unselectable()
+											}
+											_, linkTarget := renderInlineMarkdownText(c, text, inlineRichOpts{
+												FontFamily:  fontFamily,
+												FontSize:    baseSize - 0.2,
+												TextColor:   t.Text.Alpha(0.90),
+												CodeColor:   codeCol.Alpha(0.92),
+												CodeBg:      codeBg,
+												AccentColor: alert.accent,
+												Align:       ui.Start,
+												LineHeight:  1.65,
+												FindMatches: projectLineFindMatches(st.Buffer, item.lineIdx, item.bodyCol, len(item.text), findMatches),
+												DarkTheme:   t.Dark,
+											})
+											if linkTarget != "" && len(parseInlineMarkdownSegs(text)) == 1 {
+												singleURL = linkTarget
+											}
+										})
+									}
+								})
+							}
+							if len(liveItems) == 0 && card.Clicked() && uiState != nil {
+								CollapseMainEditorSelection(st, uiState)
+								uiState.OpenAlertEditor(blk.Line, "", 0)
+								c.AnimationFrame()
+							}
+						}
+					})
+				})
+			})
+		},
+	}
+}

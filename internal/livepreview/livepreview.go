@@ -1,0 +1,1525 @@
+// Package livepreview 实现类 Typora / Notion 体验的纯 GPU 原生即时渲染引擎。
+//
+// 第一交互原则：
+//   - 原地编辑，永不退回原始 Markdown/HTML 形式：绝不因为用户点击、修改、选中或复制而将已渲染的卡片/组件
+//     退回成原始 Markdown 或 HTML 标签源码；所有编辑与复制都在原本的渲染格式与视觉容器内完成
+//     （仅当用户主动通过 Ctrl+/ 切入全局源码模式时才显示原始源码）。
+//
+// 核心体验特性：
+//   - 词元级精准行内即时渲染：点击行内某个语法单元（如 `code` 或 **bold**）时，
+//     在保持整行视觉渲染的前提下进行原地编辑；
+//   - HTML <details> 折叠卡片：支持划选复制、一键复制，以及直接在折叠卡片内部原地修改标题与富文本正文，永不退回 <details> 源码；
+//   - Notion 风格可视化表格：边缘 "+" 增行列、点击单元格原地编辑、悬浮胶囊工具条，绝不退回 Markdown；
+//   - Typedown 极简代码块：圆角卡片、语言胶囊、点击原地语法高亮编辑，绝不退回 ```；
+//   - Notion 风格 LaTeX 数学公式：公式居中、底部编辑浮层实时预览，绝不退回源码；
+//   - 全格式真实 GPU 图片：兼容 Markdown 与多行 HTML <img>（含 zoom / width / data-align）。
+package livepreview
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/Liubruh/mdMygo/internal/annotations"
+	"github.com/Liubruh/mdMygo/internal/i18n"
+	"github.com/Liubruh/mdMygo/internal/icons"
+	"github.com/Liubruh/mdMygo/internal/mathfmt"
+	"github.com/Liubruh/mdMygo/internal/themes"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+)
+
+// ProseFont 是 Typora 风格的中文/英文无衬线正文排版字体栈。
+const ProseFont = "Microsoft YaHei, PingFang SC, Segoe UI, sans-serif"
+
+// MonoFont 是代码块使用的等宽字体栈。
+const MonoFont = "Cascadia Code, JetBrains Mono, Consolas, monospace"
+
+// TransparentEditorColor 是一个非零结构体但 Alpha=0 的透明色哨兵。
+// mygo 的 editor.Theme.resolve() 会把零值 ui.Color{}（即 ui.Transparent）回填为默认不透明背景色，
+// 使用 R=1, A=0 可跳过回填同时在 paint.go (ct.Background.A > 0) 中不绘制任何底色，实现卡片内真正无缝透明。
+var TransparentEditorColor = ui.Color{R: 1, G: 0, B: 0, A: 0}
+
+// buildSubEditorTheme 为嵌入卡片内的子编辑器构建主题（真正透明背景 + 贴合当前文档配色的行内语法高亮）。
+func buildSubEditorTheme(spec themes.Spec, t *ui.Theme, textCol, cursorCol, codeCol, linkCol ui.Color) *editor.Theme {
+	var ct editor.Theme
+	if spec.Text.A > 0 {
+		ct = *themes.BuildEditorTheme(spec, t)
+	} else {
+		ct = *editor.DefaultTheme(t)
+	}
+	ct.Background = TransparentEditorColor
+	ct.ActiveLine = TransparentEditorColor
+	if textCol.A > 0 {
+		ct.Text = textCol
+		ct.Tokens[editor.TokenStrong] = editor.TokenStyle{Color: textCol, Bold: true}
+		ct.Tokens[editor.TokenEmphasis] = editor.TokenStyle{Color: textCol, Italic: true}
+	}
+	if cursorCol.A > 0 {
+		ct.Cursor = cursorCol
+	}
+	if codeCol.A > 0 {
+		ct.Tokens[editor.TokenCode] = editor.TokenStyle{Color: codeCol}
+	}
+	if linkCol.A > 0 {
+		ct.Tokens[editor.TokenLink] = editor.TokenStyle{Color: linkCol}
+	}
+	return &ct
+}
+
+var (
+	reHeading     = regexp.MustCompile(`^(#{1,6}) `)
+	reTask        = regexp.MustCompile(`^(\s*[-*+] )(\[[ xX]\])`)
+	reBullet      = regexp.MustCompile(`^(\s*)([-*+]) `)
+	reOrderedList = regexp.MustCompile(`^\s*\d+[.)] `)
+	reQuote       = regexp.MustCompile(`^(\s*)(>+) ?`)
+	reHR          = regexp.MustCompile(`^\s*(?:---+|___+|\*\*\*+)\s*$`)
+	reBareURL     = regexp.MustCompile(`https?://[^\s<>]+`)
+)
+
+// FindMatch 描述 Ctrl+F 文档内查找命中的主缓冲区字节区间，供代码块、表格、引用/提示卡片与数学公式同步高亮。
+type FindMatch struct {
+	Start  int
+	End    int
+	Active bool
+}
+
+// Options 控制即时渲染的基础排版、主题与交互回调参数。
+type Options struct {
+	FontFamily         string            // 正文排版字体（留空使用默认 ProseFont）
+	BaseFontSize       float32           // 正文基准字号
+	TopSpacerHeight    float32           // 顶部液态玻璃留白高度（滚动后内容自然滑入玻璃之下）
+	BottomSpacerHeight float32           // 底部留白高度（打字机模式下让文档末行也能滚动至视口中央）
+	CompactBlankLines bool              // 折叠 Markdown 块间空分隔行，呈现 Typedown / Typora 般紧凑自然的段落间距
+	ShowLineNumbers   bool              // 是否显示左侧行号槽（显示行号时不压缩空行高度，避免行号基线重叠）
+	BaseDir           string            // 当前文档所在目录，用于解析相对路径本地图片
+	ThemeSpec         themes.Spec       // 当前主题配色（驱动代码卡片等配色）
+	EditorTheme       *editor.Theme     // 语法着色主题
+	UIState           *InteractiveState // 持久化交互块状态（表格 / 代码块 / Mermaid / Notion 公式浮层）
+	OnModify          func()            // 交互修改 Buffer 后的回调
+	OnCopyText        func(string)      // 点击复制按钮时的回调
+	OnOpenLink        func(string)      // 点击或 Ctrl+点击链接（文档内锚点 / 本地文件 / 外部网址）时的跳转回调
+	OnAssetLoaded     func()            // 远程图片异步下载完成后的 UI 刷新回调
+
+	// 论文阅读高亮与块级批注（段落高亮 + 数学公式/代码块评价注释，支持一键隐藏）
+	ShowAnnotations    bool                                                        // 是否显示高亮与注释入口（关闭时一键彻底隐藏）
+	Annotations        []annotations.Note                                          // 当前文档的全部高亮与批注列表
+	ActiveAnnotationID string                                                      // 当前聚焦查看/编辑的批注 ID
+	OnAnnotateBlock    func(kind annotations.TargetKind, line int, quote string)   // 点击公式/代码块评论按钮时的回调
+	OnSelectAnnotation func(noteID string)                                         // 点击已存在批注徽章时的回调
+
+	// 文档内查找高亮（Ctrl+F / Ctrl+H）：同步透传至代码块、表格、引用/Alert 与公式块内部高亮显示
+	FindMatches []FindMatch
+}
+
+// Decorations 是一次即时渲染计算的 GPU 装饰结果。
+type Decorations struct {
+	Replacements    []editor.Replacement
+	Blocks          []editor.Block
+	LineStyles      []editor.LineStyle
+	TextBackgrounds []editor.TextBackground
+}
+
+// Compute 根据当前编辑器缓冲区和精确光标偏移，计算词元级即时渲染装饰。
+func Compute(st *editor.State, opts Options) Decorations {
+	if st == nil || st.Buffer == nil {
+		return Decorations{}
+	}
+	b := st.Buffer
+	if opts.UIState != nil {
+		// 先同步块锚点行号迁移，确保下方所有交互块读取到的 TableLayouts / CodeSessions / MathLine 均为最新行号
+		opts.UIState.ReconcileBuffer(b)
+	}
+	baseSize := opts.BaseFontSize
+	if baseSize <= 0 {
+		baseSize = 15
+	}
+	fontFamily := strings.TrimSpace(opts.FontFamily)
+	if fontFamily == "" {
+		fontFamily = ProseFont
+	}
+
+	var sels []editor.Selection
+	var carets map[int]bool
+	if opts.UIState == nil || !opts.UIState.HasActiveSubEditor() {
+		sels = st.Selections()
+		carets = activeCaretLines(st)
+	}
+	fnDefs := scanFootnoteDefs(b)
+	var out Decorations
+
+	// 论文高亮与块级注释索引（ShowAnnotations 为 false 时一键彻底隐藏，不注入任何高亮或评论按钮）
+	var blockNotesByLine map[int][]annotations.Note
+	var lineHasTextAnn map[int]bool
+	if opts.ShowAnnotations && len(opts.Annotations) > 0 {
+		bufLen := b.Len()
+		blockNotesByLine = make(map[int][]annotations.Note, len(opts.Annotations))
+		lineHasTextAnn = make(map[int]bool, len(opts.Annotations))
+		for _, n := range opts.Annotations {
+			if n.Kind == annotations.TargetText {
+				sOff, eOff := n.StartOffset, n.EndOffset
+				if sOff < 0 {
+					sOff = 0
+				}
+				if eOff > bufLen {
+					eOff = bufLen
+				}
+				if eOff > sOff {
+					out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
+						Start: sOff,
+						End:   eOff,
+						Color: HighlightBgColor(n.Color, opts.ThemeSpec.Dark, n.ID == opts.ActiveAnnotationID),
+					})
+					fromLn := b.Pos(sOff).Line
+					toLn := b.Pos(eOff - 1).Line
+					for ln := fromLn; ln <= toLn; ln++ {
+						lineHasTextAnn[ln] = true
+					}
+				}
+			} else {
+				blockNotesByLine[n.Line] = append(blockNotesByLine[n.Line], n)
+			}
+		}
+	}
+	blockAnnFor := func(line int) blockAnnotationCtx {
+		if !opts.ShowAnnotations {
+			return blockAnnotationCtx{}
+		}
+		return blockAnnotationCtx{
+			enabled:    true,
+			notes:      blockNotesByLine[line],
+			activeID:   opts.ActiveAnnotationID,
+			onAnnotate: opts.OnAnnotateBlock,
+			onSelect:   opts.OnSelectAnnotation,
+		}
+	}
+
+	// 辅助函数：截取与字节区间 [lo, hi] 相交的 Ctrl+F 查找高亮，并转为相对于 base 的局部偏移
+	findMatchesInRange := func(lo, hi, base int) []FindMatch {
+		if len(opts.FindMatches) == 0 || hi <= lo {
+			return nil
+		}
+		var hits []FindMatch
+		for _, m := range opts.FindMatches {
+			if m.End <= lo || m.Start >= hi {
+				continue
+			}
+			s := max(m.Start, lo) - base
+			e := min(m.End, hi) - base
+			if e > s {
+				hits = append(hits, FindMatch{Start: s, End: e, Active: m.Active})
+			}
+		}
+		return hits
+	}
+
+	// 顶部安全留白块：静止在文档顶部时不遮挡正文，向上滚动后文档内容顺滑穿过顶部液态玻璃/高斯模糊层
+	if opts.TopSpacerHeight > 0 && b.LineCount() > 0 {
+		h := opts.TopSpacerHeight
+		out.Blocks = append(out.Blocks, editor.Block{
+			Line:   0,
+			Above:  true,
+			Height: h,
+			Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
+				e.Height(h)
+			},
+		})
+	}
+
+	var alignStack []htmlContainerFrame
+
+	for i := 0; i < b.LineCount(); i++ {
+		// 0. 文档顶部 YAML Frontmatter（--- ... ---）：折叠为 Notion 风格属性胶囊卡片，绝不当成两条分割线渲染
+		if i == 0 {
+			if fields, fmLast, ok := ParseFrontmatter(b); ok {
+				if !rangeHasCaret(carets, 0, fmLast) {
+					startOff, endOff := linesByteRange(b, 0, fmLast)
+					out.Replacements = append(out.Replacements, editor.Replacement{
+						Start: startOff,
+						End:   endOff,
+					})
+					out.Blocks = append(out.Blocks, frontmatterBlock(st, fmLast, fields, baseSize, opts.ThemeSpec, opts.UIState))
+				} else {
+					for ln := 0; ln <= fmLast; ln++ {
+						out.LineStyles = append(out.LineStyles, editor.LineStyle{
+							Line:       ln,
+							Font:       ui.Font{Family: MonoFont, Size: baseSize * 0.86},
+							LineHeight: 1.52,
+						})
+					}
+				}
+				i = fmLast
+				continue
+			}
+		}
+
+		line := b.Line(i)
+		trimmed := strings.TrimSpace(strings.TrimRight(line, "\r"))
+
+		// 1. 围栏代码块（``` 或 ~~~）—— Mermaid 自动渲染为原生 GPU 矢量图表，其余渲染为 Typedown 极简圆角代码卡片
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			lang, last, closed := fencedCodeEnd(b, i)
+			if closed {
+				startOff, endOff := linesByteRange(b, i, last)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				if strings.EqualFold(strings.TrimSpace(lang), "mermaid") {
+					out.Blocks = append(out.Blocks, mermaidBlockWidget(
+						st, i, last, baseSize,
+						opts.ThemeSpec, opts.EditorTheme, opts.UIState,
+						opts.OnModify, opts.OnCopyText, blockAnnFor(i),
+					))
+				} else {
+					var codeFinds []FindMatch
+					if i+1 < last {
+						bodyStart := b.Offset(editor.Pos{Line: i + 1, Col: 0})
+						bodyEnd := b.Offset(editor.Pos{Line: last, Col: 0})
+						codeFinds = findMatchesInRange(bodyStart, bodyEnd, bodyStart)
+					}
+					out.Blocks = append(out.Blocks, codeBlockWidget(
+						st, i, last, lang, baseSize,
+						opts.ThemeSpec, opts.EditorTheme, opts.UIState,
+						opts.OnModify, opts.OnCopyText, blockAnnFor(i), codeFinds,
+					))
+				}
+			} else {
+				for ln := i; ln <= last; ln++ {
+					sz := baseSize * 0.88
+					if ln == i {
+						sz = baseSize * 0.84
+					}
+					out.LineStyles = append(out.LineStyles, editor.LineStyle{
+						Line:       ln,
+						Font:       ui.Font{Family: MonoFont, Size: sz},
+						LineHeight: 1.58,
+					})
+				}
+			}
+			i = last
+			continue
+		}
+
+		// 1.2 HTML 注释块 <!-- ... -->：光标不在其内时整块隐藏，光标进入时以淡雅等宽样式展示源码（且绝不渲染注释内的标题/图片）
+		if last, ok := detectHTMLCommentRange(b, i); ok {
+			if !rangeHasCaret(carets, i, last) {
+				startOff, endOff := linesByteRange(b, i, last)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+			} else {
+				for ln := i; ln <= last; ln++ {
+					out.LineStyles = append(out.LineStyles, editor.LineStyle{
+						Line:       ln,
+						Font:       ui.Font{Family: MonoFont, Size: baseSize * 0.86},
+						LineHeight: 1.50,
+					})
+				}
+			}
+			i = last
+			continue
+		}
+
+		// 1.3 HTML 对齐容器起止标签（<div align="center"> / <center> / <p align="right"> / </div> 等）
+		if tag, al, hasAl, okOpen := detectHTMLContainerOpen(trimmed); okOpen {
+			alignStack = append(alignStack, htmlContainerFrame{tag: tag, align: al, hasAlign: hasAl})
+			if !carets[i] {
+				startOff, endOff := linesByteRange(b, i, i)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+			}
+			continue
+		}
+		if tag, okClose := detectHTMLContainerClose(trimmed); okClose {
+			alignStack = popHTMLContainer(alignStack, tag)
+			if !carets[i] {
+				startOff, endOff := linesByteRange(b, i, i)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+			}
+			continue
+		}
+
+		// 1.4 独立行 HTML <br />：光标未触碰时隐藏标签本身；若相邻为空行或连续 <br /> 则保留适度垂直留白
+		if isHTMLBRLine(trimmed) && !carets[i] {
+			startOff, endOff := linesByteRange(b, i, i)
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			prevBlank := i == 0 || strings.TrimSpace(strings.TrimRight(b.Line(i-1), "\r")) == "" || isHTMLBRLine(strings.TrimSpace(b.Line(i-1)))
+			nextBlank := i+1 >= b.LineCount() || strings.TrimSpace(strings.TrimRight(b.Line(i+1), "\r")) == "" || isHTMLBRLine(strings.TrimSpace(b.Line(i+1)))
+			if prevBlank || nextBlank {
+				out.Blocks = append(out.Blocks, htmlSpacerBlock(i, max(float32(8), baseSize*0.6)))
+			}
+			continue
+		}
+
+		activeAlign, hasContainerAlign := activeHTMLAlign(alignStack)
+
+		// 1.5 Markdown 块间空分隔行紧凑折叠（对齐 Typedown / Typora 排版，无损保留原始 .md 空行）
+		// 注意：当开启左侧行号槽时，不可将空行压缩至小于行号字高，否则行号会与上下行严重重叠。
+		if opts.CompactBlankLines && !opts.ShowLineNumbers && trimmed == "" && !carets[i] {
+			prevText := ""
+			if i > 0 {
+				prevText = strings.TrimRight(b.Line(i-1), "\r")
+			}
+			nextText := ""
+			if i+1 < b.LineCount() {
+				nextText = strings.TrimRight(b.Line(i+1), "\r")
+			}
+			prevTrim := strings.TrimSpace(prevText)
+			nextTrim := strings.TrimSpace(nextText)
+
+			// 仅折叠块间的单个空分隔行（连续多空行保持适度留白，光标落在该行时自动恢复正常行高）
+			if prevTrim != "" || nextTrim != "" {
+				gapSize := float32(5.5)
+				switch {
+				case isListItemLine(prevText) && isListItemLine(nextText):
+					// 列表项之间的 Markdown 宽松空行折叠为极紧密间距（与 Typedown 一致）
+					gapSize = 3.0
+				case reHeading.MatchString(prevText) || reHeading.MatchString(nextText):
+					gapSize = 6.5
+				}
+				out.LineStyles = append(out.LineStyles, editor.LineStyle{
+					Line:       i,
+					Font:       ui.Font{Family: fontFamily, Size: gapSize},
+					LineHeight: 1.0,
+				})
+			}
+			continue
+		}
+
+		// 2. 块级数学公式（$$ ... $$）—— 始终保持 Notion 风格公式卡片渲染，不因光标移动退回 Markdown 源码；
+		// 点击卡片弹出下方浮层编辑，点击文档其他区域自动保存并退出编辑态。
+		if expr, last, ok := displayMathRange(b, i); ok {
+			startOff, endOff := linesByteRange(b, i, last)
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			mathFinds := findMatchesInRange(startOff, endOff, startOff)
+			out.Blocks = append(out.Blocks, mathBlockWidget(st, i, expr, baseSize, opts.UIState, opts.OnModify, opts.OnCopyText, blockAnnFor(i), mathFinds))
+			i = last
+			continue
+		}
+
+		// 2.5 HTML 块级组件：<details> 折叠块 / <table> 表格 / <pre> 代码块 / <blockquote> 引用 / <ul><ol> 列表
+		// <details> 遵循「原地编辑、永不退回源码」原则：始终保持折叠卡片形态，点击正文或「编辑」按钮直接在卡片内部修改。
+		if detSpec, last, ok := detectHTMLDetailsRange(b, i); ok {
+			startOff, endOff := linesByteRange(b, i, last)
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			detFinds := findMatchesInRange(startOff, endOff, 0)
+			out.Blocks = append(out.Blocks, htmlDetailsBlock(st, i, last, detSpec, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnModify, opts.OnCopyText, opts.OnOpenLink, detFinds))
+			i = last
+			continue
+		}
+		if tblSpec, last, ok := detectHTMLTableRange(b, i); ok && !rangeHasCaret(carets, i, last) {
+			startOff, endOff := linesByteRange(b, i, last)
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			tblFinds := findMatchesInRange(startOff, endOff, 0)
+			out.Blocks = append(out.Blocks, htmlTableBlock(st, i, last, tblSpec, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.BaseDir, opts.OnOpenLink, opts.OnAssetLoaded, tblFinds))
+			i = last
+			continue
+		}
+		if preLang, preCode, last, ok := detectHTMLPreRange(b, i); ok && !rangeHasCaret(carets, i, last) {
+			startOff, endOff := linesByteRange(b, i, last)
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			out.Blocks = append(out.Blocks, htmlPreBlock(st, i, preLang, preCode, baseSize, opts.UIState, opts.OnCopyText))
+			i = last
+			continue
+		}
+		if bqItems, last, ok := detectHTMLBlockquoteRange(b, i); ok && !rangeHasCaret(carets, i, last) {
+			startOff, endOff := linesByteRange(b, i, last)
+			bqFinds := findMatchesInRange(startOff, endOff, 0)
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			out.Blocks = append(out.Blocks, blockquoteBlock(st, i, last, bqItems, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnModify, opts.OnCopyText, opts.OnOpenLink, bqFinds))
+			i = last
+			continue
+		}
+		if ordered, listItems, last, ok := detectHTMLListRange(b, i); ok && !rangeHasCaret(carets, i, last) {
+			startOff, endOff := linesByteRange(b, i, last)
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			out.Blocks = append(out.Blocks, htmlListBlock(st, i, last, ordered, listItems, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnOpenLink))
+			i = last
+			continue
+		}
+
+		start := b.Offset(editor.Pos{Line: i})
+
+		// 4. Notion 风格可视化 GFM 表格（支持单元格 Markdown 渲染 + 列宽/行高自由拖拽拉伸）
+		if strings.HasPrefix(trimmed, "|") && i+1 < b.LineCount() && isTableDelimiter(b.Line(i+1)) {
+			last := i + 1
+			for last+1 < b.LineCount() && strings.HasPrefix(strings.TrimSpace(b.Line(last+1)), "|") {
+				last++
+			}
+			startOff, endOff := linesByteRange(b, i, last)
+			tableFinds := findMatchesInRange(startOff, endOff, 0)
+			isEditingTable := opts.UIState != nil && opts.UIState.TableLine == i
+			if isEditingTable || hasActiveFindMatch(tableFinds) || !rangeHasCaret(carets, i, last) {
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				out.Blocks = append(out.Blocks, tableBlock(st, i, last, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnModify, opts.OnOpenLink, tableFinds))
+			}
+			i = last
+			continue
+		}
+
+		// 4.5 连续多行/长折行引用块（> ...）：
+		//   - GitHub Alerts（> [!NOTE]/[!TIP]/[!IMPORTANT]/[!WARNING]/[!CAUTION]）始终保持彩色卡片渲染并在卡片内原地编辑，绝不退回 Markdown 源码；
+		//   - 普通引用块在光标未落入（或处于搜索高亮态）时以完整贯穿折行的左侧竖线与淡雅文字渲染。
+		if items, last, ok := blockquoteRange(b, i); ok {
+			_, isAlert := detectGitHubAlert(items)
+			startOff, endOff := linesByteRange(b, i, last)
+			bqFinds := findMatchesInRange(startOff, endOff, 0)
+			if isAlert || hasActiveFindMatch(bqFinds) || !rangeHasCaret(carets, i, last) {
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				out.Blocks = append(out.Blocks, blockquoteBlock(st, i, last, items, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnModify, opts.OnCopyText, opts.OnOpenLink, bqFinds))
+				i = last
+				continue
+			}
+		}
+
+		// 4.8 并排图片与连续状态徽章行（如 README 顶部多枚 shields.io 徽章横向自动折行排版）
+		if badgeSpecs, badgeAlign, last, ok := detectBadgeRowRange(b, i, activeAlign, hasContainerAlign); ok && !rangeHasCaret(carets, i, last) {
+			startOff, endOff := linesByteRange(b, i, last)
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			out.Blocks = append(out.Blocks, badgeRowBlock(st, i, last, badgeSpecs, badgeAlign, opts.BaseDir, opts.UIState, opts.OnOpenLink, opts.OnAssetLoaded))
+			i = last
+			continue
+		}
+
+		// 5. 独立图片（支持 Markdown、<picture> 与单/多行 HTML <img>）
+		if imgSpec, last, ok := detectImageRangeWithContext(b, i, opts.ThemeSpec.Dark, activeAlign, hasContainerAlign); ok {
+			if !rangeHasCaret(carets, i, last) {
+				startOff, endOff := linesByteRange(b, i, last)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+			}
+			out.Blocks = append(out.Blocks, imageBlock(st, i, last, imgSpec, opts.BaseDir, opts.UIState, opts.OnModify, opts.OnOpenLink, opts.OnAssetLoaded))
+			i = last
+			continue
+		}
+
+		// 6. 分隔线 --- / *** / <hr />（仅光标不在该行时渲染为细线块）
+		if (reHR.MatchString(line) || isHTMLHRLine(trimmed)) && !carets[i] {
+			startOff, endOff := linesByteRange(b, i, i)
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			out.Blocks = append(out.Blocks, hrBlock(i))
+			continue
+		}
+
+		mathSpans := findInlineMathSpans(line)
+		inlineSpans := findInlineFormatSpans(line, mathSpans)
+		var codeBounds [][2]int
+		for _, sp := range inlineSpans {
+			if sp.isCode {
+				codeBounds = append(codeBounds, [2]int{sp.openStart, sp.closeEnd})
+			}
+		}
+
+		// 6.2 HTML 标题行 <h1>..<h6>
+		if lvl, hAl, hasHAl, hInner, hOpenS, hOpenE, hCloseS, hCloseE, okH := detectHTMLHeadingLine(line); okH {
+			resolvedAlign := activeAlign
+			resolvedHasAlign := hasContainerAlign
+			if hasHAl {
+				resolvedAlign = hAl
+				resolvedHasAlign = true
+			}
+			if !carets[i] && !lineHasTextAnn[i] && ((resolvedHasAlign && resolvedAlign != ui.Start) || lineHasStyledInlineHTML(hInner, nil, nil)) {
+				startOff, endOff := linesByteRange(b, i, i)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				lineFinds := findMatchesInRange(startOff, endOff, start+hOpenE)
+				out.Blocks = append(out.Blocks, alignedHeadingBlock(st, i, lvl, hInner, resolvedAlign, fontFamily, baseSize, opts.ThemeSpec, opts.OnOpenLink, lineFinds))
+				continue
+			}
+			out.LineStyles = append(out.LineStyles, headingStyle(i, lvl, baseSize, fontFamily))
+			if lvl <= 2 && !caretTouchesRange(sels, start+hOpenS, start+hOpenE) {
+				out.Blocks = append(out.Blocks, headingUnderlineBlock(i, opts.ThemeSpec))
+			}
+			if !caretTouchesRange(sels, start+hOpenS, start+hOpenE) {
+				out.Replacements = append(out.Replacements, editor.Replacement{Start: start + hOpenS, End: start + hOpenE})
+			}
+			if !caretTouchesRange(sels, start+hCloseS, start+hCloseE) {
+				out.Replacements = append(out.Replacements, editor.Replacement{Start: start + hCloseS, End: start + hCloseE})
+			}
+		}
+
+		// 6.4 对齐容器内或含行内富 HTML 的 Markdown 标题（如 <div align="center"> 内的 # mdMygo）
+		if m := reHeading.FindStringSubmatchIndex(line); m != nil && !carets[i] && !lineHasTextAnn[i] {
+			if (hasContainerAlign && activeAlign != ui.Start) || lineHasStyledInlineHTML(line, mathSpans, codeBounds) {
+				level := m[3] - m[2]
+				titleText := strings.TrimSpace(line[m[1]:])
+				startOff, endOff := linesByteRange(b, i, i)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				lineFinds := findMatchesInRange(startOff, endOff, start+m[1])
+				out.Blocks = append(out.Blocks, alignedHeadingBlock(st, i, level, titleText, activeAlign, fontFamily, baseSize, opts.ThemeSpec, opts.OnOpenLink, lineFinds))
+				continue
+			}
+		}
+
+		// 6.5 普通 Markdown 标题行样式
+		if m := reHeading.FindStringSubmatchIndex(line); m != nil {
+			level := m[3] - m[2]
+			out.LineStyles = append(out.LineStyles, headingStyle(i, level, baseSize, fontFamily))
+			if level <= 2 && !caretTouchesRange(sels, start, start+m[1]) {
+				out.Blocks = append(out.Blocks, headingUnderlineBlock(i, opts.ThemeSpec))
+			}
+		}
+
+		// 6.6 单行 HTML 文本容器（<p align="center">...</p> / <center>...</center> / <figcaption>...</figcaption>）
+		if tag, cAl, hasCAl, cInner, okSC := detectSingleLineHTMLContainer(trimmed); okSC && !carets[i] && !lineHasTextAnn[i] {
+			resolvedAlign := activeAlign
+			if hasCAl {
+				resolvedAlign = cAl
+			} else if tag == "figcaption" {
+				resolvedAlign = ui.Center
+			}
+			startOff, endOff := linesByteRange(b, i, i)
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			innerIdx := strings.Index(line, cInner)
+			findBase := start
+			if innerIdx >= 0 {
+				findBase = start + innerIdx
+			}
+			lineFinds := findMatchesInRange(startOff, endOff, findBase)
+			out.Blocks = append(out.Blocks, alignedTextBlock(st, i, cInner, resolvedAlign, tag == "figcaption", "", 0, fontFamily, baseSize, opts.ThemeSpec, opts.OnOpenLink, lineFinds))
+			continue
+		}
+
+		// 6.8 对齐容器内的普通段落，或含行内富 HTML 样式/实体的文本行（<kbd>/<mark>/<u>/<sup>/<sub>/<span style="color:...">/<a href>/<br />/&copy;）
+		if !carets[i] && !lineHasTextAnn[i] && trimmed != "" && !reTask.MatchString(line) && !reQuote.MatchString(line) {
+			hasSpecialMD := len(findWikiLinks(line)) > 0 || len(findFootnoteRefs(line)) > 0
+			useRichHTML := (hasContainerAlign && activeAlign != ui.Start) || (!hasSpecialMD && lineHasStyledInlineHTML(line, mathSpans, codeBounds))
+			if useRichHTML {
+				bodyText := strings.TrimRight(line, "\r")
+				bodyCol := 0
+				prefixBullet := ""
+				indentPx := float32(0)
+				if bm := reBullet.FindStringSubmatchIndex(bodyText); bm != nil {
+					indentPx = float32(len(bodyText[bm[2]:bm[3]])) * 10
+					prefixBullet = "•"
+					bodyCol = bm[1]
+					bodyText = bodyText[bm[1]:]
+				} else if om := reOrderedList.FindStringIndex(bodyText); om != nil {
+					rawPrefix := bodyText[:om[1]]
+					leadSpaces := len(rawPrefix) - len(strings.TrimLeft(rawPrefix, " \t"))
+					indentPx = float32(leadSpaces) * 10
+					prefixBullet = strings.TrimSpace(rawPrefix)
+					bodyCol = om[1]
+					bodyText = bodyText[om[1]:]
+				}
+				startOff, endOff := linesByteRange(b, i, i)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				lineFinds := findMatchesInRange(startOff, endOff, start+bodyCol)
+				out.Blocks = append(out.Blocks, alignedTextBlock(st, i, bodyText, activeAlign, false, prefixBullet, indentPx, fontFamily, baseSize, opts.ThemeSpec, opts.OnOpenLink, lineFinds))
+				continue
+			}
+		}
+
+		// ==================== 词元级精准行内即时渲染 ====================
+		// 即使光标在当前行，也只展开光标真正触碰的那个 Markdown 语法单元，
+		// 同一行的其余符号（•、**粗体**、`行内代码`、链接、行内公式）全部保持优美渲染！
+
+		// 7. 隐藏标题 "# "（仅光标触碰前缀时展开）
+		if m := reHeading.FindStringIndex(line); m != nil {
+			if !caretTouchesRange(sels, start, start+m[1]) {
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: start,
+					End:   start + m[1],
+				})
+			}
+		}
+
+		// 8. 任务复选框 / 无序圆点 / 引用竖线
+		//    当用户刚敲完 "- " / "> "（光标位于空格之后）立刻即时渲染为 "• " / "▎"，
+		//    仅当光标回到前缀标记内部（空格之前）时才展开原始标记以便修改。
+		if m := reTask.FindStringSubmatchIndex(line); m != nil {
+			if !caretTouchesRange(sels, start+m[0], start+m[5]-1) {
+				out.Replacements = append(out.Replacements, taskCheckbox(st, start+m[0], start+m[5], opts.OnModify))
+			}
+		} else if m := reBullet.FindStringSubmatchIndex(line); m != nil {
+			if !caretTouchesRange(sels, start+m[0], start+m[5]) {
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: start + m[4],
+					End:   start + m[5],
+					Text:  "•",
+				})
+			}
+		} else if m := reQuote.FindStringSubmatchIndex(line); m != nil {
+			if !caretTouchesRange(sels, start+m[0], start+m[5]) {
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: start + m[4],
+					End:   start + m[5],
+					Text:  "▎",
+				})
+			}
+		}
+
+		// 9. 行内数学公式 $...$（仅光标触碰该公式区间时展开）
+		for _, ms := range mathSpans {
+			if caretTouchesRange(sels, start+ms[0], start+ms[1]) {
+				continue
+			}
+			formatted := mathfmt.FormatInline(line[ms[0]+1 : ms[1]-1])
+			if formatted != "" {
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: start + ms[0],
+					End:   start + ms[1],
+					Text:  formatted,
+				})
+			}
+		}
+
+		// 10. 支持任意嵌套的行内强调 / 删除线 / 行内代码标记隐藏（如 **`one`**、***粗斜体***、~~**删除加粗**~~、**含 `code` 文本**）
+		//     仅光标触碰对应语法单元时展开该单元标记；同时为行内代码区间附加淡雅底纹，使 **`one`** 同时保留加粗与行内代码双重样式！
+		inlineCodeBg := opts.ThemeSpec.InlineCodeBg
+		if inlineCodeBg.A == 0 {
+			inlineCodeBg = opts.ThemeSpec.TokInline.Alpha(0.11)
+		}
+		if inlineCodeBg.A == 0 {
+			inlineCodeBg = ui.RGBA(128, 128, 140, 0.14)
+		}
+		for _, sp := range inlineSpans {
+			if sp.isCode && sp.openEnd < sp.closeStart {
+				out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
+					Start: start + sp.openEnd,
+					End:   start + sp.closeStart,
+					Color: inlineCodeBg,
+				})
+			}
+			if caretTouchesRange(sels, start+sp.openStart, start+sp.closeEnd) {
+				continue
+			}
+			out.Replacements = append(out.Replacements,
+				editor.Replacement{Start: start + sp.openStart, End: start + sp.openEnd},
+				editor.Replacement{Start: start + sp.closeStart, End: start + sp.closeEnd},
+			)
+		}
+
+		// 11. 链接 [label](url) 隐藏括号与目标地址（支持含成对括号的维基百科 URL 与本地文件名），
+		//     并在末尾呈现精致可点击跳转微图标（同时支持 Ctrl+点击链接任意位置跳转）
+		var mdLinkBounds [][2]int
+		for _, lk := range findMarkdownLinks(line) {
+			if lk.isImage || overlapsAny(lk.start, lk.end, mathSpans) {
+				continue
+			}
+			mdLinkBounds = append(mdLinkBounds, [2]int{lk.start, lk.end})
+			if caretTouchesRange(sels, start+lk.start, start+lk.end) {
+				continue
+			}
+			out.Replacements = append(out.Replacements,
+				editor.Replacement{Start: start + lk.openStart, End: start + lk.openEnd},
+			)
+			if lk.target != "" && opts.OnOpenLink != nil {
+				out.Replacements = append(out.Replacements, linkJumpChip(start+lk.tailStart, start+lk.tailEnd, lk.target, opts.OnOpenLink))
+			} else {
+				out.Replacements = append(out.Replacements, editor.Replacement{Start: start + lk.tailStart, End: start + lk.tailEnd})
+			}
+		}
+
+		// 12. 双向链接 [[WikiLink]] / [[Target|Alias]]：隐藏双括号与别名源路径，呈现淡色高亮与可点击跳转图标
+		wikiTint := opts.ThemeSpec.Accent.Alpha(0.10)
+		if wikiTint.A == 0 {
+			wikiTint = ui.RGBA(37, 99, 235, 0.10)
+		}
+		for _, wl := range findWikiLinks(line) {
+			if overlapsAny(wl.start, wl.end, mathSpans) || overlapsAny(wl.start, wl.end, codeBounds) {
+				continue
+			}
+			if caretTouchesRange(sels, start+wl.start, start+wl.end) {
+				continue
+			}
+			if wl.openEnd < wl.tailStart {
+				out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
+					Start: start + wl.openEnd,
+					End:   start + wl.tailStart,
+					Color: wikiTint,
+				})
+			}
+			out.Replacements = append(out.Replacements,
+				editor.Replacement{Start: start + wl.start, End: start + wl.openEnd},
+			)
+			if opts.OnOpenLink != nil {
+				out.Replacements = append(out.Replacements, wikiLinkChip(start+wl.tailStart, start+wl.end, wl.target, opts.OnOpenLink))
+			} else {
+				out.Replacements = append(out.Replacements, editor.Replacement{Start: start + wl.tailStart, End: start + wl.end})
+			}
+		}
+
+		// 13. 脚注引用 [^1]：渲染为可点击上标胶囊，点击弹出注文预览卡片并支持一键跳转定义行
+		for _, fn := range findFootnoteRefs(line) {
+			if overlapsAny(fn.start, fn.end, mathSpans) || overlapsAny(fn.start, fn.end, codeBounds) {
+				continue
+			}
+			if caretTouchesRange(sels, start+fn.start, start+fn.end) {
+				continue
+			}
+			def, hasDef := fnDefs[fn.id]
+			out.Replacements = append(out.Replacements, footnoteBadge(start+fn.start, start+fn.end, fn.id, def, hasDef, i, opts.UIState))
+		}
+
+		// 14. 词元级行内 HTML 标签与实体（当光标落在该行或存在批注高亮时，仅展开光标触碰的 HTML 标签）
+		htmlExclude := make([][2]int, 0, len(mathSpans)+len(codeBounds)+len(mdLinkBounds))
+		htmlExclude = append(htmlExclude, mathSpans...)
+		htmlExclude = append(htmlExclude, codeBounds...)
+		htmlExclude = append(htmlExclude, mdLinkBounds...)
+		for _, cm := range findInlineHTMLComments(line, htmlExclude) {
+			if !caretTouchesRange(sels, start+cm[0], start+cm[1]) {
+				out.Replacements = append(out.Replacements, editor.Replacement{Start: start + cm[0], End: start + cm[1]})
+			}
+		}
+		markBg := ui.RGBA(250, 204, 21, 0.34)
+		kbdBg := ui.RGBA(128, 128, 140, 0.14)
+		if opts.ThemeSpec.Dark {
+			markBg = ui.RGBA(250, 204, 21, 0.28)
+			kbdBg = ui.RGBA(255, 255, 255, 0.12)
+		}
+		for _, hs := range findInlineHTMLSpans(line, htmlExclude) {
+			if hs.openEnd < hs.closeStart {
+				switch {
+				case hs.isCode:
+					out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
+						Start: start + hs.openEnd,
+						End:   start + hs.closeStart,
+						Color: inlineCodeBg,
+					})
+				case hs.isKbd:
+					out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
+						Start: start + hs.openEnd,
+						End:   start + hs.closeStart,
+						Color: kbdBg,
+					})
+				case hs.isMark:
+					out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
+						Start: start + hs.openEnd,
+						End:   start + hs.closeStart,
+						Color: markBg,
+					})
+				}
+			}
+			if caretTouchesRange(sels, start+hs.start, start+hs.end) {
+				continue
+			}
+			if hs.isBR {
+				replText := ""
+				if strings.TrimSpace(line[hs.end:]) != "" && strings.TrimSpace(line[:hs.start]) != "" {
+					replText = " "
+				}
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: start + hs.start,
+					End:   start + hs.end,
+					Text:  replText,
+				})
+				continue
+			}
+			if hs.tag == "entity" {
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: start + hs.start,
+					End:   start + hs.end,
+					Text:  hs.entityText,
+				})
+				continue
+			}
+			if hs.openEnd > hs.start && hs.end > hs.closeStart {
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: start + hs.start,
+					End:   start + hs.openEnd,
+				})
+				if hs.tag == "a" && hs.href != "" && opts.OnOpenLink != nil {
+					out.Replacements = append(out.Replacements, linkJumpChip(start+hs.closeStart, start+hs.end, hs.href, opts.OnOpenLink))
+				} else {
+					out.Replacements = append(out.Replacements, editor.Replacement{
+						Start: start + hs.closeStart,
+						End:   start + hs.end,
+					})
+				}
+			}
+		}
+	}
+
+	if opts.BottomSpacerHeight > 0 && b.LineCount() > 0 {
+		bh := opts.BottomSpacerHeight
+		out.Blocks = append(out.Blocks, editor.Block{
+			Line:   b.LineCount() - 1,
+			Above:  false,
+			Height: bh,
+			Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
+				e.Height(bh)
+			},
+		})
+	}
+
+	return out
+}
+
+func hasActiveFindMatch(ms []FindMatch) bool {
+	for _, m := range ms {
+		if m.Active {
+			return true
+		}
+	}
+	return false
+}
+
+// caretTouchesRange 判断任意光标或选区是否落入或紧贴字节区间 [start, end]。
+func caretTouchesRange(sels []editor.Selection, start, end int) bool {
+	for _, s := range sels {
+		lo, hi := s.Start(), s.End()
+		if hi < lo {
+			lo, hi = hi, lo
+		}
+		if lo <= end && hi >= start {
+			return true
+		}
+	}
+	return false
+}
+
+func linesByteRange(b *editor.Buffer, first, last int) (int, int) {
+	startOff := b.Offset(editor.Pos{Line: first, Col: 0})
+	if last+1 < b.LineCount() {
+		return startOff, b.Offset(editor.Pos{Line: last + 1, Col: 0})
+	}
+	return startOff, b.Len()
+}
+
+func rangeHasCaret(carets map[int]bool, first, last int) bool {
+	for ln := first; ln <= last; ln++ {
+		if carets[ln] {
+			return true
+		}
+	}
+	return false
+}
+
+func findInlineMathSpans(line string) [][2]int {
+	var spans [][2]int
+	inCode := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if ch == '`' {
+			inCode = !inCode
+			continue
+		}
+		if inCode {
+			continue
+		}
+		if ch == '\\' {
+			i++
+			continue
+		}
+		if ch != '$' {
+			continue
+		}
+		if i+1 < len(line) && line[i+1] == '$' {
+			i++
+			continue
+		}
+		if i+1 >= len(line) || line[i+1] == ' ' || line[i+1] == '\t' {
+			continue
+		}
+		end := -1
+		for j := i + 1; j < len(line); j++ {
+			if line[j] == '\\' {
+				j++
+				continue
+			}
+			if line[j] == '`' {
+				break
+			}
+			if line[j] == '$' {
+				if line[j-1] != ' ' && line[j-1] != '\t' && !(j+1 < len(line) && line[j+1] >= '0' && line[j+1] <= '9') {
+					end = j + 1
+				}
+				break
+			}
+		}
+		if end > i+2 {
+			inner := line[i+1 : end-1]
+			if !isLikelyCurrencyPair(inner) {
+				spans = append(spans, [2]int{i, end})
+			}
+			i = end - 1
+		}
+	}
+	return spans
+}
+
+func isLikelyCurrencyPair(inner string) bool {
+	if len(inner) > 48 && !strings.ContainsAny(inner, `\^_+-=<>*/()`) {
+		return true
+	}
+	return false
+}
+
+func overlapsAny(start, end int, spans [][2]int) bool {
+	for _, sp := range spans {
+		if start < sp[1] && end > sp[0] {
+			return true
+		}
+	}
+	return false
+}
+
+type inlineFormatSpan struct {
+	openStart  int
+	openEnd    int
+	closeStart int
+	closeEnd   int
+	isCode     bool
+}
+
+// findInlineFormatSpans 扫描一行内的所有行内代码、加粗、斜体与删除线标记，完整支持任意嵌套组合
+// （如 **`one`**、*`code`*、***粗斜体***、~~**删除加粗**~~、**含 `a` 与 `b` 的加粗**）。
+func findInlineFormatSpans(line string, mathSpans [][2]int) []inlineFormatSpan {
+	n := len(line)
+	var spans []inlineFormatSpan
+	var codeSpans [][2]int
+
+	spanEndAt := func(pos int, list [][2]int) int {
+		for _, sp := range list {
+			if pos >= sp[0] && pos < sp[1] {
+				return sp[1]
+			}
+		}
+		return -1
+	}
+
+	// 1. 先提取全部行内代码片段（代码内部不解析 * / _ / ~ 强调符号）
+	for i := 0; i < n; {
+		if end := spanEndAt(i, mathSpans); end > i {
+			i = end
+			continue
+		}
+		if line[i] == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		if line[i] != '`' {
+			i++
+			continue
+		}
+		run := 1
+		for i+run < n && line[i+run] == '`' {
+			run++
+		}
+		if run > 2 {
+			i += run
+			continue
+		}
+		closeIdx := -1
+		for j := i + run; j < n; {
+			if line[j] != '`' {
+				j++
+				continue
+			}
+			cRun := 1
+			for j+cRun < n && line[j+cRun] == '`' {
+				cRun++
+			}
+			if cRun == run {
+				closeIdx = j
+				break
+			}
+			j += cRun
+		}
+		if closeIdx > i+run && !overlapsAny(i, closeIdx+run, mathSpans) {
+			spans = append(spans, inlineFormatSpan{
+				openStart:  i,
+				openEnd:    i + run,
+				closeStart: closeIdx,
+				closeEnd:   closeIdx + run,
+				isCode:     true,
+			})
+			codeSpans = append(codeSpans, [2]int{i, closeIdx + run})
+			i = closeIdx + run
+			continue
+		}
+		i += run
+	}
+
+	// 2. 再用栈匹配可嵌套的强调 / 加粗 / 删除线（跳过数学公式与行内代码内部，允许外层包裹行内代码）
+	type delimOpen struct {
+		ch    byte
+		pos   int
+		count int
+	}
+	var stack []delimOpen
+
+	isWordASCII := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+	}
+
+	for i := 0; i < n; {
+		if end := spanEndAt(i, mathSpans); end > i {
+			i = end
+			continue
+		}
+		if end := spanEndAt(i, codeSpans); end > i {
+			i = end
+			continue
+		}
+		if line[i] == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		ch := line[i]
+		if ch != '*' && ch != '_' && ch != '~' {
+			i++
+			continue
+		}
+		run := 1
+		for i+run < n && line[i+run] == ch {
+			run++
+		}
+		if ch == '~' && run != 2 {
+			i += run
+			continue
+		}
+		if run > 3 {
+			i += run
+			continue
+		}
+
+		var prevB, nextB byte
+		if i > 0 {
+			prevB = line[i-1]
+		}
+		if i+run < n {
+			nextB = line[i+run]
+		}
+		prevSpace := prevB == 0 || prevB == ' ' || prevB == '\t'
+		nextSpace := nextB == 0 || nextB == ' ' || nextB == '\t'
+
+		canOpen := !nextSpace
+		canClose := !prevSpace
+		if ch == '_' {
+			if isWordASCII(prevB) {
+				canOpen = false
+			}
+			if isWordASCII(nextB) {
+				canClose = false
+			}
+		}
+
+		curPos := i
+		rem := run
+		if canClose {
+			for rem > 0 {
+				matchIdx := -1
+				for k := len(stack) - 1; k >= 0; k-- {
+					if stack[k].ch != ch {
+						continue
+					}
+					if ch == '~' && (stack[k].count != 2 || rem != 2) {
+						continue
+					}
+					matchIdx = k
+					break
+				}
+				if matchIdx < 0 {
+					break
+				}
+				op := &stack[matchIdx]
+				m := min(op.count, rem)
+				contentStart := op.pos + op.count
+				if curPos <= contentStart {
+					break
+				}
+				spans = append(spans, inlineFormatSpan{
+					openStart:  contentStart - m,
+					openEnd:    contentStart,
+					closeStart: curPos,
+					closeEnd:   curPos + m,
+					isCode:     false,
+				})
+				op.count -= m
+				if op.count == 0 {
+					stack = stack[:matchIdx]
+				} else {
+					stack = stack[:matchIdx+1]
+				}
+				curPos += m
+				rem -= m
+			}
+		}
+		if rem > 0 && canOpen {
+			stack = append(stack, delimOpen{ch: ch, pos: curPos, count: rem})
+		}
+		i += run
+	}
+
+	return spans
+}
+
+func activeCaretLines(st *editor.State) map[int]bool {
+	b := st.Buffer
+	carets := make(map[int]bool, 4)
+	for _, sel := range st.Selections() {
+		from := b.Pos(sel.Start()).Line
+		to := b.Pos(sel.End()).Line
+		for line := from; line <= to; line++ {
+			carets[line] = true
+		}
+	}
+	return carets
+}
+
+func headingStyle(line, level int, baseSize float32, fontFamily string) editor.LineStyle {
+	scales := [...]float32{1.0, 1.82, 1.42, 1.20, 1.08, 1.02, 1.0}
+	scale := float32(1.0)
+	if level >= 1 && level < len(scales) {
+		scale = scales[level]
+	}
+	return editor.LineStyle{
+		Line: line,
+		Font: ui.Font{
+			Family: fontFamily,
+			Size:   baseSize * scale,
+			Weight: 700,
+		},
+		LineHeight: 1.45,
+	}
+}
+
+func headingUnderlineBlock(line int, spec themes.Spec) editor.Block {
+	return editor.Block{
+		Line:   line,
+		Height: 6,
+		Label:  i18n.T("标题分割线", "Heading Divider"),
+		Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
+			t := c.Theme()
+			borderCol := spec.HeadingBorder
+			if borderCol.A == 0 {
+				borderCol = t.Border.Alpha(0.75)
+			}
+			e.Padding(2, 0, 3, 0).Children(func() {
+				ui.Box(c).FillWidth().Height(1).Background(borderCol)
+			})
+		},
+	}
+}
+
+func isListItemLine(line string) bool {
+	return reBullet.MatchString(line) || reOrderedList.MatchString(line) || reTask.MatchString(line)
+}
+
+func isTableDelimiter(line string) bool {
+	s := strings.TrimSpace(strings.TrimRight(line, "\r"))
+	if !strings.HasPrefix(s, "|") {
+		return false
+	}
+	s = strings.Trim(s, "|")
+	parts := strings.Split(s, "|")
+	if len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		c := strings.TrimSpace(p)
+		c = strings.Trim(c, ":")
+		if len(c) < 1 || strings.Trim(c, "-") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func taskCheckbox(st *editor.State, start, end int, onModify func()) editor.Replacement {
+	seg := st.Buffer.Slice(start, end)
+	done := strings.Contains(seg, "[x]") || strings.Contains(seg, "[X]")
+	label := i18n.T("未完成任务", "Unchecked Task")
+	icon := icons.CheckBoxUnchecked
+	if done {
+		label = i18n.T("已完成任务", "Completed Task")
+		icon = icons.CheckBoxChecked
+	}
+	return editor.Replacement{
+		Start:       start,
+		End:         end,
+		Interactive: true,
+		Label:       label,
+		Width:       22,
+		Content: func(c *ui.Context, e ui.Element, r editor.Replacement) {
+			t := c.Theme()
+			color := t.TextMuted
+			if done {
+				color = t.Accent
+			}
+			e.Center().Children(func() {
+				btn := ui.Button(c, "").KeepFocus().Padding(0).Background(ui.Transparent).
+					Border(0, ui.Transparent).TextColor(color).Children(func() {
+					ui.Icon(c, icon).FontSize(15)
+				})
+				if btn.Clicked() {
+					cur := st.Buffer.Slice(r.Start, r.End)
+					var next string
+					if strings.Contains(cur, "[x]") || strings.Contains(cur, "[X]") {
+						next = strings.Replace(strings.Replace(cur, "[x]", "[ ]", 1), "[X]", "[ ]", 1)
+					} else {
+						next = strings.Replace(cur, "[ ]", "[x]", 1)
+					}
+					st.Buffer.Edit(editor.Edit{Start: r.Start, End: r.End, Text: next})
+					if onModify != nil {
+						onModify()
+					}
+				}
+			})
+		},
+	}
+}
+
+func hrBlock(line int) editor.Block {
+	return editor.Block{
+		Line:   line,
+		Height: 22,
+		Label:  i18n.T("分隔线", "Horizontal Rule"),
+		Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
+			t := c.Theme()
+			e.Padding(10, 0).Children(func() {
+				ui.Box(c).FillWidth().Height(1).Background(t.Border)
+			})
+		},
+	}
+}
+
+func linkJumpChip(start, end int, target string, onOpenLink func(string)) editor.Replacement {
+	tip := i18n.T("点击跳转：", "Open link: ") + target
+	if strings.HasPrefix(target, "#") {
+		tip = i18n.T("跳转到文内标题：", "Jump to heading: ") + strings.TrimPrefix(target, "#")
+	}
+	return editor.Replacement{
+		Start:       start,
+		End:         end,
+		Interactive: true,
+		Label:       tip,
+		Width:       18,
+		Content: func(c *ui.Context, e ui.Element, _ editor.Replacement) {
+			t := c.Theme()
+			e.Center().Children(func() {
+				btn := ui.Button(c, "").KeepFocus().Label(tip).Size(16, 16).Padding(0).Radius(4).Center().
+					Cursor(ui.CursorPointer).Border(0, ui.Transparent).Background(ui.Transparent).
+					TextColor(t.Accent.Alpha(0.75))
+				if btn.Hovered() {
+					btn.Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
+				}
+				btn.Children(func() {
+					ui.Icon(c, icons.ExternalLink).FontSize(11)
+				})
+				if btn.Clicked() && onOpenLink != nil {
+					onOpenLink(target)
+				}
+			})
+		},
+	}
+}
+
+type mdLinkMatch struct {
+	start     int
+	end       int
+	openStart int
+	openEnd   int
+	tailStart int
+	tailEnd   int
+	label     string
+	target    string
+	isImage   bool
+}
+
+// findClosingParen 从 openParenIdx（'('）起查找匹配的闭合 ')'，正确支持 URL 中的成对括号（如 Wikipedia 链接或 文件(v2).md）、
+// 转义括号 \) 以及尖括号包裹的 <url>。
+func findClosingParen(s string, openParenIdx int) int {
+	if openParenIdx < 0 || openParenIdx >= len(s) || s[openParenIdx] != '(' {
+		return -1
+	}
+	depth := 1
+	inAngle := false
+	for i := openParenIdx + 1; i < len(s); i++ {
+		ch := s[i]
+		if ch == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if inAngle {
+			if ch == '>' {
+				inAngle = false
+			}
+			continue
+		}
+		if ch == '<' && i == openParenIdx+1 {
+			inAngle = true
+			continue
+		}
+		if ch == '(' {
+			depth++
+		} else if ch == ')' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// findMarkdownLinks 扫描单行内的 Markdown 链接 [label](url) 与图片 ![alt](src)，支持含括号的 URL。
+func findMarkdownLinks(line string) []mdLinkMatch {
+	var out []mdLinkMatch
+	n := len(line)
+	for i := 0; i < n; {
+		if line[i] == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		isImg := false
+		openStart := i
+		if line[i] == '!' && i+1 < n && line[i+1] == '[' {
+			isImg = true
+			i++
+		} else if line[i] != '[' {
+			i++
+			continue
+		}
+		// 扫描到对应的 ']'（支持 label 内部转义 \]）
+		brClose := -1
+		for j := i + 1; j < n; j++ {
+			if line[j] == '\\' && j+1 < n {
+				j++
+				continue
+			}
+			if line[j] == '[' {
+				break
+			}
+			if line[j] == ']' {
+				brClose = j
+				break
+			}
+		}
+		if brClose <= i+1 || brClose+1 >= n || line[brClose+1] != '(' {
+			i++
+			continue
+		}
+		parClose := findClosingParen(line, brClose+1)
+		if parClose < 0 {
+			i++
+			continue
+		}
+		target := strings.TrimSpace(line[brClose+2 : parClose])
+		out = append(out, mdLinkMatch{
+			start:     openStart,
+			end:       parClose + 1,
+			openStart: openStart,
+			openEnd:   i + 1,
+			tailStart: brClose,
+			tailEnd:   parClose + 1,
+			label:     line[i+1 : brClose],
+			target:    target,
+			isImage:   isImg,
+		})
+		i = parClose + 1
+	}
+	return out
+}
+
+// LinkTargetAtOffset 查找缓冲区指定字节偏移处是否位于 Markdown 链接 `[label](url)` 或裸露 `http(s)://...` 网址内。
+// 供 Ctrl+点击（Cmd+点击）与 F12 跳转使用。
+func LinkTargetAtOffset(b *editor.Buffer, offset int) (string, bool) {
+	if b == nil || offset < 0 || offset > b.Len() {
+		return "", false
+	}
+	pos := b.Pos(offset)
+	line := strings.TrimRight(b.Line(pos.Line), "\r")
+	lineStart := b.Offset(editor.Pos{Line: pos.Line, Col: 0})
+	col := offset - lineStart
+	if col < 0 || col > len(line) {
+		return "", false
+	}
+	for _, lk := range findMarkdownLinks(line) {
+		if lk.isImage {
+			continue
+		}
+		if col >= lk.start && col <= lk.end && lk.target != "" {
+			return lk.target, true
+		}
+	}
+	for _, wl := range findWikiLinks(line) {
+		if col >= wl.start && col <= wl.end && wl.target != "" {
+			return "wikilink:" + wl.target, true
+		}
+	}
+	if href, ok := findHTMLAnchorAtCol(line, col); ok {
+		return href, true
+	}
+	for _, m := range reBareURL.FindAllStringIndex(line, -1) {
+		if col >= m[0] && col <= m[1] {
+			raw := line[m[0]:m[1]]
+			raw = trimUnbalancedTrailingURLChars(raw)
+			if raw != "" {
+				return raw, true
+			}
+		}
+	}
+	return "", false
+}
+
+func trimUnbalancedTrailingURLChars(u string) string {
+	for len(u) > 0 {
+		last := u[len(u)-1]
+		if strings.ContainsRune(".,;:!?", rune(last)) {
+			u = u[:len(u)-1]
+			continue
+		}
+		if last == ')' && strings.Count(u, ")") > strings.Count(u, "(") {
+			u = u[:len(u)-1]
+			continue
+		}
+		break
+	}
+	return u
+}

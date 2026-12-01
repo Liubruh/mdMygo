@@ -1,0 +1,338 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestStoreSaveReloadAndNormalize(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatalf("LoadStore on missing file failed: %v", err)
+	}
+	if !s.Get().EnableLivePreview || s.Get().FontSize != 15 || s.Get().UIFontSize != 12 || s.Get().SameFolderOpenMode != OpenModeTab {
+		t.Fatalf("unexpected default config: %+v", s.Get())
+	}
+
+	notified := false
+	s.OnChange(func(c Config) {
+		notified = c.FontSize == 24 && c.UIFontSize == 18 && c.Theme == ThemeDark
+	})
+
+	if err := s.Update(func(c *Config) {
+		c.Theme = ThemeDark
+		c.FontSize = 99   // clamp to 24
+		c.UIFontSize = 40 // clamp to 18
+		c.FontFamily = "LXGW WenKai"
+		c.UIFontFamily = "Segoe UI"
+	}); err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	if !notified {
+		t.Fatalf("expected OnChange callback with normalized config")
+	}
+
+	reloaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	if reloaded.Get().FontSize != 24 || reloaded.Get().UIFontSize != 18 || reloaded.Get().FontFamily != "LXGW WenKai" {
+		t.Fatalf("unexpected reloaded config: %+v", reloaded.Get())
+	}
+}
+
+func TestStoreHotReloadDetectsExternalEdit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(c *Config) { c.FontSize = 15 }); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	defer close(stop)
+
+	reloadedCh := make(chan Config, 1)
+	s.StartHotReload(30*time.Millisecond, stop, func(cfg Config) {
+		reloadedCh <- cfg
+	}, nil)
+
+	// 模拟外部修改 settings.json
+	time.Sleep(40 * time.Millisecond)
+	if err := os.WriteFile(path, []byte(`{"theme":"dark","fontSize":19,"uiFontSize":14}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case cfg := <-reloadedCh:
+		if cfg.Theme != ThemeDark || cfg.FontSize != 19 || cfg.UIFontSize != 14 {
+			t.Fatalf("unexpected hot-reloaded config: %+v", cfg)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatalf("timed out waiting for hot-reload callback")
+	}
+}
+
+func TestStoreCorruptedJSONFallsBackToDefault(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "broken.json")
+	if err := os.WriteFile(path, []byte("{not valid json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := LoadStore(path)
+	if err == nil {
+		t.Fatalf("expected error on broken json")
+	}
+	if s.Get().FontSize != Default().FontSize {
+		t.Fatalf("expected fallback default config, got %+v", s.Get())
+	}
+}
+
+func TestWorkspacesAndReadingShelfPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	p1 := filepath.Join(dir, "projA")
+	p2 := filepath.Join(dir, "projB")
+	rm1 := filepath.Join(p1, "README.md")
+	rm2 := filepath.Join(p2, "crates", "core", "README.md")
+
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Get().FileViewMode != FileViewDocs {
+		t.Fatalf("expected default FileViewMode=docs, got %q", s.Get().FileViewMode)
+	}
+
+	if err := s.Update(func(c *Config) {
+		c.FileViewMode = FileViewReadme
+		c.AddWorkspaceRoot(p1)
+		c.AddWorkspaceRoot(p2)
+		c.AddWorkspaceRoot(p1) // 重复路径去重
+		c.AddReadingShelfItem(rm1, "Project A", ShelfGroupReading)
+		c.AddReadingShelfItem(rm2, "Core Engine", ShelfGroupRef)
+		c.UpdateReadingProgress(rm1, "Project A", 320.5, 48, 1700000100)
+		c.MoveReadingShelfItem(rm2, "Core Engine", ShelfGroupReading, rm1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := reloaded.Get()
+	if cfg.FileViewMode != FileViewReadme {
+		t.Fatalf("expected persisted FileViewMode=readme, got %q", cfg.FileViewMode)
+	}
+	roots := cfg.ActiveWorkspaceRoots()
+	if len(roots) != 2 {
+		t.Fatalf("expected 2 deduplicated workspace roots, got %v", roots)
+	}
+	if len(cfg.ReadingShelf) != 2 {
+		t.Fatalf("expected 2 reading shelf items, got %+v", cfg.ReadingShelf)
+	}
+	// rm2 被拖到 rm1 之前且移到 reading 组
+	if cfg.ReadingShelf[0].Path != filepath.Clean(rm2) || cfg.ReadingShelf[0].Group != ShelfGroupReading {
+		t.Fatalf("unexpected shelf order/group after MoveReadingShelfItem: %+v", cfg.ReadingShelf)
+	}
+	if cfg.ReadingShelf[1].Progress != 48 || cfg.ReadingShelf[1].ScrollY != 320.5 {
+		t.Fatalf("expected preserved reading progress, got %+v", cfg.ReadingShelf[1])
+	}
+
+	// 测试新建/切换/移除项目与重置进度
+	if err := reloaded.Update(func(c *Config) {
+		c.ResetReadingProgress(rm1)
+		c.RemoveWorkspaceRoot(p1)
+		ws2 := c.CreateWorkspace("学习笔记", []string{p2})
+		if !c.SwitchWorkspace(ws2.ID) {
+			t.Fatalf("SwitchWorkspace failed")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg2 := reloaded.Get()
+	if _, item := cfg2.FindReadingShelfItem(rm1); item == nil || item.Progress != 0 || item.ScrollY != 0 {
+		t.Fatalf("expected reset reading progress, got %+v", item)
+	}
+	if ws := cfg2.ActiveWorkspace(); ws == nil || ws.Name != "学习笔记" || len(ws.Roots) != 1 {
+		t.Fatalf("unexpected active workspace: %+v", ws)
+	}
+}
+
+func TestLanguageConfigNormalizeAndPersist(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Get().Language != LangZH {
+		t.Fatalf("expected default Language=zh, got %q", s.Get().Language)
+	}
+
+	if err := s.Update(func(c *Config) {
+		c.Language = LanguageMode("en-US")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Get().Language != LangEN {
+		t.Fatalf("expected normalized Language=en, got %q", s.Get().Language)
+	}
+
+	reloaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Get().Language != LangEN {
+		t.Fatalf("expected persisted Language=en, got %q", reloaded.Get().Language)
+	}
+
+	if err := reloaded.Update(func(c *Config) {
+		c.Language = LanguageMode("invalid")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Get().Language != LangZH {
+		t.Fatalf("expected fallback Language=zh, got %q", reloaded.Get().Language)
+	}
+}
+
+func TestFontFallbacksAndCustomFontPathsPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(c *Config) {
+		c.FontFamily = "  MissingFont  "
+		c.FontFallbacks = []string{" ", "Consolas", "consolas", "Microsoft YaHei"}
+		c.UIFontFallbacks = []string{"Segoe UI", "segoe ui", ""}
+		c.CustomFontPaths = []string{" C:\\fonts\\a.ttf ", "C:\\fonts\\a.ttf", "C:\\fonts\\b.otf"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := s.Get()
+	if got.FontFamily != "MissingFont" {
+		t.Fatalf("expected trimmed FontFamily, got %q", got.FontFamily)
+	}
+	if len(got.FontFallbacks) != 2 || got.FontFallbacks[0] != "Consolas" || got.FontFallbacks[1] != "Microsoft YaHei" {
+		t.Fatalf("unexpected normalized FontFallbacks: %+v", got.FontFallbacks)
+	}
+	if len(got.UIFontFallbacks) != 1 || got.UIFontFallbacks[0] != "Segoe UI" {
+		t.Fatalf("unexpected normalized UIFontFallbacks: %+v", got.UIFontFallbacks)
+	}
+	if len(got.CustomFontPaths) != 2 {
+		t.Fatalf("unexpected normalized CustomFontPaths: %+v", got.CustomFontPaths)
+	}
+
+	reloaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := reloaded.Get()
+	if len(rc.FontFallbacks) != 2 || rc.FontFallbacks[0] != "Consolas" || rc.FontFallbacks[1] != "Microsoft YaHei" {
+		t.Fatalf("unexpected persisted FontFallbacks: %+v", rc.FontFallbacks)
+	}
+	if len(rc.CustomFontPaths) != 2 {
+		t.Fatalf("unexpected persisted CustomFontPaths: %+v", rc.CustomFontPaths)
+	}
+}
+
+func TestUpdateConfigDefaultsAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Get().AutoCheckUpdates {
+		t.Fatalf("expected AutoCheckUpdates to default to true")
+	}
+	if s.Get().IgnoredVersion != "" || s.Get().UpdateProxy != "" {
+		t.Fatalf("expected empty IgnoredVersion and UpdateProxy by default, got %+v", s.Get())
+	}
+
+	if err := s.Update(func(c *Config) {
+		c.AutoCheckUpdates = false
+		c.IgnoredVersion = "  v0.2.0  "
+		c.UpdateProxy = "  https://gh-proxy.com/  "
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := s.Get()
+	if got.AutoCheckUpdates {
+		t.Fatalf("expected AutoCheckUpdates to be false")
+	}
+	if got.IgnoredVersion != "v0.2.0" || got.UpdateProxy != "https://gh-proxy.com/" {
+		t.Fatalf("expected trimmed IgnoredVersion and UpdateProxy, got %+v", got)
+	}
+
+	reloaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := reloaded.Get()
+	if rc.AutoCheckUpdates {
+		t.Fatalf("expected persisted AutoCheckUpdates=false")
+	}
+	if rc.IgnoredVersion != "v0.2.0" || rc.UpdateProxy != "https://gh-proxy.com/" {
+		t.Fatalf("unexpected reloaded update settings: %+v", rc)
+	}
+}
+
+func TestUIAnimationsDefaultAndBackwardCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+
+	// 1. Missing settings file defaults UIAnimations to true
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Get().UIAnimations {
+		t.Fatalf("expected UIAnimations to default to true")
+	}
+
+	// 2. Old JSON without uiAnimations field preserves default true on load & hot reload
+	if err := os.WriteFile(path, []byte(`{"theme":"dark","fontSize":16}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.Get().UIAnimations {
+		t.Fatalf("expected missing uiAnimations in legacy JSON to preserve default true")
+	}
+
+	// 3. Explicit false persists cleanly
+	if err := loaded.Update(func(c *Config) {
+		c.UIAnimations = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Get().UIAnimations {
+		t.Fatalf("expected persisted UIAnimations=false")
+	}
+}

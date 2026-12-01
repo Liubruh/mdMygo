@@ -1,0 +1,38 @@
+# Build outputs
+/mdmygo
+/mdmygo.exe
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+dist/
+
+# Debug & runtime artifacts
+run_out.txt
+run_err.txt
+*.log
+
+# Local design mockups, dev index & personal agent prompts (kept local only)
+design/
+docs/ARCHITECTURE.md
+CHANGELOG.md
+AGENTS.md
+CLAUDE.md
+.claude/
+.cursor/
+.cursorrules
+.windsurfrules
+.mdmygo/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

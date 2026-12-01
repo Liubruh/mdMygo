@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Plugin Development Guide
+    url: https://github.com/Liubruh/mdMygo/blob/main/docs/PLUGIN_DEV.md
+    about: 查看跨语言 JSON-over-stdio 社区插件开发文档
