@@ -86,7 +86,10 @@ Most modern Markdown desktop editors wrap Chromium via Electron or WebView. **md
 
 ### Pre-built Binaries (Recommended)
 
-Download the latest archive for Windows, macOS, or Linux from [GitHub Releases](https://github.com/Liubruh/mdMygo/releases).
+Download the latest release assets for Windows, macOS, or Linux from [GitHub Releases](https://github.com/Liubruh/mdMygo/releases):
+
+- **Windows User Installer (Recommended)**: Download `mdmygo-v*-windows-amd64-setup.exe` (or `arm64-setup.exe`) to install per-user without admin privileges, with Start Menu / desktop shortcuts, optional Explorer context menu & `.md` file association, and full compatibility with in-app auto-updates.
+- **Portable Archives (Windows / macOS / Linux)**: Download the `.zip` or `.tar.gz` archive for your platform, extract, and run directly.
 
 ### Install via `go install`
 

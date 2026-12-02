@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Build & Publish Release Assets
+  build-unix:
+    name: Build macOS & Linux Archives
     runs-on: ubuntu-latest
     env:
       CGO_ENABLED: "0"
@@ -24,21 +24,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build cross-platform binaries
+      - name: Build macOS & Linux binaries
         run: |
           mkdir -p dist/stage
           VERSION="${GITHUB_REF_NAME}"
           COMMIT="$(git rev-parse --short HEAD)"
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           BASE_LDFLAGS="-s -w -X github.com/Liubruh/mdMygo/internal/version.Version=${VERSION} -X github.com/Liubruh/mdMygo/internal/version.Commit=${COMMIT} -X github.com/Liubruh/mdMygo/internal/version.BuildTime=${BUILD_TIME}"
-
-          # Windows amd64 (GUI subsystem, embeds cmd/mdmygo/rsrc_windows_amd64.syso)
-          GOOS=windows GOARCH=amd64 go build -ldflags="${BASE_LDFLAGS} -H=windowsgui" -o dist/stage/mdmygo.exe ./cmd/mdmygo
-          (cd dist/stage && zip -q "../mdmygo-${VERSION}-windows-amd64.zip" mdmygo.exe && rm -f mdmygo.exe)
-
-          # Windows arm64
-          GOOS=windows GOARCH=arm64 go build -ldflags="${BASE_LDFLAGS} -H=windowsgui" -o dist/stage/mdmygo.exe ./cmd/mdmygo
-          (cd dist/stage && zip -q "../mdmygo-${VERSION}-windows-arm64.zip" mdmygo.exe && rm -f mdmygo.exe)
 
           # macOS arm64 & amd64
           for ARCH in arm64 amd64; do
@@ -55,14 +47,130 @@ jobs:
           done
 
           rm -rf dist/stage
-          (cd dist && sha256sum *.zip *.tar.gz > checksums.txt)
           ls -lh dist/
+
+      - name: Upload Unix archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-unix
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows Portable ZIP & User Installer
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not $isccCmd -and -not (Test-Path $defaultIscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build Windows binaries, portable ZIPs & installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found"
+          }
+
+          $version = $env:GITHUB_REF_NAME
+          $commit = (git rev-parse --short HEAD).Trim()
+          $buildTime = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $baseLdflags = "-s -w -X github.com/Liubruh/mdMygo/internal/version.Version=$version -X github.com/Liubruh/mdMygo/internal/version.Commit=$commit -X github.com/Liubruh/mdMygo/internal/version.BuildTime=$buildTime"
+
+          $numVersion = "0.0.0.0"
+          if ($version -match '(\d+)\.(\d+)\.(\d+)') {
+            $numVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
+          }
+
+          $targets = @(
+            @{ arch = "amd64"; mode = "x64compatible" },
+            @{ arch = "arm64"; mode = "arm64" }
+          )
+
+          foreach ($t in $targets) {
+            $arch = $t.arch
+            $archMode = $t.mode
+            $stageDir = "dist/stage/windows-$arch"
+            New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+            $exePath = "$stageDir/mdmygo.exe"
+
+            $env:GOOS = "windows"
+            $env:GOARCH = $arch
+            go build "-ldflags=$baseLdflags -H=windowsgui" -o $exePath ./cmd/mdmygo
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            # Verify PE Header Subsystem == 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI)
+            $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $exePath).Path)
+            $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
+            $subsystem = [System.BitConverter]::ToUInt16($bytes, $peOffset + 24 + 68)
+            if ($subsystem -ne 2) {
+              throw "Unexpected PE Subsystem for $exePath : $subsystem (expected 2)"
+            }
+
+            $zipPath = "dist/mdmygo-$version-windows-$arch.zip"
+            Compress-Archive -Path $exePath -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+            $absExe = (Resolve-Path $exePath).Path
+            & $iscc "/DAppVersion=$version" "/DAppNumericVersion=$numVersion" "/DSourceExe=$absExe" "/DOutputBaseFilename=mdmygo-$version-windows-$arch-setup" "/DArchMode=$archMode" "packaging/windows/mdmygo.iss"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          Remove-Item -Recurse -Force dist/stage
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: |
+            dist/*.zip
+            dist/*.exe
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-unix, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          (cd dist && sha256sum *.exe *.zip *.tar.gz > checksums.txt && ls -lh)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
+            dist/*.exe
             dist/*.zip
             dist/*.tar.gz
             dist/checksums.txt

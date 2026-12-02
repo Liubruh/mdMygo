@@ -116,7 +116,10 @@ https://github.com/user-attachments/assets/REPLACE_WITH_YOUR_VIDEO_ASSET_ID
 
 ### 方式一：下载预编译版本（推荐）
 
-前往 [GitHub Releases](https://github.com/Liubruh/mdMygo/releases) 下载对应平台（Windows / macOS / Linux）的压缩包，解压即可直接运行。
+前往 [GitHub Releases](https://github.com/Liubruh/mdMygo/releases) 下载对应平台产物：
+
+- **Windows 安装包（推荐）**：下载 `mdmygo-v*-windows-amd64-setup.exe`（或 `arm64-setup.exe`），免管理员权限安装至当前用户目录，自动创建桌面/开始菜单快捷方式、可选注册右键菜单与 `.md` 关联，并兼容应用内一键自动更新。
+- **Windows / macOS / Linux 绿色便携版**：下载对应平台的 `.zip` / `.tar.gz` 压缩包，解压即可直接运行。
 
 ### 方式二：通过 `go install` 安装
 
