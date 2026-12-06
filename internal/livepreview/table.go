@@ -1016,7 +1016,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 													}
 													uiState.TableMenuOpen = false
 												}
-												ui.Box(c).FillWidth().Height(1).Margin(3, 4).Background(line)
+												ui.Box(c).Height(1).Margin(3, 4).Background(line)
 												if renderMenuItem("tm-del-tbl", i18n.T("删除表格", "Delete Table"), icons.Trash, true) {
 													uiState.TableMenuOpen = false
 													deleteWholeTable()
@@ -1118,7 +1118,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 														uiState.Rev++
 													}
 												}
-												ui.Box(c).FillWidth().Height(1).Margin(3, 4).Background(line)
+												ui.Box(c).Height(1).Margin(3, 4).Background(line)
 												if renderMenuItem("rm-del", i18n.T("删除行", "Delete Row"), icons.Trash, true) {
 													doDeleteRow(rowNum)
 												}
@@ -1236,7 +1236,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 															alBtn("cm-al-c", icons.AlignCenter, AlignCenter, i18n.T("居中", "Center"))
 															alBtn("cm-al-r", icons.AlignRight, AlignRight, i18n.T("右对齐", "Right"))
 														})
-														ui.Box(c).FillWidth().Height(1).Margin(3, 4).Background(line)
+														ui.Box(c).Height(1).Margin(3, 4).Background(line)
 														if renderMenuItem("cm-left", i18n.T("左侧插入列", "Insert Column Left"), icons.ColInsertLeft, false) {
 															doInsertColLeft(cNum)
 														}
@@ -1258,7 +1258,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 															uiState.TableSelKind = ""
 														}
 														if len(td.Headers) > 1 {
-															ui.Box(c).FillWidth().Height(1).Margin(3, 4).Background(line)
+															ui.Box(c).Height(1).Margin(3, 4).Background(line)
 															if renderMenuItem("cm-del", i18n.T("删除列", "Delete Column"), icons.Trash, true) {
 																doDeleteCol(cNum)
 															}

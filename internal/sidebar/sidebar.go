@@ -12,7 +12,9 @@ import (
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
+	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/outline"
+	"github.com/Liubruh/mdMygo/internal/pdfengine"
 	"github.com/Liubruh/mdMygo/internal/search"
 	"github.com/Liubruh/mdMygo/internal/themes"
 	"github.com/Liubruh/mdMygo/internal/uianim"
@@ -25,6 +27,12 @@ import (
 type DraggedFile struct {
 	Path string
 }
+
+type shelfDragPayload interface {
+	shelfDragMarker()
+}
+
+func (DraggedFile) shelfDragMarker() {}
 
 // InlineAction 表示侧边栏文件树顶部内联输入框的当前操作类型。
 type InlineAction int
@@ -43,17 +51,16 @@ type State struct {
 	LoadingRoot  string          // 正在异步浅扫的根目录
 	LoadingDirs  map[string]bool // 正在异步按需加载的子目录
 	TreeOutline  ui.OutlineState[string]
-	SelectedRow  int
 	DraggingPath string
 	LastError    string
 
 	// 大纲搜索筛选、章节折叠与视口自动跟随状态
 	OutlineFilter       string
 	FileFilter          string
-	PinnedFiles         map[string]bool
 	CollapsedHeadings   map[string]bool
 	lastActiveHeadingID string
 	activeSearchHitIdx  int
+	pdfThumbsScroll     ui.ScrollState
 
 	// 多项目工作区与 README 阅读架状态
 	ProjectRootsList  []string
@@ -61,6 +68,7 @@ type State struct {
 	ProjectAllTrees   map[string]*workspace.TreeIndex
 	ProjectReadmes    map[string][]workspace.DocMeta
 	LoadingRoots      map[string]bool
+	FailedRoots       map[string]string
 	LoadingReadmes    map[string]bool
 	CollapsedProjects map[string]bool
 	ShelfCollapsed    bool
@@ -74,8 +82,17 @@ type State struct {
 	InlineNeedFocus bool
 
 	// 侧边栏页签切换方向动画状态
-	lastTab config.SidebarTab
-	tabDir  float32
+	lastTab            config.SidebarTab
+	tabDir             float32
+	pdfOutlineSub      string // "toc" | "thumbs"
+	pdfSearchNeedFocus bool
+}
+
+// FocusPDFSearch 在下次渲染侧边栏 PDF 搜索页签时自动将键盘焦点置于搜索框。
+func (s *State) FocusPDFSearch() {
+	if s != nil {
+		s.pdfSearchNeedFocus = true
+	}
 }
 
 type (
@@ -98,15 +115,14 @@ func sidebarTabOrder(tab config.SidebarTab) int {
 func New() *State {
 	// 不启用 List.Selected 内置深色选中条，统一以 ActivePath 驱动单源高亮，彻底避免双重高亮与切换延迟。
 	return &State{
-		SelectedRow:        -1,
 		activeSearchHitIdx: -1,
 		LoadingDirs:        make(map[string]bool),
-		PinnedFiles:        make(map[string]bool),
 		CollapsedHeadings:  make(map[string]bool),
 		ProjectTrees:       make(map[string]*workspace.TreeIndex),
 		ProjectAllTrees:    make(map[string]*workspace.TreeIndex),
 		ProjectReadmes:     make(map[string][]workspace.DocMeta),
 		LoadingRoots:       make(map[string]bool),
+		FailedRoots:        make(map[string]string),
 		LoadingReadmes:     make(map[string]bool),
 		CollapsedProjects:  make(map[string]bool),
 		ShelfModTimes:      make(map[string]int64),
@@ -284,8 +300,6 @@ func (s *State) markDirLoading(dir string) {
 	s.LoadingDirs[filepath.Clean(dir)] = true
 }
 
-const inlineCreateSentinel = "\x00mdmygo_inline_create"
-
 // BeginNewFile 在目标文件夹树节点内部原地展开 VS Code 风格「新建 Markdown 文件」输入行。
 func (s *State) BeginNewFile(dir string) {
 	if dir == "" && s.Tree != nil {
@@ -382,6 +396,16 @@ func (s *State) LoadFolder(root string) error {
 	return err
 }
 
+// PDFThumbInfo 描述侧边栏「大纲 -> 页面缩略图」中的单页卡片信息。
+type PDFThumbInfo struct {
+	PageIndex  int
+	PageNum    int
+	AnnCount   int
+	Rotation   int
+	IsNotePage bool
+	Thumb      ui.ImageSource
+}
+
 // Props 传入渲染侧边栏所需的只读数据与事件回调，保持模块解耦。
 type Props struct {
 	ActiveTab             config.SidebarTab
@@ -392,6 +416,22 @@ type Props struct {
 	OutlineOn             bool
 	UIFontSize            float32
 	TopInset              float32 // macOS 隐藏标题栏时给红黄绿灯预留的顶部间距
+	IsPDF                 bool
+	PDFPageCount          int
+	PDFCurrentPage        int
+	PDFPaperDark          bool
+	PDFBookmarks          []pdfengine.Bookmark
+	PDFThumbs             []PDFThumbInfo
+	OnRenderPDFThumb      func(pageIdx int) ui.ImageSource
+	OnPDFMapSourcePage    func(sourcePage int) int
+	OnPDFJumpPage         func(pageIdx int)
+	OnPDFRotatePage       func(pageIdx int)
+	OnPDFInsertNotePage   func(afterIdx int)
+	OnPDFDeletePage       func(pageIdx int)
+	PDFSearchQuery        string
+	PDFSearchHits         []pdfengine.SearchHit
+	OnPDFSearchChange     func(q string)
+	OnPDFJumpSearchHit    func(hit pdfengine.SearchHit)
 	RecentFolders         []string
 	WorkspaceName         string
 	WorkspaceRoots        []string
@@ -437,6 +477,7 @@ type Props struct {
 	OnDeletePath          func(path string)
 	OnRevealPath          func(path string)
 	OnOpenDefault         func(path string)
+	GlassMode             bool
 }
 
 // View 渲染紧凑一体式三合一左侧边栏（顶部工作区快速切换 + 大纲/文件/全文搜索分段胶囊）。
@@ -465,22 +506,32 @@ func (s *State) View(c *ui.Context, p Props) {
 	}
 
 	pillTrackBg := t.Border.Alpha(0.38)
-	if t.Dark {
+	if p.GlassMode {
+		pillTrackBg = liquidglass.FillSubtle(t.Dark)
+	} else if t.Dark {
 		pillTrackBg = t.Background.Alpha(0.55)
 	}
 	activePillShadow := ui.RGBA(15, 23, 42, 0.08)
 	if t.Dark {
 		activePillShadow = ui.RGBA(0, 0, 0, 0.35)
 	}
+	hdrBorder := t.Border.Alpha(0.8)
+	if p.GlassMode {
+		hdrBorder = liquidglass.HairlineBorder(t.Dark)
+	}
 
-	ui.Column(c).Fill().Background(t.Surface).Children(func() {
+	rootCol := ui.Column(c).Fill()
+	if !p.GlassMode {
+		rootCol.Background(t.Surface)
+	}
+	rootCol.Children(func() {
 		if p.TopInset > 0 {
 			ui.Box(c).FillWidth().Height(p.TopInset).DragWindow()
 		}
 
 		// 1. 顶部紧凑工作区切换头 + 三合一分段胶囊（大纲 / 文件 / 搜索）
 		ui.Column(c).FillWidth().Padding(8, 10, 8, 10).Gap(7).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.8)).DragWindow().Children(func() {
+			BorderWidth(0, 0, 1, 0).BorderColor(hdrBorder).DragWindow().Children(func() {
 			wsRoots := p.WorkspaceRoots
 			if len(wsRoots) == 0 {
 				wsRoots = s.ProjectRoots()
@@ -497,9 +548,9 @@ func (s *State) View(c *ui.Context, p Props) {
 				wsTitle = filepath.Base(wsRoots[0])
 			}
 
-			wsHeader := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(3)
+			wsHeader := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4)
 			wsHeader.Children(func() {
-				wsBtn := ui.Row(c.Key("sb-ws-switcher")).Grow(1).MinWidth(0).Padding(3, 5).Gap(5).Radius(7).
+				wsBtn := ui.Row(c.Key("sb-ws-switcher")).Grow(1).MinWidth(0).Padding(4, 6).Gap(5).Radius(7).
 					AlignItems(ui.Center).Cursor(ui.CursorPointer).Tooltip(i18n.T("切换工作区或管理已保存的项目组合", "Switch workspace or manage saved project sets"))
 				if wsBtn.Hovered() {
 					wsBtn.Background(t.Border.Alpha(0.32))
@@ -525,7 +576,7 @@ func (s *State) View(c *ui.Context, p Props) {
 				}
 
 				if len(wsRoots) > 0 {
-					newFileBtn := ui.Button(c.Key("ft-new-file"), "").Label(i18n.T("新建 Markdown 文件", "New Markdown File")).Size(22, 22).Padding(0).Radius(6).Center().
+					newFileBtn := ui.Button(c.Key("ft-new-file"), "").Label(i18n.T("新建 Markdown 文件", "New Markdown File")).Size(26, 26).Padding(0).Radius(6).Center().
 						Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
 						ui.Icon(c, icons.FilePlus).FontSize(fs + 0.5)
 					})
@@ -540,7 +591,7 @@ func (s *State) View(c *ui.Context, p Props) {
 					}
 				}
 
-				addProjBtn := ui.Button(c.Key("ft-add-proj"), "").Label(i18n.T("添加项目文件夹到工作区", "Add Project Folder to Workspace")).Size(22, 22).Padding(0).Radius(6).Center().
+				addProjBtn := ui.Button(c.Key("ft-add-proj"), "").Label(i18n.T("添加项目文件夹到工作区", "Add Project Folder to Workspace")).Size(26, 26).Padding(0).Radius(6).Center().
 					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
 					ui.Icon(c, icons.FolderPlus).FontSize(fs + 0.5)
 				})
@@ -552,31 +603,6 @@ func (s *State) View(c *ui.Context, p Props) {
 						p.OnAddProjectFolder()
 					} else if p.OnOpenFolder != nil {
 						p.OnOpenFolder()
-					}
-				}
-
-				if len(wsRoots) > 0 && activeTab == config.SidebarFiles {
-					collapseBtn := ui.Button(c.Key("ft-collapse-all"), "").Label(i18n.T("全部折叠", "Collapse All")).Size(22, 22).Padding(0).Radius(6).Center().
-						Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Transition(uianim.MicroFade()).Children(func() {
-						ui.Icon(c, icons.CollapseAll).FontSize(fs + 0.5)
-					})
-					if collapseBtn.Hovered() {
-						collapseBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
-					}
-					if collapseBtn.Clicked() {
-						s.CollapseAllProjects()
-						c.AnimationFrame()
-					}
-
-					refBtn := ui.Button(c.Key("ft-refresh-dir"), "").Label(i18n.T("刷新全部项目", "Refresh All Projects")).Size(22, 22).Padding(0).Radius(6).Center().
-						Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Transition(uianim.MicroFade()).Children(func() {
-						ui.Icon(c, icons.Refresh).FontSize(fs)
-					})
-					if refBtn.Hovered() {
-						refBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
-					}
-					if refBtn.Clicked() && p.OnRefreshDir != nil {
-						p.OnRefreshDir()
 					}
 				}
 			})
@@ -623,16 +649,24 @@ func (s *State) View(c *ui.Context, p Props) {
 
 			// 三合一分段胶囊（大纲 / 文件 / 搜索，带共享元素平滑滑动胶囊指示器）
 			sbTabs := []config.SidebarTab{config.SidebarOutline, config.SidebarFiles, config.SidebarSearch}
-			ui.Box(c.Key("sb-seg-track")).FillWidth().Radius(8).
-				Background(pillTrackBg).Border(1, t.Border.Alpha(0.65)).Children(func() {
+			trackBorder := t.Border.Alpha(0.65)
+			if p.GlassMode {
+				trackBorder = liquidglass.HairlineBorder(t.Dark)
+			}
+			ui.Box(c.Key("sb-seg-track")).FillWidth().Radius(10).
+				Background(pillTrackBg).Border(1, trackBorder).Children(func() {
 				ui.Row(c.Key("sb-seg-pill-layer")).Absolute().Fill().Padding(2.5).Gap(2).ZIndex(-1).PassThrough().Children(func() {
 					for _, tb := range sbTabs {
 						ui.Box(c.Key("sb-pill-slot-"+string(tb))).Grow(1).FillHeight().PassThrough().Children(func() {
 							if activeTab == tb {
-								ui.Box(c.Key("sb-pill-active-"+string(tb))).Fill().Radius(6).
-									Background(t.Background).Border(1, t.Border.Alpha(0.85)).
-									Shadow(0, 1, 3, 0, activePillShadow).PassThrough().
+								pill := ui.Box(c.Key("sb-pill-active-"+string(tb))).Fill().PassThrough().
 									Transition(uianim.SlidingPill(sbPillMatchKey{}))
+								if p.GlassMode {
+									liquidglass.ApplyActivePill(pill, t.Dark, 8)
+								} else {
+									pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
+										Shadow(0, 1, 3, 0, activePillShadow)
+								}
 							}
 						})
 					}
@@ -676,7 +710,7 @@ func (s *State) View(c *ui.Context, p Props) {
 
 func renderSegmentTab(c *ui.Context, key, label string, ic *ui.SVG, fs float32, active bool, onClick func()) {
 	t := c.Theme()
-	tab := ui.Row(c.Key(key)).Grow(1).Padding(5, 4).Gap(4).Radius(6).
+	tab := ui.Row(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(5, 4).Gap(4).Radius(6).
 		Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 		Background(ui.Transparent).Transition(uianim.ColorFade())
 	if !active && tab.Hovered() {
@@ -702,6 +736,10 @@ func renderSegmentTab(c *ui.Context, key, label string, ic *ui.SVG, fs float32, 
 
 func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 	t := c.Theme()
+	if p.IsPDF {
+		s.renderPDFOutline(c, p, fs)
+		return
+	}
 	if !p.OutlineOn {
 		ui.Column(c).Fill().Padding(16).Gap(6).Children(func() {
 			ui.Text(c, i18n.T("大纲模块已在配置中关闭", "Outline module is disabled in settings")).FontSize(fs).TextColor(t.TextMuted)
@@ -753,16 +791,22 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 	ui.Column(c).Fill().Children(func() {
 		// 单行紧凑筛选框 + 一键折叠/展开按钮（去除原本冗余的双层小节头，节省 36px 垂直高度）
 		ui.Row(c).FillWidth().Padding(8, 10, 4, 10).Gap(5).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("outline-filter"), &s.OutlineFilter).
+			filterIn := ui.TextInput(c.Key("outline-filter"), &s.OutlineFilter).
 				Placeholder(i18n.T("筛选章节标题…", "Filter headings…")).FontSize(fs - 1).Padding(4, 8).Radius(7).Grow(1)
+			if p.GlassMode {
+				liquidglass.ApplyGlassInput(filterIn, t.Dark, 7)
+			}
 			if anyFoldable {
 				foldTip := i18n.T("一键折叠全部子章节", "Collapse all subsections")
 				if allFolded {
 					foldTip = i18n.T("一键展开全部子章节", "Expand all subsections")
 				}
 				foldAllBtn := ui.Button(c.Key("outline-fold-all"), "").Label(foldTip).
-					Size(25, 25).Padding(0).Radius(6).Center().
+					Size(28, 28).Padding(0).Radius(6).Center().
 					Border(1, t.Border.Alpha(0.75)).Background(t.Background).TextColor(t.TextMuted)
+				if p.GlassMode {
+					foldAllBtn.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
+				}
 				if foldAllBtn.Hovered() {
 					foldAllBtn.TextColor(t.Text).Border(1, t.Accent.Alpha(0.5))
 				}
@@ -784,7 +828,7 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 			}
 		})
 
-		ui.Scroll(c.Key("outline-scroll")).Grow(1).FillWidth().Padding(2, 8, 8, 8).Children(func() {
+		ui.Scroll(c.Key("outline-scroll")).Grow(1).FillWidth().Padding(2, 12, 8, 8).Children(func() {
 			ui.Column(c).FillWidth().Gap(1.5).Children(func() {
 				collapsedLevel := 0
 				shown := 0
@@ -836,31 +880,34 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 						if filterQ == "" && hasChildren[i] {
 							folded := s.CollapsedHeadings[h.ID]
 							foldBtn := ui.Button(c.Key("oh-fold-"+h.ID), "").Label(i18n.T("折叠/展开章节", "Toggle section")).
-								Size(15, 15).Padding(0).Radius(4).Center().
-								Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted.Alpha(0.75)).
-								Children(func() {
-									if folded {
-										ui.Icon(c, icons.ChevronRight).FontSize(fs - 2)
-									} else {
-										ui.Icon(c, icons.ChevronDown).FontSize(fs - 2)
-									}
-								})
+								Size(20, 20).Padding(0).Radius(5).Center().
+								Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+							if foldBtn.Hovered() {
+								foldBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
+							}
+							foldBtn.Children(func() {
+								if folded {
+									ui.Icon(c, icons.ChevronRight).FontSize(fs - 2)
+								} else {
+									ui.Icon(c, icons.ChevronDown).FontSize(fs - 2)
+								}
+							})
 							if foldBtn.Clicked() {
 								toggleFoldClicked = true
 							}
 						}
 						// 语义化 H1/H2/H3 微标签
 						ui.Text(c, fmt.Sprintf("H%d", h.Level)).FontSize(fs - 2.5).
-							TextColor(t.TextMuted.Alpha(0.58)).Shrink(0)
+							TextColor(t.TextMuted).Shrink(0)
 
 						txt := ui.Text(c, h.Title).SingleLine().Grow(1)
 						switch h.Level {
 						case 1:
 							txt.FontSize(fs + 0.3).Bold().TextColor(t.Text)
 						case 2:
-							txt.FontSize(fs - 0.1).Bold().TextColor(t.Text.Alpha(0.9))
+							txt.FontSize(fs - 0.1).Bold().TextColor(t.Text.Alpha(0.92))
 						default:
-							txt.FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.76))
+							txt.FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.88))
 						}
 						if isActive {
 							txt.Bold().TextColor(t.Accent)
@@ -908,13 +955,24 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 
 // renderDockedSearch 在侧边栏内嵌渲染全局全文搜索视图（无需弹窗遮挡正文即可对照浏览跨文件匹配项）。
 func (s *State) renderDockedSearch(c *ui.Context, p Props, fs float32) {
+	if p.IsPDF {
+		s.renderPDFDockedSearch(c, p, fs)
+		return
+	}
 	t := c.Theme()
 	q := p.SearchQuery
+	hdrBorder := t.Border.Alpha(0.75)
+	if p.GlassMode {
+		hdrBorder = liquidglass.HairlineBorder(t.Dark)
+	}
 	ui.Column(c).Fill().Children(func() {
 		ui.Column(c).FillWidth().Padding(8, 10, 6, 10).Gap(6).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.75)).Children(func() {
+			BorderWidth(0, 0, 1, 0).BorderColor(hdrBorder).Children(func() {
 			in := ui.TextInput(c.Key("sb-docked-search-in"), &q).
 				Placeholder(i18n.T("跨文件全文搜索…", "Search across workspace…")).FontSize(fs - 0.5).Padding(4, 8).Radius(7).FillWidth()
+			if p.GlassMode {
+				liquidglass.ApplyGlassInput(in, t.Dark, 7)
+			}
 			if in.Changed() && p.OnSearchQueryChange != nil {
 				s.activeSearchHitIdx = -1
 				p.OnSearchQueryChange(q)
@@ -924,6 +982,9 @@ func (s *State) renderDockedSearch(c *ui.Context, p Props, fs float32) {
 				optBtn := func(key, label, tip string, active bool) {
 					b := ui.Button(c.Key(key), label).Label(tip).FontSize(fs - 1.5).Padding(2, 6).Radius(5).
 						Border(1, t.Border.Alpha(0.75)).Background(t.Background).TextColor(t.TextMuted)
+					if p.GlassMode {
+						b.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
+					}
 					if active {
 						b.Border(1, t.Accent).Background(t.Accent.Alpha(0.14)).TextColor(t.Accent).Bold()
 					}
@@ -969,7 +1030,7 @@ func (s *State) renderDockedSearch(c *ui.Context, p Props, fs float32) {
 			return
 		}
 
-		ui.Scroll(c.Key("sb-search-scroll")).Grow(1).FillWidth().Padding(6, 8).Children(func() {
+		ui.Scroll(c.Key("sb-search-scroll")).Grow(1).FillWidth().Padding(6, 12, 6, 8).Children(func() {
 			ui.Column(c).FillWidth().Gap(5).Children(func() {
 				hlBg := ui.RGBA(249, 115, 22, 0.28)
 				if t.Dark {
@@ -982,6 +1043,9 @@ func (s *State) renderDockedSearch(c *ui.Context, p Props, fs float32) {
 					card := ui.Column(c.Key(fmt.Sprintf("sb-ws-hit-%d", idx))).FillWidth().
 						Padding(7, 9).Gap(3).Radius(8).Background(t.Background).Border(1, t.Border.Alpha(0.8)).
 						Cursor(ui.CursorPointer)
+					if p.GlassMode {
+						card.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
+					}
 					if isActiveHit {
 						card.Border(1.2, t.Accent.Alpha(0.75)).Background(t.Accent.Alpha(0.10))
 					} else if card.Hovered() {
@@ -1080,9 +1144,13 @@ func (s *State) renderInlineTreeRow(c *ui.Context, p Props, fs float32, isDir bo
 		}
 	}
 
+	rowBg := t.Background
+	if p.GlassMode {
+		rowBg = liquidglass.FillStrong(t.Dark)
+	}
 	row := ui.Row(c.Key(fmt.Sprintf("ft-inline-row-%d-%s", s.InlineMode, s.InlineTargetDir))).
 		FillWidth().Padding(3, 6).Gap(6).Radius(7).AlignItems(ui.Center).
-		Background(t.Background).Border(1.4, t.Accent)
+		Background(rowBg).Border(1.4, t.Accent)
 	if row.PressedOutside() {
 		s.CancelInline()
 		c.AnimationFrame()

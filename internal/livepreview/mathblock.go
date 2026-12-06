@@ -123,8 +123,8 @@ func mathBlockWidget(st *editor.State, first int, rawExpr string, baseSize float
 
 	parsed := mathfmt.ParseBlock(displaySource)
 	mathSize := baseSize * 1.12
-	if mathSize < 15.5 {
-		mathSize = 15.5
+	if mathSize < 16.5 {
+		mathSize = 16.5
 	}
 
 	estH := float32(30)
@@ -142,8 +142,8 @@ func mathBlockWidget(st *editor.State, first int, rawExpr string, baseSize float
 		Label:       i18n.T("数学公式: ", "Math: ") + mathfmt.FormatInline(rawExpr),
 		Content: func(c *ui.Context, e ui.Element, blk editor.Block) {
 			t := c.Theme()
-			cardBg := t.Surface
-			cardBorder := t.Border.Alpha(0.75)
+			cardBg := t.Surface.Alpha(0.86)
+			cardBorder := t.Border.Alpha(0.82)
 			popupBg := t.Background
 			popupShadow := ui.RGBA(15, 23, 42, 0.14)
 			if t.Dark {
@@ -504,7 +504,7 @@ func renderMathNodes(c *ui.Context, nodes []mathfmt.Node, size float32, color, m
 					ui.Box(c).Padding(0, 4).Shrink(0).Children(func() {
 						renderMathNodes(c, n.Num, subSize, color, muted)
 					})
-					ui.Box(c).FillWidth().Height(1).Background(color.Alpha(0.85))
+					ui.Box(c).FillWidth().Height(1.25).Background(color)
 					ui.Box(c).Padding(0, 4).Shrink(0).Children(func() {
 						renderMathNodes(c, n.Den, subSize, color, muted)
 					})

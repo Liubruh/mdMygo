@@ -213,7 +213,10 @@ func (w *WindowController) ToggleActiveDocReadingShelf() {
 		w.notify(i18n.T("请先保存文档", "Save Document First"), i18n.T("未保存到本地的草稿无法加入阅读架", "Unsaved drafts cannot be added to the Reading Shelf"), "warning")
 		return
 	}
-	title := w.currentDocH1Title()
+	title := ""
+	if tab := w.activeTab(); tab == nil || !tab.IsPDF {
+		title = w.currentDocH1Title()
+	}
 	w.ToggleReadingShelf(path, title)
 }
 
@@ -591,23 +594,54 @@ func (w *WindowController) refreshShelfMetaAsync(force bool) {
 		}
 		return out
 	}
-	if w.Win == nil {
-		res := scan()
+	applyRes := func(res []struct {
+		path  string
+		title string
+		mod   int64
+	}) {
+		var fixTitles map[string]string
 		for _, r := range res {
 			w.Sidebar.UpdateShelfMeta(r.path, r.title, r.mod)
+			if workspace.IsPDFFile(r.path) && r.title != "" {
+				if fixTitles == nil {
+					fixTitles = make(map[string]string)
+				}
+				fixTitles[filepath.Clean(r.path)] = r.title
+			}
+		}
+		if len(fixTitles) > 0 {
+			cfgCur := w.currentConfig()
+			dirtyTitle := false
+			for _, it := range cfgCur.ReadingShelf {
+				if workspace.IsPDFFile(it.Path) && (strings.TrimSpace(it.Title) == "" || strings.ContainsRune(it.Title, '\uFFFD')) {
+					dirtyTitle = true
+					break
+				}
+			}
+			if dirtyTitle {
+				w.updateConfig(func(c *config.Config) {
+					for i := range c.ReadingShelf {
+						if workspace.IsPDFFile(c.ReadingShelf[i].Path) &&
+							(strings.TrimSpace(c.ReadingShelf[i].Title) == "" || strings.ContainsRune(c.ReadingShelf[i].Title, '\uFFFD')) {
+							if cleanTitle, ok := fixTitles[filepath.Clean(c.ReadingShelf[i].Path)]; ok {
+								c.ReadingShelf[i].Title = cleanTitle
+							}
+						}
+					}
+				})
+			}
 		}
 		w.shelfMetaLoading = false
 		w.shelfMetaLoadedAt = time.Now()
+	}
+	if w.Win == nil {
+		applyRes(scan())
 		return
 	}
 	go func() {
 		res := scan()
 		w.runOnUI(func() {
-			for _, r := range res {
-				w.Sidebar.UpdateShelfMeta(r.path, r.title, r.mod)
-			}
-			w.shelfMetaLoading = false
-			w.shelfMetaLoadedAt = time.Now()
+			applyRes(res)
 		})
 	}()
 }
@@ -1164,7 +1198,7 @@ func (w *WindowController) renderQuickFinderOverlay(c *ui.Context, cfg config.Co
 						selected := idx == w.qfSelected
 
 						row := ui.Row(c.Key(fmt.Sprintf("qf-row-%d-%s", idx, it.Path))).
-							FillWidth().Margin(0, 6).Padding(6, 10).Gap(9).Radius(7).
+							Margin(0, 6).Padding(6, 10).Gap(9).Radius(7).
 							AlignItems(ui.Center).Cursor(ui.CursorPointer)
 						if selected {
 							row.Background(t.Accent.Alpha(0.14))

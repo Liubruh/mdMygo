@@ -12,6 +12,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
+	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/livepreview"
 	"github.com/Liubruh/mdMygo/internal/themes"
 	"github.com/Liubruh/mdMygo/internal/uianim"
@@ -91,10 +92,14 @@ func (w *WindowController) ToggleShowAnnotations() {
 	}
 }
 
-// ToggleAnnotationPanel 展开或收起右侧批注抽屉（若当前处于隐藏注释状态则自动先恢复显示）。
+// ToggleAnnotationPanel 展开或收起右侧批注抽屉（若当前处于隐藏注释或禅模式状态则自动先恢复显示）。
 func (w *WindowController) ToggleAnnotationPanel() {
-	if !w.currentConfig().ShowAnnotations {
-		w.updateConfig(func(c *config.Config) { c.ShowAnnotations = true })
+	cfg := w.currentConfig()
+	if !cfg.ShowAnnotations || cfg.ZenMode {
+		w.updateConfig(func(c *config.Config) {
+			c.ZenMode = false
+			c.ShowAnnotations = true
+		})
 		w.AnnotationPanelOpen = true
 		return
 	}
@@ -111,8 +116,11 @@ func (w *WindowController) AnnotateCurrentSelectionOrParagraph(colorName string,
 		return nil
 	}
 	w.ensureTabAnnotationsLoaded(tab)
-	if !w.currentConfig().ShowAnnotations {
-		w.updateConfig(func(c *config.Config) { c.ShowAnnotations = true })
+	if curCfg := w.currentConfig(); !curCfg.ShowAnnotations || curCfg.ZenMode {
+		w.updateConfig(func(c *config.Config) {
+			c.ZenMode = false
+			c.ShowAnnotations = true
+		})
 	}
 
 	b := tab.Editor.Buffer
@@ -220,8 +228,11 @@ func (w *WindowController) AnnotateBlock(tab *EditorTab, kind annotations.Target
 		return nil
 	}
 	w.ensureTabAnnotationsLoaded(tab)
-	if !w.currentConfig().ShowAnnotations {
-		w.updateConfig(func(c *config.Config) { c.ShowAnnotations = true })
+	if curCfg := w.currentConfig(); !curCfg.ShowAnnotations || curCfg.ZenMode {
+		w.updateConfig(func(c *config.Config) {
+			c.ZenMode = false
+			c.ShowAnnotations = true
+		})
 	}
 	now := time.Now()
 	defaultColor := annotations.ColorBlue
@@ -261,8 +272,11 @@ func (w *WindowController) selectAnnotationInternal(noteID string, editIfEmpty b
 	if noteID == "" {
 		return
 	}
-	if !w.currentConfig().ShowAnnotations {
-		w.updateConfig(func(c *config.Config) { c.ShowAnnotations = true })
+	if curCfg := w.currentConfig(); !curCfg.ShowAnnotations || curCfg.ZenMode {
+		w.updateConfig(func(c *config.Config) {
+			c.ZenMode = false
+			c.ShowAnnotations = true
+		})
 	}
 	if w.EditingAnnotationID != "" && w.EditingAnnotationID != noteID {
 		w.commitActiveAnnotationEdit()
@@ -403,6 +417,9 @@ func (w *WindowController) assembleEditedNoteBody(currentDraft string) string {
 }
 
 func (w *WindowController) commitActiveAnnotationEdit() {
+	if w.pdfEditingAnnID != "" {
+		w.commitPDFNoteEdit(w.activeTab())
+	}
 	if w.EditingAnnotationID == "" || w.NoteEditor == nil || w.NoteEditor.Buffer == nil {
 		w.EditingAnnotationID = ""
 		w.EditingAnnotationBlock = -1
@@ -811,12 +828,11 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 
 	t := c.Theme()
 	popBg := t.Background
-	line := ui.Hex("#EAECF0")
+	line := t.Border
 	hoverBg := ui.RGBA(15, 23, 42, 0.05)
 	shadowCol := ui.RGBA(15, 23, 42, 0.11)
 	if t.Dark {
 		popBg = t.Surface
-		line = t.Border
 		hoverBg = ui.RGBA(255, 255, 255, 0.065)
 		shadowCol = ui.RGBA(0, 0, 0, 0.48)
 	}
@@ -826,9 +842,14 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 		c.AnimationFrame()
 	}
 
-	ui.Row(c.Key("sel-ann-bar")).Absolute().Left(px).Top(py).Height(barH).Padding(0, 4).Gap(1).
-		AlignItems(ui.Center).Radius(8).Background(popBg).Border(1, line).
-		Shadow(0, 5, 18, 0, shadowCol).Children(func() {
+	selBar := ui.Row(c.Key("sel-ann-bar")).Absolute().Left(px).Top(py).Height(barH).Padding(0, 5).Gap(1).
+		AlignItems(ui.Center)
+	if cfg.GlassEffect {
+		liquidglass.ApplyInteractive(c, "sel-ann-bar", selBar, t, liquidglass.KindCapsule, 999)
+	} else {
+		selBar.Radius(8).Background(popBg).Border(1, line).Shadow(0, 6, 20, 0, shadowCol)
+	}
+	selBar.Children(func() {
 		// 5 颗柔雅纸感荧光色点（22×22 舒适热区 + 居中 12px 圆点）
 		for _, colName := range annotations.AllColors {
 			cn := colName
@@ -951,6 +972,12 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 	if tab == nil {
 		return
 	}
+	if tab.IsPDF && tab.PDF != nil {
+		w.Guard.RenderUI(c, "pdf", func() {
+			w.renderPDFAnnotationDrawer(c, cfg, tab, drawerW)
+		})
+		return
+	}
 	w.ensureTabAnnotationsLoaded(tab)
 
 	if !w.AnnotationColorPopOpen && w.AnnotationColorPopID != "" {
@@ -970,21 +997,27 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 		baseDir = w.Sidebar.RootPath()
 	}
 
-	// 极简主题色板
-	panelBg := ui.Hex("#FBFCFD")
-	line := ui.Hex("#EAECF0")
-	hoverBg := ui.RGBA(15, 23, 42, 0.045)
+	// 语义化主题色板（100% 跟随当前主题 Token，修复浅色暖纸模式下发白割裂）
+	panelBg := t.Surface
+	line := t.Border
+	hoverBg := t.Border.Alpha(0.32)
 	popBg := t.Background
 	shadowCol := ui.RGBA(15, 23, 42, 0.10)
+	pillTrackBg := t.Border.Alpha(0.38)
+	activePillShadow := ui.RGBA(15, 23, 42, 0.08)
 	if t.Dark {
-		panelBg = t.Surface.Alpha(0.65)
-		line = t.Border
-		hoverBg = ui.RGBA(255, 255, 255, 0.055)
+		hoverBg = ui.RGBA(255, 255, 255, 0.06)
 		popBg = t.Surface
 		shadowCol = ui.RGBA(0, 0, 0, 0.45)
+		pillTrackBg = t.Background.Alpha(0.55)
+		activePillShadow = ui.RGBA(0, 0, 0, 0.35)
 	}
-	faintText := t.TextMuted.Alpha(0.72)
+	faintText := t.TextMuted
 	dangerSoft := t.Danger.Alpha(0.11)
+	if cfg.GlassEffect {
+		line = liquidglass.HairlineBorder(t.Dark)
+		pillTrackBg = liquidglass.FillSubtle(t.Dark)
+	}
 
 	filtered := make([]annotations.Note, 0, len(tab.Notes))
 	for _, n := range tab.Notes {
@@ -999,7 +1032,7 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 
 	iconBtn := func(key, tip string, ic *ui.SVG, sz, icSz float32, danger bool) ui.Element {
 		btn := ui.Button(c.Key(key), "").KeepFocus().Label(tip).Tooltip(tip).
-			Size(sz, sz).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
+			Size(sz, sz).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
 			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
 		if btn.Hovered() {
 			if danger {
@@ -1035,95 +1068,124 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 	if drawerW <= 0 {
 		drawerW = 336
 	}
-	ui.Column(c.Key("annotation-drawer")).Width(drawerW).FillHeight().Shrink(0).
-		Background(panelBg).Clip().Transition(uianim.DrawerSlideRight()).Children(func() {
-		// 1. 顶部双模式切换栏（批注 / 反向链接）+ 二级分类与 5 色圆点快筛
-		ui.Column(c).FillWidth().Padding(10, 12, 0, 16).Gap(6).
+	drawerCol := ui.Column(c.Key("annotation-drawer")).Width(drawerW).FillHeight().Shrink(0).
+		Clip().Transition(uianim.DrawerSlideRight())
+	if cfg.GlassEffect {
+		liquidglass.ApplyAcrylicDrawer(drawerCol, t, w.lastVibrant, 16)
+	} else {
+		drawerCol.Background(panelBg)
+	}
+	drawerCol.Children(func() {
+		// 1. 顶部 Segmented 胶囊切换栏（批注 / 反向链接）+ 轻胶囊分类与 5 色圆点快筛
+		ui.Column(c).FillWidth().Padding(10, 12, 8, 12).Gap(8).
 			BorderWidth(0, 0, 1, 0).BorderColor(line).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-				// 主页签 1：批注
-				notesTab := ui.Column(c.Key("ann-main-tab-notes")).Gap(4).Cursor(ui.CursorPointer)
-				notesTab.Children(func() {
-					ui.Row(c).Gap(5).Padding(2, 0).AlignItems(ui.Center).Children(func() {
-						lbl := ui.Text(c, i18n.T("批注", "Notes")).FontSize(fs + 0.5)
-						if !isBacklinksTab {
-							lbl.Bold().TextColor(t.Text)
-						} else {
-							lbl.TextColor(t.TextMuted)
-						}
-						cntBg := t.Border.Alpha(0.45)
-						cntCol := faintText
-						if !isBacklinksTab {
-							cntBg = t.Accent.Alpha(0.14)
-							cntCol = t.Accent
-						}
-						ui.Text(c, fmt.Sprintf("%d", len(tab.Notes))).FontSize(fs - 1.5).TextColor(cntCol).
-							Padding(1, 6).Radius(999).Background(cntBg)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Box(c.Key("ann-seg-track")).Grow(1).Radius(8).
+					Background(pillTrackBg).Border(1, line).Children(func() {
+					ui.Row(c.Key("ann-seg-pill-layer")).Absolute().Fill().Padding(2.5).Gap(2).ZIndex(-1).PassThrough().Children(func() {
+						ui.Box(c.Key("ann-pill-slot-notes")).Grow(1).FillHeight().PassThrough().Children(func() {
+							if !isBacklinksTab {
+								pill := ui.Box(c.Key("ann-tab-bar-notes")).Fill().PassThrough().
+									Transition(uianim.SlidingPill(annTabMatchKey{}))
+								if cfg.GlassEffect {
+									liquidglass.ApplyActivePill(pill, t.Dark, 6)
+								} else {
+									pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
+										Shadow(0, 1, 3, 0, activePillShadow)
+								}
+							}
+						})
+						ui.Box(c.Key("ann-pill-slot-backlinks")).Grow(1).FillHeight().PassThrough().Children(func() {
+							if isBacklinksTab {
+								pill := ui.Box(c.Key("ann-tab-bar-backlinks")).Fill().PassThrough().
+									Transition(uianim.SlidingPill(annTabMatchKey{}))
+								if cfg.GlassEffect {
+									liquidglass.ApplyActivePill(pill, t.Dark, 6)
+								} else {
+									pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
+										Shadow(0, 1, 3, 0, activePillShadow)
+								}
+							}
+						})
 					})
-					if !isBacklinksTab {
-						ui.Box(c.Key("ann-tab-bar-notes")).FillWidth().Height(2).Radius(1).Background(t.Accent).
-							Transition(uianim.SlidingPill(annTabMatchKey{}))
-					} else {
-						ui.Box(c).FillWidth().Height(2)
+					ui.Row(c.Key("ann-seg-tabs")).FillWidth().Padding(2.5).Gap(2).ZIndex(1).Children(func() {
+						notesTab := ui.Row(c.Key("ann-main-tab-notes")).Grow(1).Padding(4, 6).Gap(5).Radius(6).
+							Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+							Background(ui.Transparent).Transition(uianim.ColorFade())
+						if isBacklinksTab && notesTab.Hovered() {
+							notesTab.Background(hoverBg)
+						}
+						notesTab.Children(func() {
+							lbl := ui.Text(c, i18n.T("批注", "Notes")).FontSize(fs - 0.2).SingleLine()
+							if !isBacklinksTab {
+								lbl.Bold().TextColor(t.Text)
+							} else {
+								lbl.TextColor(t.TextMuted)
+							}
+							cntBg := t.Border.Alpha(0.55)
+							cntCol := t.TextMuted
+							if !isBacklinksTab {
+								cntBg = t.Accent.Alpha(0.14)
+								cntCol = t.Accent
+							}
+							ui.Text(c, fmt.Sprintf("%d", len(tab.Notes))).FontSize(fs - 1.5).TextColor(cntCol).
+								Padding(1, 5).Radius(999).Background(cntBg)
+						})
+						if notesTab.Clicked() {
+							w.RightDrawerTab = "notes"
+						}
+
+						blTab := ui.Row(c.Key("ann-main-tab-backlinks")).Grow(1).Padding(4, 6).Gap(5).Radius(6).
+							Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+							Background(ui.Transparent).Transition(uianim.ColorFade())
+						if !isBacklinksTab && blTab.Hovered() {
+							blTab.Background(hoverBg)
+						}
+						blTab.Children(func() {
+							lbl := ui.Text(c, i18n.T("反向链接", "Backlinks")).FontSize(fs - 0.2).SingleLine()
+							if isBacklinksTab {
+								lbl.Bold().TextColor(t.Text)
+							} else {
+								lbl.TextColor(t.TextMuted)
+							}
+							cntBg := t.Border.Alpha(0.55)
+							cntCol := t.TextMuted
+							if isBacklinksTab {
+								cntBg = t.Accent.Alpha(0.14)
+								cntCol = t.Accent
+							}
+							ui.Text(c, fmt.Sprintf("%d", len(w.backlinks))).FontSize(fs - 1.5).TextColor(cntCol).
+								Padding(1, 5).Radius(999).Background(cntBg)
+						})
+						if blTab.Clicked() {
+							w.RightDrawerTab = "backlinks"
+						}
+					})
+				})
+
+				ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+					if !isBacklinksTab && len(tab.Notes) > 0 {
+						if iconBtn("ann-hdr-export", i18n.T("一键导出全部批注为 Markdown 读书笔记", "Export all annotations as Markdown reading notes"), icons.Copy, 28, 13.5, false).Clicked() {
+							w.ExportAnnotationsMarkdown()
+						}
+					}
+					if iconBtn("ann-hdr-add", i18n.T("新建批注 (Ctrl+Alt+M)", "New Annotation (Ctrl+Alt+M)"), icons.Plus, 28, 14, false).Clicked() {
+						w.RightDrawerTab = "notes"
+						w.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, true)
+					}
+					if iconBtn("ann-hdr-hide", i18n.T("一键隐藏全部高亮与批注 (Ctrl+Alt+H)", "Hide all highlights & annotations (Ctrl+Alt+H)"), icons.EyeOff, 28, 14, false).Clicked() {
+						w.ToggleShowAnnotations()
+					}
+					if iconBtn("ann-hdr-close", i18n.T("收起批注栏", "Close Panel"), icons.Close, 28, 13.5, false).Clicked() {
+						w.commitActiveAnnotationEdit()
+						w.AnnotationPanelOpen = false
 					}
 				})
-				if notesTab.Clicked() {
-					w.RightDrawerTab = "notes"
-				}
-
-				// 主页签 2：反向链接（从编辑器底部迁入右侧知识抽屉）
-				blTab := ui.Column(c.Key("ann-main-tab-backlinks")).Gap(4).Cursor(ui.CursorPointer)
-				blTab.Children(func() {
-					ui.Row(c).Gap(5).Padding(2, 0).AlignItems(ui.Center).Children(func() {
-						lbl := ui.Text(c, i18n.T("反向链接", "Backlinks")).FontSize(fs + 0.5)
-						if isBacklinksTab {
-							lbl.Bold().TextColor(t.Text)
-						} else {
-							lbl.TextColor(t.TextMuted)
-						}
-						cntBg := t.Border.Alpha(0.45)
-						cntCol := faintText
-						if isBacklinksTab {
-							cntBg = t.Accent.Alpha(0.14)
-							cntCol = t.Accent
-						}
-						ui.Text(c, fmt.Sprintf("%d", len(w.backlinks))).FontSize(fs - 1.5).TextColor(cntCol).
-							Padding(1, 6).Radius(999).Background(cntBg)
-					})
-					if isBacklinksTab {
-						ui.Box(c.Key("ann-tab-bar-backlinks")).FillWidth().Height(2).Radius(1).Background(t.Accent).
-							Transition(uianim.SlidingPill(annTabMatchKey{}))
-					} else {
-						ui.Box(c).FillWidth().Height(2)
-					}
-				})
-				if blTab.Clicked() {
-					w.RightDrawerTab = "backlinks"
-				}
-
-				ui.Spacer(c)
-
-				if !isBacklinksTab && len(tab.Notes) > 0 {
-					if iconBtn("ann-hdr-export", i18n.T("一键导出全部批注为 Markdown 读书笔记", "Export all annotations as Markdown reading notes"), icons.Copy, 25, 13.5, false).Clicked() {
-						w.ExportAnnotationsMarkdown()
-					}
-				}
-				if iconBtn("ann-hdr-add", i18n.T("新建批注 (Ctrl+Alt+M)", "New Annotation (Ctrl+Alt+M)"), icons.Plus, 25, 14, false).Clicked() {
-					w.RightDrawerTab = "notes"
-					w.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, true)
-				}
-				if iconBtn("ann-hdr-hide", i18n.T("一键隐藏全部高亮与批注 (Ctrl+Alt+H)", "Hide all highlights & annotations (Ctrl+Alt+H)"), icons.EyeOff, 25, 14, false).Clicked() {
-					w.ToggleShowAnnotations()
-				}
-				if iconBtn("ann-hdr-close", i18n.T("收起批注栏", "Close Panel"), icons.Close, 25, 13.5, false).Clicked() {
-					w.commitActiveAnnotationEdit()
-					w.AnnotationPanelOpen = false
-				}
 			})
 
 			if !isBacklinksTab {
-				// 极简下划线分类筛选页签（全部 / 段落 / 公式 / 代码）+ 右侧 5 色圆点快筛
-				ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
+				// 轻胶囊分类筛选页签（全部 / 段落 / 公式 / 代码）+ 右侧 5 色圆点快筛（消除双层下划线冲突）
+				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 					filters := []struct {
 						kind  annotations.TargetKind
 						label string
@@ -1136,23 +1198,15 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 					for _, f := range filters {
 						fk := f.kind
 						active := w.NoteFilterKind == fk
-						tabEl := ui.Column(c.Key("ann-flt-"+string(fk))).AlignItems(ui.Center).Cursor(ui.CursorPointer)
-						tabEl.Children(func() {
-							lbl := ui.Text(c, f.label).FontSize(fs - 0.3).Padding(3, 0, 5, 0)
-							if active {
-								lbl.TextColor(t.Text).Bold()
-							} else if tabEl.Hovered() {
-								lbl.TextColor(t.Text)
-							} else {
-								lbl.TextColor(t.TextMuted)
-							}
-							indCol := ui.Transparent
-							if active {
-								indCol = t.Accent
-							}
-							ui.Box(c).FillWidth().Height(2).Radius(1).Background(indCol)
-						})
-						if tabEl.Clicked() {
+						pill := ui.Button(c.Key("ann-flt-"+string(fk)), f.label).KeepFocus().
+							FontSize(fs - 0.5).Padding(3, 8).Radius(6).Cursor(ui.CursorPointer).
+							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+						if active {
+							pill.Background(t.Accent.Alpha(0.13)).TextColor(t.Accent).Bold()
+						} else if pill.Hovered() {
+							pill.Background(hoverBg).TextColor(t.Text)
+						}
+						if pill.Clicked() {
 							w.NoteFilterKind = fk
 						}
 					}
@@ -1160,25 +1214,25 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 					ui.Spacer(c)
 
 					// 5 色圆点快速筛选器
-					ui.Row(c).Gap(3).Padding(0, 0, 4, 0).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
 						for _, colName := range annotations.AllColors {
 							cn := colName
 							dotCol := livepreview.HighlightAccentColor(cn)
 							isColActive := w.NoteFilterColor == cn
 							cBtn := ui.Button(c.Key("ann-cflt-"+cn), "").KeepFocus().
 								Label(i18n.Tf("按%s筛选", "Filter by %s", annotationColorLabel(cn))).
-								Size(16, 16).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
+								Size(20, 20).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
 								Border(0, ui.Transparent).Background(ui.Transparent)
 							cBtn.Children(func() {
-								sz := float32(9)
+								sz := float32(10)
 								bdrW := float32(0)
 								bdrCol := ui.Transparent
 								if isColActive {
-									sz = 11
+									sz = 12
 									bdrW = 1.5
 									bdrCol = t.Text
 								} else if cBtn.Hovered() {
-									sz = 10.5
+									sz = 11.5
 								}
 								ui.Box(c).Size(sz, sz).Radius(999).Background(dotCol).Border(bdrW, bdrCol)
 							})
@@ -1263,7 +1317,11 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 						BorderWidth(0, 0, 1, 0).BorderColor(line)
 					rowHovered := noteRow.Hovered()
 					if isActive || isEditingNote {
-						noteRow.Background(t.Background)
+						if cfg.GlassEffect {
+							noteRow.Background(liquidglass.FillStrong(t.Dark))
+						} else {
+							noteRow.Background(t.Background)
+						}
 					} else if rowHovered {
 						noteRow.Background(hoverBg)
 					}
@@ -1308,8 +1366,13 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 								if w.AnnotationColorPopOpen && w.AnnotationColorPopID == n.ID {
 									noteID := n.ID
 									ui.PopoverBase(c, dotBtn, &w.AnnotationColorPopOpen, func(panel ui.Element) {
-										panel.Padding(3, 4).Gap(2).Radius(7).
-											Background(popBg).Border(1, line).Shadow(0, 6, 20, 0, shadowCol).Children(func() {
+										panel.Padding(3, 4).Gap(2)
+										if cfg.GlassEffect {
+											liquidglass.Apply(panel, t, liquidglass.KindStrong, 10)
+										} else {
+											panel.Radius(7).Background(popBg).Border(1, line).Shadow(0, 6, 20, 0, shadowCol)
+										}
+										panel.Children(func() {
 											ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
 												for _, cn := range annotations.AllColors {
 													col := cn
@@ -1517,8 +1580,12 @@ func (w *WindowController) renderLiveEditingNoteBody(
 				return false
 			}
 
+			edBg := t.Surface
+			if w.currentConfig().GlassEffect {
+				edBg = liquidglass.FillSubtle(t.Dark)
+			}
 			edBox := ui.Box(c.Key("ann-ed-box-"+n.ID)).FillWidth().MinHeight(34).Radius(6).
-				Background(t.Surface).Border(1.5, t.Accent.Alpha(0.58)).Padding(5, 8).Clip()
+				Background(edBg).Border(1.5, t.Accent.Alpha(0.58)).Padding(5, 8).Clip()
 			edBox.Children(func() {
 				edEl := editor.View(c.Key("ann-ed-view-"+n.ID), w.NoteEditor).FillWidth().FocusRingColor(ui.Transparent)
 				if w.NoteEditorNeedFocus {

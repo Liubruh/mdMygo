@@ -95,6 +95,12 @@ var (
 	// ChevronDown 下向展开小箭头
 	ChevronDown = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 6 8 10.2 12.2 6"/></svg>`))
 
+	// ChevronUp 上向收起/上一处小箭头
+	ChevronUp = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 10 8 5.8 12.2 10"/></svg>`))
+
+	// FocusTarget 聚焦模式瞄准图标
+	FocusTarget = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M2.5 5.2V3.5a1 1 0 0 1 1-1h1.7M13.5 5.2V3.5a1 1 0 0 0-1-1h-1.7M2.5 10.8v1.7a1 1 0 0 0 1 1h1.7M13.5 10.8v1.7a1 1 0 0 1-1 1h-1.7"/></svg>`))
+
 	// Paragraph 段落图标（区块选择器）
 	Paragraph = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h6.8"/></svg>`))
 
@@ -184,4 +190,43 @@ var (
 
 	// Update 软件更新图标
 	Update = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10.5V2.8"/><path d="m4.8 6 3.2-3.2L11.2 6"/><path d="M2.8 11.2v1.3A1.3 1.3 0 0 0 4.1 13.8h7.8a1.3 1.3 0 0 0 1.3-1.3v-1.3"/></svg>`))
+
+	// PDFSelect 选择指针图标
+	PDFSelect = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 2.5 4.3 11 1.7-4.3 4.3-1.7-10.3-5Z"/></svg>`))
+
+	// PDFHand 抓手平移图标
+	PDFHand = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 8V3.6a.9.9 0 1 1 1.8 0V7.5M8 7V2.8a.9.9 0 1 1 1.8 0V7.5M9.8 7.5V3.8a.9.9 0 1 1 1.8 0v4.8M11.6 7.8v-.8a.9.9 0 1 1 1.8 0v2.9a4 4 0 0 1-4 4H7.6a3.4 3.4 0 0 1-2.6-1.2L3.2 10a.9.9 0 0 1 1.3-1.2L6.2 10"/></svg>`))
+
+	// PDFMarkup 文本荧光标记图标
+	PDFMarkup = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="m6.2 7.5-3.7 3.7v2.3h2.3l3.7-3.7"/><path d="m13.5 5.2-2.7-2.7-5.3 5.3 2.7 2.7 5.3-5.3Z"/><path d="M9.5 13.5h4"/></svg>`))
+
+	// PDFPen 手写钢笔图标
+	PDFPen = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="m8.2 12.6 4.9-4.9-2.8-2.8-4.9 4.9-1.2 4 4-1.2Z"/><path d="m11.5 3.7 1.3-1.3a1.4 1.4 0 0 1 2 2l-1.3 1.3"/></svg>`))
+
+	// PDFEraser 橡皮擦图标
+	PDFEraser = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="m5.2 13.5-2.7-2.7a1.3 1.3 0 0 1 0-1.8l5.8-5.8a1.3 1.3 0 0 1 1.8 0l3.4 3.4a1.3 1.3 0 0 1 0 1.8l-5.1 5.1"/><path d="M5.2 13.5h8.3"/><path d="m5 6.8 4.2 4.2"/></svg>`))
+
+	// PDFArea 区域框选批注图标
+	PDFArea = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.2V3.2a.7.7 0 0 1 .7-.7h2M13.5 5.2V3.2a.7.7 0 0 0-.7-.7h-2M2.5 10.8v2a.7.7 0 0 0 .7.7h2M13.5 10.8v2a.7.7 0 0 1-.7.7h-2"/><rect x="4.8" y="4.8" width="6.4" height="6.4" rx="1" stroke-dasharray="1.8 1.5"/></svg>`))
+
+	// PDFText 自由文本框图标
+	PDFText = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5V2.8h10v1.7M8 2.8v10.4M5.8 13.2h4.4"/></svg>`))
+
+	// PDFShape 矢量图形（箭头）图标
+	PDFShape = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12.5 12.5 3.5"/><path d="M7 3.5h5.5V9"/></svg>`))
+
+	// PDFPin 便签图钉图标
+	PDFPin = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 14s4.5-4 4.5-7.7a4.5 4.5 0 1 0-9 0C3.5 10 8 14 8 14Z"/><circle cx="8" cy="6.2" r="1.5"/></svg>`))
+
+	// PDFRotate 顺时针旋转页面图标
+	PDFRotate = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7L13.4 6"/><path d="M13.4 2.8V6h-3.2"/></svg>`))
+
+	// PDFUndo 撤销图标
+	PDFUndo = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 9.2 2.8 6.5l2.7-2.7"/><path d="M2.8 6.5h6.7a3.5 3.5 0 1 1 0 7H7.2"/></svg>`))
+
+	// PDFRedo 重做图标
+	PDFRedo = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="m10.5 9.2 2.7-2.7-2.7-2.7"/><path d="M13.2 6.5H6.5a3.5 3.5 0 1 0 0 7h2.3"/></svg>`))
+
+	// PDFSave 导出/保存 PDF 图标
+	PDFSave = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 10.2v2.1a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2v-2.1"/><path d="M8 2.6v7.4"/><path d="m5.2 7.3 2.8 2.8 2.8-2.8"/></svg>`))
 )

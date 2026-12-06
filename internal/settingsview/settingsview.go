@@ -112,6 +112,7 @@ type Props struct {
 	OnTogglePlugin          func(id string, enabled bool)
 	OnRunPluginCommand      func(pluginID, cmdID, title string)
 	OnSetPluginSetting      func(pluginID, key, value string)
+	OnRequestUI             func()
 }
 
 // View 渲染独立的可视化设置弹窗（大圆弧卡片 + 胶囊导航）。
@@ -313,7 +314,7 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 			}
 		})
 
-		themes.EnsureAllCustomThemesLoaded("")
+		themes.EnsureAllCustomThemesLoadedAsync(p.OnRequestUI)
 		allSpecs := themes.AllSpecs()
 		lightSpec := themes.Resolve("light", false)
 		darkSpec := themes.Resolve("dark", true)
@@ -412,6 +413,44 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 		})
 	})
 
+	// 1.5 纸张与文字明暗模式 + 文件图标明暗模式 + PDF 纸面护眼模式
+	paperTone := cfg.PaperTone
+	if paperTone == "" {
+		paperTone = "auto"
+	}
+	settingRow(c, l.T("纸张与文字主题", "Paper & Text Mode"), l.T("在保留配色主题强调色的同时，独立切换纸张与正文墨水的亮色 / 暖纸 / 暗色模式", "Independently switch paper and text between Light, Sepia, and Dark while keeping your theme accent"), fs, func() {
+		segmentedButtons(c, "sv-paper-tone", fs, []segOption{
+			{label: l.T("跟随主题", "Auto"), active: paperTone == "auto", onClick: func() { updateCfg(p, func(x *config.Config) { x.PaperTone = "auto" }) }},
+			{label: l.T("亮色", "Light"), active: paperTone == "light", onClick: func() { updateCfg(p, func(x *config.Config) { x.PaperTone = "light" }) }},
+			{label: l.T("暖纸", "Sepia"), active: paperTone == "sepia", onClick: func() { updateCfg(p, func(x *config.Config) { x.PaperTone = "sepia" }) }},
+			{label: l.T("暗色", "Dark"), active: paperTone == "dark", onClick: func() { updateCfg(p, func(x *config.Config) { x.PaperTone = "dark" }) }},
+		})
+	})
+
+	iconTone := cfg.IconTone
+	if iconTone == "" {
+		iconTone = "auto"
+	}
+	settingRow(c, l.T("图标明暗主题", "Icon Theme Tone"), l.T("独立控制文件树、标签页与 VS Code 图标包使用亮色或暗色图标配色", "Independently select light or dark styling for file/folder icons and VS Code icon packs"), fs, func() {
+		segmentedButtons(c, "sv-icon-tone", fs, []segOption{
+			{label: l.T("跟随主题", "Auto"), active: iconTone == "auto", onClick: func() { updateCfg(p, func(x *config.Config) { x.IconTone = "auto" }) }},
+			{label: l.T("亮色图标", "Light"), active: iconTone == "light", onClick: func() { updateCfg(p, func(x *config.Config) { x.IconTone = "light" }) }},
+			{label: l.T("暗色图标", "Dark"), active: iconTone == "dark", onClick: func() { updateCfg(p, func(x *config.Config) { x.IconTone = "dark" }) }},
+		})
+	})
+
+	pdfFilter := cfg.PDFPaperFilter
+	if pdfFilter == "" {
+		pdfFilter = "original"
+	}
+	settingRow(c, l.T("PDF 纸面护眼模式", "PDF Paper Mode"), l.T("独立控制 PDF 阅读器纸面底色（原纸 / 护眼暖纸 / 暗夜纸）", "Independently choose PDF paper filter (Original / Sepia / Dark)"), fs, func() {
+		segmentedButtons(c, "sv-pdf-paper", fs, []segOption{
+			{label: l.T("原纸", "Original"), active: pdfFilter == "original", onClick: func() { updateCfg(p, func(x *config.Config) { x.PDFPaperFilter = "original" }) }},
+			{label: l.T("护眼暖纸", "Sepia"), active: pdfFilter == "sepia", onClick: func() { updateCfg(p, func(x *config.Config) { x.PDFPaperFilter = "sepia" }) }},
+			{label: l.T("暗夜纸", "Dark"), active: pdfFilter == "dark-paper", onClick: func() { updateCfg(p, func(x *config.Config) { x.PDFPaperFilter = "dark-paper" }) }},
+		})
+	})
+
 	// 2. VS Code 文件图标主题导入
 	settingRow(c, l.T("VS Code 文件图标主题", "VS Code File Icon Theme"), l.Tf("当前：%s（支持导入 VS Code icon-theme.json）", "Active: %s (supports importing VS Code icon-theme.json)", themes.ActiveIconThemeName()), fs, func() {
 		ui.Row(c).Gap(6).Children(func() {
@@ -453,7 +492,7 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 	ui.Column(c).FillWidth().Padding(10, 0).Gap(10).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.65)).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Text(c, l.T("正文纸张宽度", "Paper Max Width")).FontSize(fs + 0.5).Bold().TextColor(t.Text)
 				desc := l.T("拖动下方滑块自由拉伸居中写作栏宽度（480 ~ 1600 px）", "Drag the slider below to adjust centered paper width (480 ~ 1600 px)")
 				if fullWidth {
@@ -1032,7 +1071,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 	ui.Column(c.Key("sv-pl-cursor-anim")).FillWidth().Padding(14).Gap(10).
 		Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, l.T("光标动效与拖尾（Zed Cursor Animation）", "Zed Cursor Animation & Trail")).FontSize(fs + 1).Bold().TextColor(t.Text)
 					ui.Text(c, l.T("内置 GPU 插件", "Built-in GPU")).FontSize(fs - 1.5).
@@ -1075,7 +1114,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 	ui.Column(c).FillWidth().Padding(12).Gap(8).Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.Puzzle).FontSize(fs + 2.5).TextColor(t.Accent)
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Text(c, l.T("插件存放目录", "Plugins Directory")).FontSize(fs).Bold().TextColor(t.Text)
 				ui.Text(c, p.PluginsDir).FontSize(fs - 1.5).TextColor(t.TextMuted).SingleLine()
 			})
@@ -1118,7 +1157,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 				Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
 				// 头部：名称、版本、作者与启用开关
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Grow(1).Gap(2).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 						ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, plug.Manifest.Name).FontSize(fs + 1).Bold().TextColor(t.Text)
 							if plug.Manifest.Version != "" {
@@ -1215,9 +1254,9 @@ func (s *State) renderSystem(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 
 	s.renderUpdateCard(c, p, l, fs)
 
-	ctxDesc := l.T("当前状态：未注册（写入 HKCU 用户级注册表，无需管理员权限）", "Status: Not registered (writes to HKCU user registry, no admin required)")
+	ctxDesc := l.T("当前状态：未注册（写入 HKCU 用户级注册表，支持 .md / .pdf 右键及「打开方式」，无需管理员权限）", "Status: Not registered (writes to HKCU user registry for .md / .pdf context menu & Open With, no admin required)")
 	if p.ContextMenuInstalled {
-		ctxDesc = l.T("当前状态：已注册（可在资源管理器右键任意文件或文件夹选择「用 mdMygo 打开」）", "Status: Registered (right-click any file or folder in Explorer to \"Open with mdMygo\")")
+		ctxDesc = l.T("当前状态：已注册（可在资源管理器右键任意 .md / .pdf 文件或文件夹选择「用 mdMygo 打开」）", "Status: Registered (right-click any .md / .pdf file or folder in Explorer to \"Open with mdMygo\")")
 	}
 	settingRow(c, l.T("Windows 资源管理器右键菜单", "Windows Explorer Context Menu"), ctxDesc, fs, func() {
 		ui.Row(c).Gap(6).Children(func() {
@@ -1328,7 +1367,7 @@ func (s *State) renderUpdateCard(c *ui.Context, p Props, l i18n.Lang, fs float32
 	ui.Column(c).FillWidth().Gap(10).Padding(12).Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.Update).FontSize(fs + 2).TextColor(t.Accent)
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, l.T("软件更新（GitHub Releases）", "Software Updates (GitHub Releases)")).FontSize(fs + 0.5).Bold().TextColor(t.Text)
 					ui.Text(c, badgeText).FontSize(fs - 1.5).Bold().Padding(2, 8).Radius(999).
@@ -1381,7 +1420,7 @@ func (s *State) renderUpdateCard(c *ui.Context, p Props, l i18n.Lang, fs float32
 		autoCheck := cfg.AutoCheckUpdates
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(6, 0, 0, 0).
 			BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.55)).Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Text(c, l.T("启动时自动检查 GitHub 更新", "Auto-check GitHub updates on startup")).FontSize(fs).Bold().TextColor(t.Text)
 				ui.Text(c, l.T("后台静默查询新版本，不阻塞编辑器首帧启动", "Checks silently in the background without delaying startup")).FontSize(fs - 1).TextColor(t.TextMuted)
 			})
@@ -1409,7 +1448,7 @@ func (s *State) renderUpdateCard(c *ui.Context, p Props, l i18n.Lang, fs float32
 func (s *State) renderHealth(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, l.T("模块健康与故障隔离", "Module Health & Fault Isolation")).FontSize(fs + 3).Bold().TextColor(t.Text)
 			ui.Text(c, l.T("每个功能子模块运行在独立 safeguard 边界内，单点故障绝不影响写作", "Each submodule runs in an isolated safeguard boundary so a fault never interrupts writing")).FontSize(fs - 0.5).TextColor(t.TextMuted)
 		})
@@ -1429,7 +1468,7 @@ func (s *State) renderHealth(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 					statusText = l.Tf("已隔离 (%d)", "Isolated (%d)", mod.PanicCount)
 					statusColor = t.Danger
 				}
-				ui.Column(c).Grow(1).Gap(2).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Text(c, mod.Name).FontSize(fs + 0.5).Bold()
 					if !mod.Healthy && mod.LastError != "" {
 						ui.Text(c, mod.LastError).FontSize(fs - 1).TextColor(t.Danger).SingleLine()
@@ -1467,7 +1506,7 @@ func settingRow(c *ui.Context, title, desc string, fs float32, control func()) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Padding(10, 0).Gap(14).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.65)).Children(func() {
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, title).FontSize(fs + 0.5).Bold().TextColor(t.Text)
 			if desc != "" {
 				ui.Text(c, desc).FontSize(fs - 1).TextColor(t.TextMuted)

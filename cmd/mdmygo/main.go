@@ -17,6 +17,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/safeguard"
 	"github.com/Liubruh/mdMygo/internal/themes"
 	"github.com/Liubruh/mdMygo/internal/updater"
+	"github.com/Liubruh/mdMygo/internal/workspace"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -52,6 +53,12 @@ func main() {
 	// 启动时仅按 ID 加载当前生效的那一个自定义 VS Code 主题（内置主题零 I/O）；
 	// 其余自定义主题与 VS Code 图标包均推迟到按需或窗口首帧后异步加载。
 	cfg := store.Get()
+	if cfg.ZenMode {
+		_ = store.Update(func(c *config.Config) {
+			c.ZenMode = false
+		})
+		cfg = store.Get()
+	}
 	i18n.Set(string(cfg.Language))
 	themes.LoadCustomThemeByID(string(cfg.Theme), "")
 
@@ -68,11 +75,14 @@ func main() {
 	})
 
 	// 5. 初始化单窗口文档管理器：
-	//    - 若右键打开了具体文件，立即直接加载该文件内容（彻底修复误打开欢迎页的问题）
-	//    - 若右键打开了文件夹，加载目录并优先打开其 README.md 或首个 Markdown 文件
+	//    - 若右键打开了具体非 PDF 文件，立即直接加载该文件内容（彻底修复误打开欢迎页的问题）
+	//    - 若目标为 PDF 文件，绝不把二进制 PDF 文本读入 Markdown 编辑器，而是走独立原生 GPU PDF 标签页管线
 	docMgr := docstore.New(app.WelcomeMarkdown, "Untitled.md")
+	initialPDF := ""
 	if targetFile != "" {
-		if _, err := docMgr.OpenFile(targetFile); err != nil {
+		if workspace.IsPDFFile(targetFile) {
+			initialPDF = targetFile
+		} else if _, err := docMgr.OpenFile(targetFile); err != nil {
 			log.Printf("warning: failed to open initial file %q: %v", targetFile, err)
 			targetFile = ""
 		}
@@ -113,7 +123,8 @@ func main() {
 			MinHeight:         460,
 			TitleBarStyle:     mygo.TitleBarHidden,
 			HideWindowButtons: runtime.GOOS != "darwin",
-			BackgroundColor:   themes.WindowBackgroundCSS(string(cfg.Theme)),
+			Vibrancy:          mygo.VibrancyGlass,
+			BackgroundColor:   themes.WindowBackgroundCSSWithTone(string(cfg.Theme), cfg.PaperTone),
 			StateKey:          "mdmygo-native-gpu-v3",
 			Content:           ui.View(ctrl.View),
 		})
@@ -122,8 +133,13 @@ func main() {
 		ctrl.AttachWindow(win)
 		registry.Register(win, ctrl)
 
-		// 启动时无感恢复上次未保存或崩溃残留的草稿（Hot Exit）
+		// 若命令行或右键启动目标为 PDF，在窗口就绪后异步打开原生 PDF 标签页（零首屏阻塞），并恢复草稿
 		win.Update(func() {
+			if initialPDF != "" {
+				if err := ctrl.OpenFileInPlace(initialPDF); err != nil {
+					log.Printf("warning: failed to open initial pdf %q: %v", initialPDF, err)
+				}
+			}
 			ctrl.RestoreDraftBackups()
 		})
 

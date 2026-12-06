@@ -90,8 +90,9 @@ type Options struct {
 	BaseFontSize       float32           // 正文基准字号
 	TopSpacerHeight    float32           // 顶部液态玻璃留白高度（滚动后内容自然滑入玻璃之下）
 	BottomSpacerHeight float32           // 底部留白高度（打字机模式下让文档末行也能滚动至视口中央）
-	CompactBlankLines bool              // 折叠 Markdown 块间空分隔行，呈现 Typedown / Typora 般紧凑自然的段落间距
-	ShowLineNumbers   bool              // 是否显示左侧行号槽（显示行号时不压缩空行高度，避免行号基线重叠）
+	CompactBlankLines  bool              // 折叠 Markdown 块间空分隔行，呈现 Typedown / Typora 般紧凑自然的段落间距
+	ShowLineNumbers    bool              // 是否显示左侧行号槽（显示行号时不压缩空行高度，避免行号基线重叠）
+	SubEditor          bool              // 是否为引用/提示/折叠块内部子编辑器（跳过块级卡片替换，保持内嵌文本直接可编辑）
 	BaseDir           string            // 当前文档所在目录，用于解析相对路径本地图片
 	ThemeSpec         themes.Spec       // 当前主题配色（驱动代码卡片等配色）
 	EditorTheme       *editor.Theme     // 语法着色主题
@@ -257,7 +258,7 @@ func Compute(st *editor.State, opts Options) Decorations {
 		trimmed := strings.TrimSpace(strings.TrimRight(line, "\r"))
 
 		// 1. 围栏代码块（``` 或 ~~~）—— Mermaid 自动渲染为原生 GPU 矢量图表，其余渲染为 Typedown 极简圆角代码卡片
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+		if !opts.SubEditor && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
 			lang, last, closed := fencedCodeEnd(b, i)
 			if closed {
 				startOff, endOff := linesByteRange(b, i, last)
@@ -398,104 +399,101 @@ func Compute(st *editor.State, opts Options) Decorations {
 
 		// 2. 块级数学公式（$$ ... $$）—— 始终保持 Notion 风格公式卡片渲染，不因光标移动退回 Markdown 源码；
 		// 点击卡片弹出下方浮层编辑，点击文档其他区域自动保存并退出编辑态。
-		if expr, last, ok := displayMathRange(b, i); ok {
-			startOff, endOff := linesByteRange(b, i, last)
-			out.Replacements = append(out.Replacements, editor.Replacement{
-				Start: startOff,
-				End:   endOff,
-			})
-			mathFinds := findMatchesInRange(startOff, endOff, startOff)
-			out.Blocks = append(out.Blocks, mathBlockWidget(st, i, expr, baseSize, opts.UIState, opts.OnModify, opts.OnCopyText, blockAnnFor(i), mathFinds))
-			i = last
-			continue
-		}
+		if !opts.SubEditor {
+			if expr, last, ok := displayMathRange(b, i); ok {
+				startOff, endOff := linesByteRange(b, i, last)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				mathFinds := findMatchesInRange(startOff, endOff, startOff)
+				out.Blocks = append(out.Blocks, mathBlockWidget(st, i, expr, baseSize, opts.UIState, opts.OnModify, opts.OnCopyText, blockAnnFor(i), mathFinds))
+				i = last
+				continue
+			}
 
-		// 2.5 HTML 块级组件：<details> 折叠块 / <table> 表格 / <pre> 代码块 / <blockquote> 引用 / <ul><ol> 列表
-		// <details> 遵循「原地编辑、永不退回源码」原则：始终保持折叠卡片形态，点击正文或「编辑」按钮直接在卡片内部修改。
-		if detSpec, last, ok := detectHTMLDetailsRange(b, i); ok {
-			startOff, endOff := linesByteRange(b, i, last)
-			out.Replacements = append(out.Replacements, editor.Replacement{
-				Start: startOff,
-				End:   endOff,
-			})
-			detFinds := findMatchesInRange(startOff, endOff, 0)
-			out.Blocks = append(out.Blocks, htmlDetailsBlock(st, i, last, detSpec, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnModify, opts.OnCopyText, opts.OnOpenLink, detFinds))
-			i = last
-			continue
-		}
-		if tblSpec, last, ok := detectHTMLTableRange(b, i); ok && !rangeHasCaret(carets, i, last) {
-			startOff, endOff := linesByteRange(b, i, last)
-			out.Replacements = append(out.Replacements, editor.Replacement{
-				Start: startOff,
-				End:   endOff,
-			})
-			tblFinds := findMatchesInRange(startOff, endOff, 0)
-			out.Blocks = append(out.Blocks, htmlTableBlock(st, i, last, tblSpec, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.BaseDir, opts.OnOpenLink, opts.OnAssetLoaded, tblFinds))
-			i = last
-			continue
-		}
-		if preLang, preCode, last, ok := detectHTMLPreRange(b, i); ok && !rangeHasCaret(carets, i, last) {
-			startOff, endOff := linesByteRange(b, i, last)
-			out.Replacements = append(out.Replacements, editor.Replacement{
-				Start: startOff,
-				End:   endOff,
-			})
-			out.Blocks = append(out.Blocks, htmlPreBlock(st, i, preLang, preCode, baseSize, opts.UIState, opts.OnCopyText))
-			i = last
-			continue
-		}
-		if bqItems, last, ok := detectHTMLBlockquoteRange(b, i); ok && !rangeHasCaret(carets, i, last) {
-			startOff, endOff := linesByteRange(b, i, last)
-			bqFinds := findMatchesInRange(startOff, endOff, 0)
-			out.Replacements = append(out.Replacements, editor.Replacement{
-				Start: startOff,
-				End:   endOff,
-			})
-			out.Blocks = append(out.Blocks, blockquoteBlock(st, i, last, bqItems, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnModify, opts.OnCopyText, opts.OnOpenLink, bqFinds))
-			i = last
-			continue
-		}
-		if ordered, listItems, last, ok := detectHTMLListRange(b, i); ok && !rangeHasCaret(carets, i, last) {
-			startOff, endOff := linesByteRange(b, i, last)
-			out.Replacements = append(out.Replacements, editor.Replacement{
-				Start: startOff,
-				End:   endOff,
-			})
-			out.Blocks = append(out.Blocks, htmlListBlock(st, i, last, ordered, listItems, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnOpenLink))
-			i = last
-			continue
+			// 2.5 HTML 块级组件：<details> 折叠块 / <table> 表格 / <pre> 代码块 / <blockquote> 引用 / <ul><ol> 列表
+			// <details>、<blockquote > 遵循「原地编辑、永不退回源码」原则：点击正文直接在卡片内部修改。
+			if detSpec, last, ok := detectHTMLDetailsRange(b, i); ok {
+				startOff, endOff := linesByteRange(b, i, last)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				detFinds := findMatchesInRange(startOff, endOff, 0)
+				out.Blocks = append(out.Blocks, htmlDetailsBlock(st, i, last, detSpec, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnModify, opts.OnCopyText, opts.OnOpenLink, detFinds))
+				i = last
+				continue
+			}
+			if tblSpec, last, ok := detectHTMLTableRange(b, i); ok && !rangeHasCaret(carets, i, last) {
+				startOff, endOff := linesByteRange(b, i, last)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				tblFinds := findMatchesInRange(startOff, endOff, 0)
+				out.Blocks = append(out.Blocks, htmlTableBlock(st, i, last, tblSpec, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.BaseDir, opts.OnOpenLink, opts.OnAssetLoaded, tblFinds))
+				i = last
+				continue
+			}
+			if preLang, preCode, last, ok := detectHTMLPreRange(b, i); ok && !rangeHasCaret(carets, i, last) {
+				startOff, endOff := linesByteRange(b, i, last)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				out.Blocks = append(out.Blocks, htmlPreBlock(st, i, preLang, preCode, baseSize, opts.UIState, opts.OnCopyText))
+				i = last
+				continue
+			}
+			if bqItems, last, ok := detectHTMLBlockquoteRange(b, i); ok {
+				startOff, endOff := linesByteRange(b, i, last)
+				bqFinds := findMatchesInRange(startOff, endOff, 0)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				out.Blocks = append(out.Blocks, blockquoteBlock(st, i, last, bqItems, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnModify, opts.OnCopyText, opts.OnOpenLink, bqFinds))
+				i = last
+				continue
+			}
+			if ordered, listItems, last, ok := detectHTMLListRange(b, i); ok && !rangeHasCaret(carets, i, last) {
+				startOff, endOff := linesByteRange(b, i, last)
+				out.Replacements = append(out.Replacements, editor.Replacement{
+					Start: startOff,
+					End:   endOff,
+				})
+				out.Blocks = append(out.Blocks, htmlListBlock(st, i, last, ordered, listItems, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnOpenLink))
+				i = last
+				continue
+			}
 		}
 
 		start := b.Offset(editor.Pos{Line: i})
 
-		// 4. Notion 风格可视化 GFM 表格（支持单元格 Markdown 渲染 + 列宽/行高自由拖拽拉伸）
-		if strings.HasPrefix(trimmed, "|") && i+1 < b.LineCount() && isTableDelimiter(b.Line(i+1)) {
+		// 4. Notion 风格可视化 GFM 表格（始终保持可视化表格渲染与原地编辑，绝不因光标触碰或退出单元格退回原始 Markdown）
+		if !opts.SubEditor && strings.HasPrefix(trimmed, "|") && i+1 < b.LineCount() && isTableDelimiter(b.Line(i+1)) {
 			last := i + 1
 			for last+1 < b.LineCount() && strings.HasPrefix(strings.TrimSpace(b.Line(last+1)), "|") {
 				last++
 			}
 			startOff, endOff := linesByteRange(b, i, last)
 			tableFinds := findMatchesInRange(startOff, endOff, 0)
-			isEditingTable := opts.UIState != nil && opts.UIState.TableLine == i
-			if isEditingTable || hasActiveFindMatch(tableFinds) || !rangeHasCaret(carets, i, last) {
-				out.Replacements = append(out.Replacements, editor.Replacement{
-					Start: startOff,
-					End:   endOff,
-				})
-				out.Blocks = append(out.Blocks, tableBlock(st, i, last, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnModify, opts.OnOpenLink, tableFinds))
-			}
+			out.Replacements = append(out.Replacements, editor.Replacement{
+				Start: startOff,
+				End:   endOff,
+			})
+			out.Blocks = append(out.Blocks, tableBlock(st, i, last, fontFamily, baseSize, opts.ThemeSpec, opts.UIState, opts.OnModify, opts.OnOpenLink, tableFinds))
 			i = last
 			continue
 		}
 
 		// 4.5 连续多行/长折行引用块（> ...）：
-		//   - GitHub Alerts（> [!NOTE]/[!TIP]/[!IMPORTANT]/[!WARNING]/[!CAUTION]）始终保持彩色卡片渲染并在卡片内原地编辑，绝不退回 Markdown 源码；
-		//   - 普通引用块在光标未落入（或处于搜索高亮态）时以完整贯穿折行的左侧竖线与淡雅文字渲染。
-		if items, last, ok := blockquoteRange(b, i); ok {
-			_, isAlert := detectGitHubAlert(items)
-			startOff, endOff := linesByteRange(b, i, last)
-			bqFinds := findMatchesInRange(startOff, endOff, 0)
-			if isAlert || hasActiveFindMatch(bqFinds) || !rangeHasCaret(carets, i, last) {
+		//   - GitHub Alerts（> [!NOTE]/[!TIP]/[!IMPORTANT]/[!WARNING]/[!CAUTION]）与普通引用块始终保持可视化卡片渲染并在内部原地编辑，绝不退回 Markdown 源码。
+		if !opts.SubEditor {
+			if items, last, ok := blockquoteRange(b, i); ok {
+				startOff, endOff := linesByteRange(b, i, last)
+				bqFinds := findMatchesInRange(startOff, endOff, 0)
 				out.Replacements = append(out.Replacements, editor.Replacement{
 					Start: startOff,
 					End:   endOff,

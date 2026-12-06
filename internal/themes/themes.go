@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
 
@@ -79,8 +80,8 @@ func BuiltinSpecs() []Spec {
 	return []Spec{
 		{
 			ID: "light", Name: i18n.T("Typora GitHub（经典白）", "Typora GitHub"), Desc: i18n.T("Typora 默认经典主题：纯净白纸、清爽灰边与 GitHub 蓝", "Classic Typora default: crisp white paper, clean borders, GitHub blue"), Dark: false, Source: "builtin",
-			CanvasBg: ui.Hex("#F6F8FA"), Background: ui.Hex("#FFFFFF"), Surface: ui.Hex("#FAFAFA"), SurfaceHover: ui.Hex("#F0F3F6"), SurfacePressed: ui.Hex("#E6EBF1"),
-			Border: ui.Hex("#E7EAED"), Text: ui.Hex("#333333"), TextMuted: ui.Hex("#777777"),
+			CanvasBg: ui.Hex("#F6F8FA"), Background: ui.Hex("#FFFFFF"), Surface: ui.Hex("#F4F5F7"), SurfaceHover: ui.Hex("#EAECEF"), SurfacePressed: ui.Hex("#DFE3E8"),
+			Border: ui.Hex("#E3E7EE"), Text: ui.Hex("#24292F"), TextMuted: ui.Hex("#596275"),
 			Accent: ui.Hex("#4183C4"), AccentHover: ui.Hex("#2F6DA8"), AccentText: ui.Hex("#FFFFFF"),
 			HeadingColor: ui.Hex("#333333"), HeadingBorder: ui.Hex("#EEEEEE"),
 			QuoteBorder: ui.Hex("#DFE2E5"), QuoteText: ui.Hex("#777777"),
@@ -93,7 +94,7 @@ func BuiltinSpecs() []Spec {
 		{
 			ID: "dark", Name: i18n.T("Typora Night（经典暗夜）", "Typora Night"), Desc: i18n.T("Typora 官方经典护眼暗色：柔和石板灰与低眩光对比度", "Classic Typora Night: soft slate charcoal with low-glare contrast"), Dark: true, Source: "builtin",
 			CanvasBg: ui.Hex("#262A2D"), Background: ui.Hex("#363B40"), Surface: ui.Hex("#2E3235"), SurfaceHover: ui.Hex("#3D4349"), SurfacePressed: ui.Hex("#464D54"),
-			Border: ui.Hex("#464C52"), Text: ui.Hex("#B8BFC6"), TextMuted: ui.Hex("#8A939E"),
+			Border: ui.Hex("#464C52"), Text: ui.Hex("#C8D0D9"), TextMuted: ui.Hex("#A3ADB8"),
 			Accent: ui.Hex("#6CA4F8"), AccentHover: ui.Hex("#8BB8FA"), AccentText: ui.Hex("#161A1E"),
 			HeadingColor: ui.Hex("#DEE4EA"), HeadingBorder: ui.Hex("#4A5158"),
 			QuoteBorder: ui.Hex("#5B636B"), QuoteBg: ui.Hex("#31363B"), QuoteText: ui.Hex("#9BA4AE"),
@@ -106,7 +107,7 @@ func BuiltinSpecs() []Spec {
 		{
 			ID: "newsprint", Name: i18n.T("Typora Newsprint（报刊纸）", "Typora Newsprint"), Desc: i18n.T("Typora 官方经典暖米白新闻纸质感与深墨水排版", "Classic Typora Newsprint: warm off-white paper and deep editorial ink"), Dark: false, Source: "builtin",
 			CanvasBg: ui.Hex("#E4E1D8"), Background: ui.Hex("#F3F2EE"), Surface: ui.Hex("#ECEAE3"), SurfaceHover: ui.Hex("#E3E0D6"), SurfacePressed: ui.Hex("#D9D5C9"),
-			Border: ui.Hex("#D8D4C9"), Text: ui.Hex("#1F0909"), TextMuted: ui.Hex("#6E6A61"),
+			Border: ui.Hex("#D8D4C9"), Text: ui.Hex("#1F0909"), TextMuted: ui.Hex("#5C584F"),
 			Accent: ui.Hex("#8C3A32"), AccentHover: ui.Hex("#702D26"), AccentText: ui.Hex("#FFFFFF"),
 			HeadingColor: ui.Hex("#1F0909"), HeadingBorder: ui.Hex("#D4CFC2"),
 			QuoteBorder: ui.Hex("#BEB9AC"), QuoteBg: ui.Hex("#ECEAE2"), QuoteText: ui.Hex("#59554E"),
@@ -118,8 +119,8 @@ func BuiltinSpecs() []Spec {
 		},
 		{
 			ID: "vue", Name: i18n.T("Typora Vue（翠绿文档）", "Typora Vue"), Desc: i18n.T("Typora 社区最受欢迎主题：Vue 官方文档清新薄荷绿与极简排版", "Iconic Typora Vue theme: mint-green accents and clean documentation style"), Dark: false, Source: "builtin",
-			CanvasBg: ui.Hex("#EEF3F1"), Background: ui.Hex("#FFFFFF"), Surface: ui.Hex("#F8FAF9"), SurfaceHover: ui.Hex("#EDF4F0"), SurfacePressed: ui.Hex("#E2ECE7"),
-			Border: ui.Hex("#E2EAE6"), Text: ui.Hex("#34495E"), TextMuted: ui.Hex("#7F8C8D"),
+			CanvasBg: ui.Hex("#EEF3F1"), Background: ui.Hex("#FFFFFF"), Surface: ui.Hex("#F4F7F5"), SurfaceHover: ui.Hex("#EBF2EE"), SurfacePressed: ui.Hex("#E0EAE4"),
+			Border: ui.Hex("#E0E8E4"), Text: ui.Hex("#34495E"), TextMuted: ui.Hex("#596769"),
 			Accent: ui.Hex("#42B983"), AccentHover: ui.Hex("#359E6E"), AccentText: ui.Hex("#FFFFFF"),
 			HeadingColor: ui.Hex("#2C3E50"), HeadingBorder: ui.Hex("#E5EFEA"),
 			QuoteBorder: ui.Hex("#42B983"), QuoteBg: ui.Hex("#F3FAF7"), QuoteText: ui.Hex("#5A6B78"),
@@ -131,8 +132,8 @@ func BuiltinSpecs() []Spec {
 		},
 		{
 			ID: "lapis", Name: i18n.T("Typora Lapis（青金石蓝）", "Typora Lapis"), Desc: i18n.T("Typora 经典优雅蓝调主题：克制青金石蓝标题与通透阅读体验", "Classic Typora Lapis: refined sapphire-blue headings and crisp readability"), Dark: false, Source: "builtin",
-			CanvasBg: ui.Hex("#EDF2F8"), Background: ui.Hex("#FFFFFF"), Surface: ui.Hex("#F7F9FC"), SurfaceHover: ui.Hex("#ECF1F8"), SurfacePressed: ui.Hex("#E0E8F3"),
-			Border: ui.Hex("#DCE4F0"), Text: ui.Hex("#40464F"), TextMuted: ui.Hex("#7D8899"),
+			CanvasBg: ui.Hex("#EDF2F8"), Background: ui.Hex("#FFFFFF"), Surface: ui.Hex("#F3F6FA"), SurfaceHover: ui.Hex("#E8EEF6"), SurfacePressed: ui.Hex("#DCE5F2"),
+			Border: ui.Hex("#DCE4F0"), Text: ui.Hex("#373E47"), TextMuted: ui.Hex("#586578"),
 			Accent: ui.Hex("#4870AC"), AccentHover: ui.Hex("#3A5C91"), AccentText: ui.Hex("#FFFFFF"),
 			HeadingColor: ui.Hex("#4870AC"), HeadingBorder: ui.Hex("#D5E0F0"),
 			QuoteBorder: ui.Hex("#4870AC"), QuoteBg: ui.Hex("#F4F7FC"), QuoteText: ui.Hex("#5A6577"),
@@ -145,7 +146,7 @@ func BuiltinSpecs() []Spec {
 		{
 			ID: "lapis-dark", Name: "Typora Lapis Dark", Desc: i18n.T("Lapis 深海蓝夜版：深邃藏青纸面与冰蓝语法高亮", "Typora Lapis Dark: deep navy canvas with crisp winter-blue accents"), Dark: true, Source: "builtin",
 			CanvasBg: ui.Hex("#10151E"), Background: ui.Hex("#19202B"), Surface: ui.Hex("#141A24"), SurfaceHover: ui.Hex("#212B3B"), SurfacePressed: ui.Hex("#293548"),
-			Border: ui.Hex("#2A3547"), Text: ui.Hex("#D5DFEE"), TextMuted: ui.Hex("#7E8FA8"),
+			Border: ui.Hex("#2A3547"), Text: ui.Hex("#D5DFEE"), TextMuted: ui.Hex("#91A2BC"),
 			Accent: ui.Hex("#6CA0E8"), AccentHover: ui.Hex("#88B4F2"), AccentText: ui.Hex("#0F141C"),
 			HeadingColor: ui.Hex("#8BB8F6"), HeadingBorder: ui.Hex("#2D3B50"),
 			QuoteBorder: ui.Hex("#4870AC"), QuoteBg: ui.Hex("#1F2837"), QuoteText: ui.Hex("#A6B6CE"),
@@ -157,8 +158,8 @@ func BuiltinSpecs() []Spec {
 		},
 		{
 			ID: "pixyll", Name: i18n.T("Typora Pixyll（极简博客）", "Typora Pixyll"), Desc: i18n.T("Typora 官方内置主题：Jekyll 杂志风极简留白与钴蓝链接", "Classic Typora Pixyll: minimalist editorial whitespace and clean blue links"), Dark: false, Source: "builtin",
-			CanvasBg: ui.Hex("#EFF1F5"), Background: ui.Hex("#FFFFFF"), Surface: ui.Hex("#F8F9FB"), SurfaceHover: ui.Hex("#EEF0F4"), SurfacePressed: ui.Hex("#E4E7EE"),
-			Border: ui.Hex("#E4E7EC"), Text: ui.Hex("#333333"), TextMuted: ui.Hex("#7A7A7A"),
+			CanvasBg: ui.Hex("#EFF1F5"), Background: ui.Hex("#FFFFFF"), Surface: ui.Hex("#F4F6F9"), SurfaceHover: ui.Hex("#EAECEF"), SurfacePressed: ui.Hex("#E0E4EC"),
+			Border: ui.Hex("#E2E6EC"), Text: ui.Hex("#2B303A"), TextMuted: ui.Hex("#5B616E"),
 			Accent: ui.Hex("#0076DF"), AccentHover: ui.Hex("#005EB3"), AccentText: ui.Hex("#FFFFFF"),
 			HeadingColor: ui.Hex("#222222"), HeadingBorder: ui.Hex("#E8EBF0"),
 			QuoteBorder: ui.Hex("#7A7A7A"), QuoteBg: ui.Hex("#F9FAFC"), QuoteText: ui.Hex("#666666"),
@@ -170,8 +171,8 @@ func BuiltinSpecs() []Spec {
 		},
 		{
 			ID: "gothic", Name: i18n.T("Typora Gothic（冷峻灰）", "Typora Gothic"), Desc: i18n.T("Typora 官方内置主题：硬朗单色系结构感与冷灰卡片", "Classic Typora Gothic: structured monochrome-leaning contrast and cool gray"), Dark: false, Source: "builtin",
-			CanvasBg: ui.Hex("#EAEAEA"), Background: ui.Hex("#FCFCFC"), Surface: ui.Hex("#F4F4F4"), SurfaceHover: ui.Hex("#EAEAEA"), SurfacePressed: ui.Hex("#DFDFDF"),
-			Border: ui.Hex("#E0E0E0"), Text: ui.Hex("#333333"), TextMuted: ui.Hex("#7A7A7A"),
+			CanvasBg: ui.Hex("#EAEAEA"), Background: ui.Hex("#FCFCFC"), Surface: ui.Hex("#F2F3F5"), SurfaceHover: ui.Hex("#E8E9EC"), SurfacePressed: ui.Hex("#DDDDE2"),
+			Border: ui.Hex("#DFE1E5"), Text: ui.Hex("#2E2E2E"), TextMuted: ui.Hex("#5C5C5C"),
 			Accent: ui.Hex("#3A7CA5"), AccentHover: ui.Hex("#2C6284"), AccentText: ui.Hex("#FFFFFF"),
 			HeadingColor: ui.Hex("#1A1A1A"), HeadingBorder: ui.Hex("#DDDDDD"),
 			QuoteBorder: ui.Hex("#C0C0C0"), QuoteBg: ui.Hex("#F4F4F4"), QuoteText: ui.Hex("#5F5F5F"),
@@ -183,8 +184,8 @@ func BuiltinSpecs() []Spec {
 		},
 		{
 			ID: "whitey", Name: i18n.T("Typora Whitey（素白极简）", "Typora Whitey"), Desc: i18n.T("Typora 官方经典素净纯白：零冗余装饰、纯粹文字留白", "Classic Typora Whitey: ultra-clean white canvas with quiet typography"), Dark: false, Source: "builtin",
-			CanvasBg: ui.Hex("#F5F5F5"), Background: ui.Hex("#FFFFFF"), Surface: ui.Hex("#FDFDFD"), SurfaceHover: ui.Hex("#F3F3F3"), SurfacePressed: ui.Hex("#EAEAEA"),
-			Border: ui.Hex("#EBEBEB"), Text: ui.Hex("#333333"), TextMuted: ui.Hex("#888888"),
+			CanvasBg: ui.Hex("#F5F5F5"), Background: ui.Hex("#FFFFFF"), Surface: ui.Hex("#F6F6F6"), SurfaceHover: ui.Hex("#ECECEC"), SurfacePressed: ui.Hex("#E2E2E2"),
+			Border: ui.Hex("#E8E8E8"), Text: ui.Hex("#2D2D2D"), TextMuted: ui.Hex("#5E5E5E"),
 			Accent: ui.Hex("#4A6FA5"), AccentHover: ui.Hex("#3A5988"), AccentText: ui.Hex("#FFFFFF"),
 			HeadingColor: ui.Hex("#222222"), HeadingBorder: ui.Hex("#EFEFEF"),
 			QuoteBorder: ui.Hex("#DCDCDC"), QuoteBg: ui.Hex("#FAFAFA"), QuoteText: ui.Hex("#6E6E6E"),
@@ -197,7 +198,7 @@ func BuiltinSpecs() []Spec {
 		{
 			ID: "drake", Name: "Typora Drake Dark", Desc: i18n.T("Typora 热门扁平暗黑主题：深灰画布配珊瑚红醒目点缀", "Popular Typora Drake Dark: flat charcoal canvas with vibrant coral accents"), Dark: true, Source: "builtin",
 			CanvasBg: ui.Hex("#17191F"), Background: ui.Hex("#23262E"), Surface: ui.Hex("#1D2027"), SurfaceHover: ui.Hex("#2B2F3A"), SurfacePressed: ui.Hex("#343946"),
-			Border: ui.Hex("#333844"), Text: ui.Hex("#D4D8E0"), TextMuted: ui.Hex("#7E8696"),
+			Border: ui.Hex("#333844"), Text: ui.Hex("#D4D8E0"), TextMuted: ui.Hex("#969FB0"),
 			Accent: ui.Hex("#E95F59"), AccentHover: ui.Hex("#F27A74"), AccentText: ui.Hex("#FFFFFF"),
 			HeadingColor: ui.Hex("#ECEFF4"), HeadingBorder: ui.Hex("#373D4B"),
 			QuoteBorder: ui.Hex("#E95F59"), QuoteBg: ui.Hex("#2A2E38"), QuoteText: ui.Hex("#A6AEBE"),
@@ -209,8 +210,8 @@ func BuiltinSpecs() []Spec {
 		},
 		{
 			ID: "warm", Name: i18n.T("暖纸护眼 (Sepia)", "Warm Sepia"), Desc: i18n.T("柔和米白书页与深棕墨水，适合长文阅读", "Warm cream paper with deep brown ink for long reading"), Dark: false, Source: "builtin",
-			CanvasBg: ui.Hex("#EAE1D1"), Background: ui.Hex("#FAF6EE"), Surface: ui.Hex("#F5EFE4"), SurfaceHover: ui.Hex("#EAE1D2"), SurfacePressed: ui.Hex("#E1D6C4"),
-			Border: ui.Hex("#DFD5C3"), Text: ui.Hex("#3B3128"), TextMuted: ui.Hex("#8C7D6B"),
+			CanvasBg: ui.Hex("#EAE1D1"), Background: ui.Hex("#FAF6EE"), Surface: ui.Hex("#F2ECE0"), SurfaceHover: ui.Hex("#E8E0D0"), SurfacePressed: ui.Hex("#DDD3C0"),
+			Border: ui.Hex("#DFD5C3"), Text: ui.Hex("#2E261E"), TextMuted: ui.Hex("#665848"),
 			Accent: ui.Hex("#B45309"), AccentHover: ui.Hex("#92400E"), AccentText: ui.Hex("#FFFFFF"),
 			HeadingColor: ui.Hex("#32271D"), HeadingBorder: ui.Hex("#DFD5C3"),
 			QuoteBorder: ui.Hex("#C4A47C"), QuoteBg: ui.Hex("#F3ECE0"), QuoteText: ui.Hex("#6B5B4B"),
@@ -223,7 +224,7 @@ func BuiltinSpecs() []Spec {
 		{
 			ID: "nord", Name: i18n.T("Nord 极光", "Nord"), Desc: i18n.T("北欧冰蓝冷色调与柔和对比度", "Arctic blue-gray palette with calm contrast"), Dark: true, Source: "builtin",
 			CanvasBg: ui.Hex("#20242C"), Background: ui.Hex("#2E3440"), Surface: ui.Hex("#282D37"), SurfaceHover: ui.Hex("#3B4252"), SurfacePressed: ui.Hex("#434C5E"),
-			Border: ui.Hex("#3E4656"), Text: ui.Hex("#ECEFF4"), TextMuted: ui.Hex("#8B95A7"),
+			Border: ui.Hex("#3E4656"), Text: ui.Hex("#ECEFF4"), TextMuted: ui.Hex("#9EA9BC"),
 			Accent: ui.Hex("#88C0D0"), AccentHover: ui.Hex("#8FBCBB"), AccentText: ui.Hex("#1E222A"),
 			HeadingColor: ui.Hex("#ECEFF4"), HeadingBorder: ui.Hex("#3E4656"),
 			QuoteBorder: ui.Hex("#81A1C1"), QuoteBg: ui.Hex("#292F3A"), QuoteText: ui.Hex("#B8C2D1"),
@@ -236,7 +237,7 @@ func BuiltinSpecs() []Spec {
 		{
 			ID: "catppuccin", Name: "Catppuccin Mocha", Desc: i18n.T("广受欢迎的柔和薰衣草暗色主题", "Soothing pastel lavender dark theme"), Dark: true, Source: "builtin",
 			CanvasBg: ui.Hex("#11111B"), Background: ui.Hex("#1E1E2E"), Surface: ui.Hex("#181825"), SurfaceHover: ui.Hex("#2A2B3D"), SurfacePressed: ui.Hex("#313244"),
-			Border: ui.Hex("#313244"), Text: ui.Hex("#CDD6F4"), TextMuted: ui.Hex("#7F849C"),
+			Border: ui.Hex("#313244"), Text: ui.Hex("#CDD6F4"), TextMuted: ui.Hex("#9399B2"),
 			Accent: ui.Hex("#CBA6F7"), AccentHover: ui.Hex("#DDB6F2"), AccentText: ui.Hex("#11111B"),
 			HeadingColor: ui.Hex("#E0E6FA"), HeadingBorder: ui.Hex("#313244"),
 			QuoteBorder: ui.Hex("#CBA6F7"), QuoteBg: ui.Hex("#242538"), QuoteText: ui.Hex("#A6ADC8"),
@@ -249,7 +250,7 @@ func BuiltinSpecs() []Spec {
 		{
 			ID: "tokyo", Name: "Tokyo Night", Desc: i18n.T("东京夜色深靛蓝与电光蓝语法", "Deep indigo night palette with crisp electric blue accents"), Dark: true, Source: "builtin",
 			CanvasBg: ui.Hex("#12131B"), Background: ui.Hex("#1A1B26"), Surface: ui.Hex("#161720"), SurfaceHover: ui.Hex("#24283B"), SurfacePressed: ui.Hex("#2F3549"),
-			Border: ui.Hex("#292E42"), Text: ui.Hex("#C0CAF5"), TextMuted: ui.Hex("#6E779E"),
+			Border: ui.Hex("#292E42"), Text: ui.Hex("#C0CAF5"), TextMuted: ui.Hex("#8E98BF"),
 			Accent: ui.Hex("#7AA2F7"), AccentHover: ui.Hex("#89DDFF"), AccentText: ui.Hex("#15161E"),
 			HeadingColor: ui.Hex("#D5DEFC"), HeadingBorder: ui.Hex("#292E42"),
 			QuoteBorder: ui.Hex("#7AA2F7"), QuoteBg: ui.Hex("#1F2335"), QuoteText: ui.Hex("#9AA5CE"),
@@ -262,7 +263,7 @@ func BuiltinSpecs() []Spec {
 		{
 			ID: "dracula", Name: i18n.T("Dracula 暮光紫", "Dracula"), Desc: i18n.T("高辨识度紫粉青经典开发者配色", "Vibrant purple, pink, and cyan developer classic"), Dark: true, Source: "builtin",
 			CanvasBg: ui.Hex("#1B1C25"), Background: ui.Hex("#282A36"), Surface: ui.Hex("#22232D"), SurfaceHover: ui.Hex("#343746"), SurfacePressed: ui.Hex("#44475A"),
-			Border: ui.Hex("#3B3E50"), Text: ui.Hex("#F8F8F2"), TextMuted: ui.Hex("#8B92B2"),
+			Border: ui.Hex("#3B3E50"), Text: ui.Hex("#F8F8F2"), TextMuted: ui.Hex("#A3AACC"),
 			Accent: ui.Hex("#BD93F9"), AccentHover: ui.Hex("#FF79C6"), AccentText: ui.Hex("#1E1F29"),
 			HeadingColor: ui.Hex("#F8F8F2"), HeadingBorder: ui.Hex("#44475A"),
 			QuoteBorder: ui.Hex("#BD93F9"), QuoteBg: ui.Hex("#2E3140"), QuoteText: ui.Hex("#C5C8DA"),
@@ -376,6 +377,28 @@ func LoadCustomThemeByID(themeID, dir string) (Spec, bool) {
 		}
 	}
 	return Spec{}, false
+}
+
+var customThemesLoading atomic.Bool
+
+// EnsureAllCustomThemesLoadedAsync 在后台异步懒加载其余全部已保存自定义主题，避免阻塞主 UI 渲染线程。
+func EnsureAllCustomThemesLoadedAsync(onDone func()) {
+	customMu.RLock()
+	loaded := allCustomLoaded
+	customMu.RUnlock()
+	if loaded {
+		return
+	}
+	if !customThemesLoading.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer customThemesLoading.Store(false)
+		EnsureAllCustomThemesLoaded("")
+		if onDone != nil {
+			onDone()
+		}
+	}()
 }
 
 // EnsureAllCustomThemesLoaded 在打开主题选择器时懒加载其余全部已保存的自定义主题（仅扫描一次）。
@@ -521,6 +544,160 @@ func Resolve(themeID string, systemDark bool) Spec {
 		return builtinSpecByID("dark")
 	}
 	return builtinSpecByID("light")
+}
+
+// ApplyPaperAndIconTone 在保留所选配色主题品牌强调色（Accent）的同时，独立切换纸张与文字的亮色 / 暖纸 / 暗色模式。
+// 当 paperTone 为 "auto" 或空字符串时，原样返回 spec，100% 保持现有主题行为。
+func ApplyPaperAndIconTone(spec Spec, paperTone, _ string) Spec {
+	mode := strings.ToLower(strings.TrimSpace(paperTone))
+	if mode == "" || mode == "auto" {
+		return spec
+	}
+	origDark := spec.Dark
+	out := spec
+	accent := out.Accent
+	if accent.A == 0 {
+		accent = ui.Hex("#4183C4")
+		out.Accent = accent
+		out.AccentHover = ui.Hex("#2F6DA8")
+	}
+	quoteBorder := accent.Alpha(0.75)
+
+	switch mode {
+	case "light":
+		out.Dark = false
+		out.CanvasBg = ui.Hex("#F2F4F8")
+		out.Background = ui.Hex("#FFFFFF")
+		out.Surface = ui.Hex("#F7F8FA")
+		out.SurfaceHover = ui.Hex("#EEF1F5")
+		out.SurfacePressed = ui.Hex("#E4E8EE")
+		out.Border = ui.Hex("#E2E6EC")
+		out.Text = ui.Hex("#24292F")
+		out.TextMuted = ui.Hex("#656D76")
+		out.HeadingColor = ui.Hex("#1F2328")
+		out.HeadingBorder = ui.Hex("#EAECEF")
+		out.QuoteBorder = quoteBorder
+		out.QuoteBg = ui.Hex("#F8FAFC")
+		out.QuoteText = ui.Hex("#57606A")
+		out.InlineCodeBg = ui.Hex("#F3F4F6")
+		out.TableHeaderBg = ui.Hex("#F6F8FA")
+		out.TableStripeBg = ui.Hex("#FAFBFD")
+		out.CodeBg = ui.Hex("#F6F8FA")
+		out.CodeHeaderBg = ui.Hex("#EEF1F5")
+		out.CodeBorder = ui.Hex("#E2E6EC")
+		out.Selection = accent.Alpha(0.20)
+		if origDark {
+			ref := builtinSpecByID("light")
+			out.TokKeyword = ref.TokKeyword
+			out.TokString = ref.TokString
+			out.TokNumber = ref.TokNumber
+			out.TokComment = ref.TokComment
+			out.TokFunction = ref.TokFunction
+			out.TokType = ref.TokType
+			out.TokInline = ref.TokInline
+			out.TokOperator = ref.TokOperator
+			out.TokProperty = ref.TokProperty
+			out.TokTag = ref.TokTag
+		}
+		if (int(accent.R)+int(accent.G)+int(accent.B))/3 < 150 {
+			out.AccentText = ui.Hex("#FFFFFF")
+		} else {
+			out.AccentText = ui.Hex("#161A1E")
+		}
+
+	case "sepia":
+		ref := builtinSpecByID("warm")
+		out.Dark = false
+		out.CanvasBg = ref.CanvasBg
+		out.Background = ref.Background
+		out.Surface = ref.Surface
+		out.SurfaceHover = ref.SurfaceHover
+		out.SurfacePressed = ref.SurfacePressed
+		out.Border = ref.Border
+		out.Text = ref.Text
+		out.TextMuted = ref.TextMuted
+		out.HeadingColor = ref.HeadingColor
+		out.HeadingBorder = ref.HeadingBorder
+		out.QuoteBorder = quoteBorder
+		out.QuoteBg = ref.QuoteBg
+		out.QuoteText = ref.QuoteText
+		out.InlineCodeBg = ref.InlineCodeBg
+		out.TableHeaderBg = ref.TableHeaderBg
+		out.TableStripeBg = ref.TableStripeBg
+		out.CodeBg = ref.CodeBg
+		out.CodeHeaderBg = ref.CodeHeaderBg
+		out.CodeBorder = ref.CodeBorder
+		out.Selection = accent.Alpha(0.20)
+		if origDark {
+			out.TokKeyword = ref.TokKeyword
+			out.TokString = ref.TokString
+			out.TokNumber = ref.TokNumber
+			out.TokComment = ref.TokComment
+			out.TokFunction = ref.TokFunction
+			out.TokType = ref.TokType
+			out.TokInline = ref.TokInline
+			out.TokOperator = ref.TokOperator
+			out.TokProperty = ref.TokProperty
+			out.TokTag = ref.TokTag
+		}
+		if (int(accent.R)+int(accent.G)+int(accent.B))/3 < 150 {
+			out.AccentText = ui.Hex("#FFFFFF")
+		} else {
+			out.AccentText = ui.Hex("#1E1A16")
+		}
+
+	case "dark":
+		out.Dark = true
+		out.CanvasBg = ui.Hex("#14171C")
+		out.Background = ui.Hex("#1E2128")
+		out.Surface = ui.Hex("#181B21")
+		out.SurfaceHover = ui.Hex("#252933")
+		out.SurfacePressed = ui.Hex("#2E3340")
+		out.Border = ui.Hex("#313746")
+		out.Text = ui.Hex("#D8DEE9")
+		out.TextMuted = ui.Hex("#8A94A6")
+		out.HeadingColor = ui.Hex("#ECEFF4")
+		out.HeadingBorder = ui.Hex("#323847")
+		out.QuoteBorder = quoteBorder
+		out.QuoteBg = ui.Hex("#242832")
+		out.QuoteText = ui.Hex("#A6B0C2")
+		out.InlineCodeBg = ui.Hex("#282D38")
+		out.TableHeaderBg = ui.Hex("#242934")
+		out.TableStripeBg = ui.Hex("#21252F")
+		out.CodeBg = ui.Hex("#191C22")
+		out.CodeHeaderBg = ui.Hex("#222630")
+		out.CodeBorder = ui.Hex("#313746")
+		out.Selection = accent.Alpha(0.28)
+		if !origDark {
+			ref := builtinSpecByID("dark")
+			out.TokKeyword = ref.TokKeyword
+			out.TokString = ref.TokString
+			out.TokNumber = ref.TokNumber
+			out.TokComment = ref.TokComment
+			out.TokFunction = ref.TokFunction
+			out.TokType = ref.TokType
+			out.TokInline = ref.TokInline
+			out.TokOperator = ref.TokOperator
+			out.TokProperty = ref.TokProperty
+			out.TokTag = ref.TokTag
+		}
+		if (int(accent.R)+int(accent.G)+int(accent.B))/3 >= 150 {
+			out.AccentText = ui.Hex("#161A1E")
+		} else {
+			out.AccentText = ui.Hex("#FFFFFF")
+		}
+	}
+	return out
+}
+
+// WindowBackgroundCSSWithTone 返回结合纸张明暗模式后的原生窗口背景 CSS 色值。
+func WindowBackgroundCSSWithTone(themeID, paperTone string) string {
+	mode := strings.ToLower(strings.TrimSpace(paperTone))
+	if mode == "" || mode == "auto" {
+		return WindowBackgroundCSS(themeID)
+	}
+	spec := ApplyPaperAndIconTone(Resolve(themeID, mode == "dark"), mode, "auto")
+	return colorToHex(specCanvasColor(spec))
 }
 
 // WindowBackgroundCSS 返回供 mygo.WindowOptions.BackgroundColor / Window.SetBackgroundColor 使用的 CSS 颜色字符串。
@@ -1026,9 +1203,4 @@ func stripJSONCBytes(src []byte) []byte {
 		}
 	}
 	return src[:w]
-}
-
-// stripJSONC 移除 VS Code JSON 主题中常见的 // 行注释、/* 块注释 */ 与尾随逗号。
-func stripJSONC(src string) string {
-	return string(stripJSONCBytes([]byte(src)))
 }

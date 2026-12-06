@@ -12,6 +12,7 @@ import (
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
+	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/uianim"
 
 	"github.com/egoist/mygo/ui"
@@ -58,6 +59,7 @@ func (it Item) Matches(query string) bool {
 // State 保存 VS Code Quick Pick 面板状态、滚动状态与多级钻取栈。
 type State struct {
 	Open          bool
+	GlassEffect   bool
 	Query         string
 	Selected      int
 	Stack         []Step
@@ -175,11 +177,14 @@ func (s *State) View(c *ui.Context, rootItems func() []Item) {
 			return
 		}
 
-		// VS Code 风格 + 灵动大圆弧悬浮面板
+		// VS Code 风格 + 灵动大圆弧悬浮面板（支持液态玻璃材质）
 		modal.Justify(ui.Start).AlignItems(ui.Center).Padding(18, 16, 0, 16).TransformOrigin(0.5, 0.12)
-		panel.Width(610).MaxHeight(468).Radius(14).
-			Background(t.Background).Border(1, t.Border).
-			Shadow(0, 16, 40, 0, shadowColor).Clip()
+		panel.Width(610).MaxHeight(468).Clip()
+		if s.GlassEffect {
+			liquidglass.ApplyInteractive(c, "palette-dialog", panel, t, liquidglass.KindStrong, 18)
+		} else {
+			panel.Radius(14).Background(t.Background).Border(1, t.Border).Shadow(0, 18, 44, 0, shadowColor)
+		}
 
 		inSub := len(s.Stack) > 0
 		var allItems []Item
@@ -248,8 +253,12 @@ func (s *State) View(c *ui.Context, rootItems func() []Item) {
 		}
 
 		// 1. 顶部搜索输入框
+		inpBorder := t.Border
+		if s.GlassEffect {
+			inpBorder = liquidglass.HairlineBorder(t.Dark)
+		}
 		ui.Row(c).FillWidth().Padding(8, 10).Gap(6).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+			BorderWidth(0, 0, 1, 0).BorderColor(inpBorder).Children(func() {
 			if inSub {
 				backBtn := ui.Button(c.Key("qp-back"), "").Padding(3, 5).Background(ui.Transparent).
 					Border(0, ui.Transparent).TextColor(t.TextMuted).Children(func() {
@@ -265,6 +274,9 @@ func (s *State) View(c *ui.Context, rootItems func() []Item) {
 
 			inp := ui.TextInput(c.Key("qp-input"), &s.Query).
 				Placeholder(placeholder).FontSize(uiSize + 1).Grow(1).AutoFocus()
+			if s.GlassEffect {
+				liquidglass.ApplyGlassInput(inp, t.Dark, 8)
+			}
 			if inp.Submitted() && len(filtered) > 0 {
 				s.activate(filtered[s.Selected])
 				return

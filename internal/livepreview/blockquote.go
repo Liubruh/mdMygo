@@ -111,8 +111,8 @@ func blockquoteRange(b *editor.Buffer, first int) (items []quoteLineItem, last i
 
 // blockquoteBlock 将连续引用行渲染为自适应换行的完整竖线引用块：
 //   - 左侧竖线通过 AlignItems(ui.Stretch) 自动随折行行数完整延伸到最后一行；
-//   - 引用文本使用比正文更柔和的淡雅色（Text.Alpha(0.68)），并完整渲染行内粗体/代码/公式/链接；
-//   - 点击任意引用段落立即将光标定位到该行展开源码编辑；点击引用内链接直接触发跳转。
+//   - 引用文本使用比正文更柔和的淡雅色，并完整渲染行内粗体/代码/公式/链接；
+//   - 支持原生拖拽划选与 Ctrl+C 复制；轻点正文直接在引用块内部原地编辑，绝不退回原始 `>` Markdown 源码。
 func projectLineFindMatches(b *editor.Buffer, lineIdx, bodyCol, bodyLen int, findMatches []FindMatch) []FindMatch {
 	if len(findMatches) == 0 || b == nil || lineIdx < 0 || lineIdx >= b.LineCount() || bodyLen <= 0 {
 		return nil
@@ -160,6 +160,8 @@ func blockquoteBlock(
 		estH += float32(wrapped) * linePx
 	}
 
+	var localPress htmlBlockPressState
+
 	return editor.Block{
 		Line:        first,
 		Height:      estH,
@@ -184,69 +186,253 @@ func blockquoteBlock(
 				codeBg = codeCol.Alpha(0.11)
 			}
 
+			liveItems := items
+			isMDQuote := false
+			isHTMLQuote := false
+			if st != nil && st.Buffer != nil {
+				if curItems, _, ok := blockquoteRange(st.Buffer, blk.Line); ok {
+					liveItems = curItems
+					isMDQuote = true
+				} else if curItems, _, ok := detectHTMLBlockquoteRange(st.Buffer, blk.Line); ok {
+					liveItems = curItems
+					isHTMLQuote = true
+				}
+			}
+			bodyLines := make([]string, 0, len(liveItems))
+			for _, it := range liveItems {
+				if isMDQuote && it.depth > 1 {
+					prefix := strings.Repeat(">", it.depth-1)
+					if it.text != "" {
+						prefix += " "
+					}
+					bodyLines = append(bodyLines, prefix+it.text)
+				} else {
+					bodyLines = append(bodyLines, it.text)
+				}
+			}
+			liveBodyText := strings.Join(bodyLines, "\n")
+
+			// 仅改写外层标记之后的内容区间，保持 blk.Line 块锚点绝对稳定，绝不卸载内嵌编辑器或退回源码
+			syncQuoteBody := func(newBody string) {
+				if st == nil || st.Buffer == nil {
+					return
+				}
+				buf := st.Buffer
+				normalized := strings.ReplaceAll(newBody, "\r\n", "\n")
+				if _, curLast, ok := blockquoteRange(buf, blk.Line); ok {
+					firstRaw := strings.TrimRight(buf.Line(blk.Line), "\r")
+					indent := ""
+					if sub := reQuote.FindStringSubmatchIndex(firstRaw); sub != nil && sub[3] > 0 {
+						indent = firstRaw[:sub[3]]
+					}
+					splitLines := strings.Split(normalized, "\n")
+					var sb strings.Builder
+					for idx, ln := range splitLines {
+						if idx > 0 {
+							sb.WriteByte('\n')
+						}
+						sb.WriteString(indent)
+						if ln == "" {
+							sb.WriteByte('>')
+						} else if strings.HasPrefix(ln, ">") {
+							sb.WriteByte('>')
+							sb.WriteString(ln)
+						} else {
+							sb.WriteString("> ")
+							sb.WriteString(ln)
+						}
+					}
+					formatted := sb.String()
+					startOff := buf.Offset(editor.Pos{Line: blk.Line, Col: 0})
+					endOff := buf.Offset(editor.Pos{Line: curLast, Col: len(strings.TrimRight(buf.Line(curLast), "\r"))})
+					keepPrefix := len(indent) + 1
+					if len(formatted) >= keepPrefix && startOff+keepPrefix <= endOff && buf.Slice(startOff, startOff+keepPrefix) == formatted[:keepPrefix] {
+						buf.Edit(editor.Edit{Start: startOff + keepPrefix, End: endOff, Text: formatted[keepPrefix:]})
+					} else {
+						buf.Edit(editor.Edit{Start: startOff, End: endOff, Text: formatted})
+					}
+					if onModify != nil {
+						onModify()
+					}
+					return
+				}
+				if _, curLast, ok := detectHTMLBlockquoteRange(buf, blk.Line); ok {
+					startOff, endOff := linesByteRange(buf, blk.Line, curLast)
+					rawBlock := buf.Slice(startOff, endOff)
+					openEnd := strings.IndexByte(rawBlock, '>')
+					closeStart := strings.LastIndex(strings.ToLower(rawBlock), "</blockquote>")
+					if openEnd < 0 || closeStart <= openEnd {
+						return
+					}
+					bodyText := normalized
+					if strings.Contains(rawBlock, "\n") || strings.Contains(normalized, "\n") {
+						bodyText = "\n" + normalized + "\n"
+					}
+					buf.Edit(editor.Edit{
+						Start: startOff + openEnd + 1,
+						End:   startOff + closeStart,
+						Text:  bodyText,
+					})
+					if onModify != nil {
+						onModify()
+					}
+				}
+			}
+
+			press := &localPress
+			if uiState != nil {
+				press = &uiState.quotePress
+			}
+			editingNow := uiState != nil && uiState.QuoteLine == blk.Line && uiState.QuoteEditor != nil
+
 			e.Padding(5, 0).Children(func() {
 				outer := ui.Row(c.Key(fmt.Sprintf("bq-wrap-%d", blk.Line))).FillWidth().
 					AlignItems(ui.Stretch).Gap(12).Padding(3, 8, 3, 2)
 				if spec.QuoteBg.A > 0 {
 					outer.Background(spec.QuoteBg).Radius(6).Padding(8, 12, 8, 8)
 				}
+				if editingNow {
+					if outer.PressedOutside() {
+						uiState.CloseQuoteEditor()
+						editingNow = false
+					}
+				}
 				outer.Children(func() {
 					// 贯穿全部折行与多段落的左侧圆角引用竖线
 					ui.Box(c).Width(3.5).Radius(2).Background(barCol).Shrink(0)
 
-					ui.Column(c).Grow(1).Gap(5).Children(func() {
-						for idx, it := range items {
-							item := it
-							rowKey := fmt.Sprintf("bq-ln-%d-%d", blk.Line, idx)
-							if strings.TrimSpace(item.text) == "" {
-								ui.Box(c.Key(rowKey)).FillWidth().Height(baseSize * 0.65)
-								continue
+					if editingNow && uiState != nil && uiState.QuoteEditor != nil {
+						ui.Column(c).Grow(1).Gap(4).Children(func() {
+							ed := uiState.QuoteEditor
+							bqTheme := buildSubEditorTheme(spec, t, quoteTextCol, t.Accent, codeCol.Alpha(0.88), t.Accent)
+							ed.Font = ui.Font{Family: fontFamily, Size: baseSize}
+							ed.LineHeight = 1.68
+							ed.Theme = bqTheme
+							ed.SoftWrap = true
+							ed.FitContent = true
+							ed.NoScrollbars = true
+							ed.NoActiveLine = true
+							ed.NoFolding = true
+							ed.NoIndentGuides = true
+							ed.LineNumbers = editor.LineNumbersOff
+
+							curSubVer := ed.Buffer.Version()
+							curSel := ed.Selection()
+							if curSubVer != uiState.QuoteDecVer || curSel.Anchor != uiState.QuoteDecAnchor || curSel.Head != uiState.QuoteDecHead {
+								subDec := Compute(ed, Options{
+									FontFamily:        fontFamily,
+									BaseFontSize:      baseSize,
+									ThemeSpec:         spec,
+									CompactBlankLines: false,
+									SubEditor:         true,
+									OnCopyText:        onCopy,
+									OnOpenLink:        onOpenLink,
+								})
+								ed.SetReplacements(subDec.Replacements)
+								ed.SetBlocks(subDec.Blocks)
+								ed.SetLineStyles(subDec.LineStyles)
+								ed.TextBackgrounds = subDec.TextBackgrounds
+								uiState.QuoteDecVer = curSubVer
+								uiState.QuoteDecAnchor = curSel.Anchor
+								uiState.QuoteDecHead = curSel.Head
 							}
 
-							renderParagraph := func() {
-								pRow := ui.Row(c.Key(rowKey)).FillWidth().AlignItems(ui.Start)
-								var linkTarget string
-								pRow.Children(func() {
-									_, linkTarget = renderInlineMarkdownText(c, item.text, inlineRichOpts{
-										FontFamily:  fontFamily,
-										FontSize:    baseSize,
-										TextColor:   quoteTextCol,
-										CodeColor:   codeCol.Alpha(0.88),
-										CodeBg:      codeBg,
-										AccentColor: t.Accent,
-										Align:       ui.Start,
-										LineHeight:  1.68,
-										FindMatches: projectLineFindMatches(st.Buffer, item.lineIdx, item.bodyCol, len(item.text), findMatches),
-										DarkTheme:   t.Dark,
+							ed.OnInput = func(ev ui.InputEvent) bool {
+								if ev.Kind == ui.InputPointerDown {
+									CollapseMainEditorSelection(st, uiState)
+									uiState.QuoteNeedFocus = true
+									return false
+								}
+								if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
+									uiState.CloseQuoteEditor()
+									uiState.NeedMainEditorFocus = true
+									c.AnimationFrame()
+									return true
+								}
+								return false
+							}
+							edEl := editor.View(c.Key(fmt.Sprintf("bq-ed-%d", blk.Line)), ed).
+								FillWidth().FocusRingColor(ui.Transparent)
+							if uiState.QuoteNeedFocus {
+								edEl.Focus()
+								uiState.QuoteNeedFocus = false
+							}
+							if curVer := ed.Buffer.Version(); curVer != uiState.QuoteEditorSyncVer {
+								uiState.QuoteEditorSyncVer = curVer
+								syncQuoteBody(ed.Buffer.String())
+							}
+						})
+					} else {
+						bodyCol := ui.Column(c.Key(fmt.Sprintf("bq-body-%d", blk.Line))).Grow(1).Gap(5)
+						bindSelectableClickToEdit(bodyCol, press, blk.Line, 0, func(targetBodyIdx int, url string) {
+							if url != "" && onOpenLink != nil {
+								onOpenLink(url)
+								return
+							}
+							if uiState != nil && (isMDQuote || isHTMLQuote) {
+								CollapseMainEditorSelection(st, uiState)
+								uiState.OpenQuoteEditor(blk.Line, liveBodyText, targetBodyIdx)
+								c.AnimationFrame()
+								return
+							}
+							focusMainEditorLine(c, st, uiState, blk.Line, false)
+						})
+						bodyCol.Children(func() {
+							for idx, it := range liveItems {
+								rowBodyIdx := idx
+								item := it
+								rowKey := fmt.Sprintf("bq-ln-%d-%d", blk.Line, idx)
+								if strings.TrimSpace(item.text) == "" {
+									ui.Box(c.Key(rowKey)).FillWidth().Height(baseSize * 0.65)
+									continue
+								}
+
+								renderParagraph := func() {
+									pRow := ui.Row(c.Key(rowKey)).FillWidth().AlignItems(ui.Start)
+									var singleURL string
+									pRow.ObserveInput(func(ev ui.InputEvent) {
+										if ev.Kind == ui.InputPointerDown && ev.Button == 0 && ev.Mods == 0 && press.active && press.blockLine == blk.Line {
+											press.targetLine = rowBodyIdx
+											press.url = singleURL
+										}
 									})
-								})
-								if pRow.Clicked() {
-									if linkTarget != "" && onOpenLink != nil && len(parseInlineMarkdownSegs(item.text)) == 1 {
-										onOpenLink(linkTarget)
-										return
-									}
-									// 点击引用文本直接定位光标到该行进入编辑
-									if st != nil && st.Buffer != nil && item.lineIdx < st.Buffer.LineCount() {
-										lineRaw := strings.TrimRight(st.Buffer.Line(item.lineIdx), "\r")
-										off := st.Buffer.Offset(editor.Pos{Line: item.lineIdx, Col: len(lineRaw)})
-										st.Select(off, off)
-									}
+									pRow.Children(func() {
+										var buf *editor.Buffer
+										if st != nil {
+											buf = st.Buffer
+										}
+										_, linkTarget := renderInlineMarkdownText(c, item.text, inlineRichOpts{
+											FontFamily:  fontFamily,
+											FontSize:    baseSize,
+											TextColor:   quoteTextCol,
+											CodeColor:   codeCol.Alpha(0.88),
+											CodeBg:      codeBg,
+											AccentColor: t.Accent,
+											Align:       ui.Start,
+											LineHeight:  1.68,
+											FindMatches: projectLineFindMatches(buf, item.lineIdx, item.bodyCol, len(item.text), findMatches),
+											DarkTheme:   t.Dark,
+										})
+										if linkTarget != "" && len(parseInlineMarkdownSegs(item.text)) == 1 {
+											singleURL = linkTarget
+										}
+									})
+								}
+
+								if item.depth > 1 {
+									// 嵌套引用（>> ）叠加内层竖线
+									ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(10).Children(func() {
+										for d := 1; d < item.depth; d++ {
+											ui.Box(c).Width(3).Radius(1.5).Background(barCol.Alpha(0.75)).Shrink(0)
+										}
+										ui.Box(c).Grow(1).Children(renderParagraph)
+									})
+								} else {
+									renderParagraph()
 								}
 							}
-
-							if item.depth > 1 {
-								// 嵌套引用（>> ）叠加内层竖线
-								ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(10).Children(func() {
-									for d := 1; d < item.depth; d++ {
-										ui.Box(c).Width(3).Radius(1.5).Background(barCol.Alpha(0.75)).Shrink(0)
-									}
-									ui.Box(c).Grow(1).Children(renderParagraph)
-								})
-							} else {
-								renderParagraph()
-							}
-						}
-					})
+						})
+					}
 				})
 			})
 		},
@@ -418,6 +604,7 @@ func githubAlertBlock(
 									BaseFontSize:      baseSize - 0.2,
 									ThemeSpec:         spec,
 									CompactBlankLines: false,
+									SubEditor:         true,
 									OnCopyText:        onCopy,
 									OnOpenLink:        onOpenLink,
 								})

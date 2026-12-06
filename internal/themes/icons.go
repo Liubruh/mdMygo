@@ -26,22 +26,50 @@ type FileIconVisual struct {
 
 // IconPack 表示一个加载完成的 VS Code File Icon Theme JSON 图标包。
 type IconPack struct {
-	Name        string
-	Path        string
-	BaseDir     string
-	Defs        map[string]string // iconDefID -> 绝对图片路径
-	FileExt     map[string]string // ext(无点小写) -> iconDefID
-	FileNames   map[string]string // filename(小写) -> iconDefID
-	DefaultFile string
-	DefaultDir  string
-	OpenDir     string
+	Name             string
+	Path             string
+	BaseDir          string
+	Defs             map[string]string // iconDefID -> 绝对图片路径
+	FileExt          map[string]string // ext(无点小写) -> iconDefID
+	FileNames        map[string]string // filename(小写) -> iconDefID
+	DefaultFile      string
+	DefaultDir       string
+	OpenDir          string
+	LightFileExt     map[string]string
+	LightFileNames   map[string]string
+	LightDefaultFile string
+	LightDefaultDir  string
+	LightOpenDir     string
 }
 
 var (
 	iconPackMu     sync.RWMutex
 	activeIconPack *IconPack
 	iconImageCache = map[string]ui.ImageSource{}
+	iconToneDark   bool
 )
+
+// SetIconTone 设置文件图标明暗模式（mode: "auto" | "light" | "dark"）。
+func SetIconTone(mode string, themeDark bool) {
+	dark := themeDark
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "light":
+		dark = false
+	case "dark":
+		dark = true
+	}
+	iconPackMu.Lock()
+	iconToneDark = dark
+	iconPackMu.Unlock()
+}
+
+// IsIconToneDark 返回当前文件图标是否按暗色背景配色渲染。
+func IsIconToneDark() bool {
+	iconPackMu.RLock()
+	d := iconToneDark
+	iconPackMu.RUnlock()
+	return d
+}
 
 // 内置 VS Code Material / Seti 风格彩色矢量文件图标
 var (
@@ -52,6 +80,7 @@ var (
 	svgCodeFile     = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M5.6 5.2 2.6 8l3 2.8M10.4 5.2 13.4 8l-3 2.8M9 3.6 7 12.4"/></svg>`))
 	svgJSONFile     = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M5.8 3.2C4.6 3.2 4.3 3.9 4.3 5v1.6c0 .8-.5 1.4-1.2 1.4.7 0 1.2.6 1.2 1.4V11c0 1.1.3 1.8 1.5 1.8M10.2 3.2c1.2 0 1.5.7 1.5 1.8v1.6c0 .8.5 1.4 1.2 1.4-.7 0-1.2.6-1.2 1.4V11c0 1.1-.3 1.8-1.5 1.8"/></svg>`))
 	svgImageFile    = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2"/><circle cx="5.8" cy="6.2" r="1.1"/><path d="m2.5 11.2 3.1-2.8 2.4 2.1 2.2-2.2 3.3 2.9"/></svg>`))
+	svgPDFFile      = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.2h5.1L12.8 5.9v7.1a.9.9 0 0 1-.9.9H4a.9.9 0 0 1-.9-.9V3.1a.9.9 0 0 1 .9-.9Z"/><path d="M9 2.3v3.7h3.7"/><path d="M5.2 10.6V7.7h1.2a.9.9 0 0 1 0 1.8H5.2M8.4 10.6V7.7h1a1.45 1.45 0 0 1 0 2.9h-1"/></svg>`))
 )
 
 // ActiveIconThemeName 返回当前生效的图标主题名称。
@@ -68,6 +97,7 @@ func ActiveIconThemeName() string {
 func ClearCustomIconTheme() {
 	iconPackMu.Lock()
 	activeIconPack = nil
+	iconImageCache = make(map[string]ui.ImageSource)
 	iconPackMu.Unlock()
 }
 
@@ -79,7 +109,7 @@ type cachedIconPackBlob struct {
 	Pack          IconPack
 }
 
-const iconPackCacheVersion = 1
+const iconPackCacheVersion = 2
 
 func iconPackCachePath(absPath string) string {
 	cacheDir, err := os.UserCacheDir()
@@ -163,6 +193,7 @@ func LoadVSCodeIconTheme(jsonPath string) (*IconPack, error) {
 		if cached, ok := loadIconPackCache(absPath, srcSize, srcMod); ok {
 			iconPackMu.Lock()
 			activeIconPack = cached
+			iconImageCache = make(map[string]ui.ImageSource)
 			iconPackMu.Unlock()
 			return cached, nil
 		}
@@ -182,6 +213,13 @@ func LoadVSCodeIconTheme(jsonPath string) (*IconPack, error) {
 		FolderExpanded string            `json:"folderExpanded"`
 		FileExtensions map[string]string `json:"fileExtensions"`
 		FileNames      map[string]string `json:"fileNames"`
+		Light          *struct {
+			File           string            `json:"file"`
+			Folder         string            `json:"folder"`
+			FolderExpanded string            `json:"folderExpanded"`
+			FileExtensions map[string]string `json:"fileExtensions"`
+			FileNames      map[string]string `json:"fileNames"`
+		} `json:"light"`
 	}
 	if err := json.Unmarshal(cleaned, &parsed); err != nil {
 		return nil, fmt.Errorf("解析 VS Code 图标主题 JSON 失败: %w", err)
@@ -219,9 +257,25 @@ func LoadVSCodeIconTheme(jsonPath string) (*IconPack, error) {
 		DefaultDir:  parsed.Folder,
 		OpenDir:     parsed.FolderExpanded,
 	}
+	if parsed.Light != nil {
+		lExt := make(map[string]string, len(parsed.Light.FileExtensions))
+		for k, v := range parsed.Light.FileExtensions {
+			lExt[strings.ToLower(strings.TrimPrefix(k, "."))] = v
+		}
+		lNames := make(map[string]string, len(parsed.Light.FileNames))
+		for k, v := range parsed.Light.FileNames {
+			lNames[strings.ToLower(k)] = v
+		}
+		pack.LightFileExt = lExt
+		pack.LightFileNames = lNames
+		pack.LightDefaultFile = parsed.Light.File
+		pack.LightDefaultDir = parsed.Light.Folder
+		pack.LightOpenDir = parsed.Light.FolderExpanded
+	}
 
 	iconPackMu.Lock()
 	activeIconPack = pack
+	iconImageCache = make(map[string]ui.ImageSource)
 	iconPackMu.Unlock()
 
 	if srcSize > 0 {
@@ -288,76 +342,137 @@ func DiscoverVSCodeIconThemes() []DiscoveredVSCodeIconTheme {
 	return out
 }
 
-// ResolveFileIcon 根据文件名、是否目录、当前主题及可选目录展开态返回最匹配的彩色图标（支持已导入 VS Code 图标包）。
+// ResolveFileIcon 根据文件名、是否目录、当前主题及可选目录展开态返回最匹配的彩色图标（支持已导入 VS Code 图标包与图标明暗模式）。
 func ResolveFileIcon(name string, isDir bool, muted ui.Color, expanded ...bool) FileIconVisual {
 	isExpanded := len(expanded) > 0 && expanded[0]
 
 	iconPackMu.RLock()
 	pack := activeIconPack
+	darkIcon := iconToneDark
 	iconPackMu.RUnlock()
 
 	if pack != nil {
-		if img := pack.lookupImage(name, isDir, isExpanded); img != nil {
+		if img := pack.lookupImage(name, isDir, isExpanded, darkIcon); img != nil {
 			return FileIconVisual{Image: img}
 		}
 	}
 
 	if isDir {
-		if isExpanded {
-			return FileIconVisual{SVG: svgFolderOpen, Tint: ui.Hex("#F59E0B").Alpha(0.92)}
+		if darkIcon {
+			if isExpanded {
+				return FileIconVisual{SVG: svgFolderOpen, Tint: ui.Hex("#FBBF24").Alpha(0.95)}
+			}
+			return FileIconVisual{SVG: svgFolderClosed, Tint: ui.Hex("#FACC15").Alpha(0.90)}
 		}
-		return FileIconVisual{SVG: svgFolderClosed, Tint: ui.Hex("#EAB308").Alpha(0.88)}
+		if isExpanded {
+			return FileIconVisual{SVG: svgFolderOpen, Tint: ui.Hex("#D97706").Alpha(0.92)}
+		}
+		return FileIconVisual{SVG: svgFolderClosed, Tint: ui.Hex("#CA8A04").Alpha(0.90)}
 	}
 
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
+	if darkIcon {
+		switch ext {
+		case "md", "markdown", "mdown", "mkd":
+			return FileIconVisual{SVG: svgMarkdown, Tint: ui.Hex("#60A5FA")}
+		case "pdf":
+			return FileIconVisual{SVG: svgPDFFile, Tint: ui.Hex("#F87171")}
+		case "go":
+			return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#22D3EE")}
+		case "py":
+			return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#FACC15")}
+		case "js", "mjs", "jsx":
+			return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#FBBF24")}
+		case "ts", "tsx":
+			return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#60A5FA")}
+		case "m", "mat":
+			return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#FB923C")}
+		case "rs":
+			return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#FB923C")}
+		case "c", "cpp", "h", "hpp", "java", "kt":
+			return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#A78BFA")}
+		case "sh", "bash", "zsh", "ps1":
+			return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#34D399")}
+		case "json", "jsonc", "yaml", "yml", "toml":
+			return FileIconVisual{SVG: svgJSONFile, Tint: ui.Hex("#FBBF24")}
+		case "html", "htm", "xml":
+			return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#F87171")}
+		case "css", "scss":
+			return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#38BDF8")}
+		case "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp":
+			return FileIconVisual{SVG: svgImageFile, Tint: ui.Hex("#F472B6")}
+		default:
+			return FileIconVisual{SVG: svgFileBase, Tint: muted}
+		}
+	}
 	switch ext {
 	case "md", "markdown", "mdown", "mkd":
-		return FileIconVisual{SVG: svgMarkdown, Tint: ui.Hex("#3B82F6")}
+		return FileIconVisual{SVG: svgMarkdown, Tint: ui.Hex("#2563EB")}
+	case "pdf":
+		return FileIconVisual{SVG: svgPDFFile, Tint: ui.Hex("#DC2626")}
 	case "go":
-		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#06B6D4")}
+		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#0891B2")}
 	case "py":
-		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#EAB308")}
+		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#CA8A04")}
 	case "js", "mjs", "jsx":
-		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#F59E0B")}
+		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#D97706")}
 	case "ts", "tsx":
-		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#2563EB")}
+		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#1D4ED8")}
 	case "m", "mat":
-		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#EA580C")}
+		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#C2410C")}
 	case "rs":
-		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#F97316")}
+		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#EA580C")}
 	case "c", "cpp", "h", "hpp", "java", "kt":
-		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#8B5CF6")}
+		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#7C3AED")}
 	case "sh", "bash", "zsh", "ps1":
-		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#10B981")}
+		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#059669")}
 	case "json", "jsonc", "yaml", "yml", "toml":
-		return FileIconVisual{SVG: svgJSONFile, Tint: ui.Hex("#D97706")}
+		return FileIconVisual{SVG: svgJSONFile, Tint: ui.Hex("#B45309")}
 	case "html", "htm", "xml":
-		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#EF4444")}
+		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#DC2626")}
 	case "css", "scss":
-		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#0EA5E9")}
+		return FileIconVisual{SVG: svgCodeFile, Tint: ui.Hex("#0284C7")}
 	case "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp":
-		return FileIconVisual{SVG: svgImageFile, Tint: ui.Hex("#EC4899")}
+		return FileIconVisual{SVG: svgImageFile, Tint: ui.Hex("#DB2777")}
 	default:
 		return FileIconVisual{SVG: svgFileBase, Tint: muted}
 	}
 }
 
-func (p *IconPack) lookupImage(name string, isDir, expanded bool) ui.ImageSource {
+func (p *IconPack) lookupImage(name string, isDir, expanded, darkIcon bool) ui.ImageSource {
 	var defID string
 	if isDir {
-		if expanded && p.OpenDir != "" {
-			defID = p.OpenDir
-		} else {
-			defID = p.DefaultDir
+		if !darkIcon {
+			if expanded && p.LightOpenDir != "" {
+				defID = p.LightOpenDir
+			} else if !expanded && p.LightDefaultDir != "" {
+				defID = p.LightDefaultDir
+			}
+		}
+		if defID == "" {
+			if expanded && p.OpenDir != "" {
+				defID = p.OpenDir
+			} else {
+				defID = p.DefaultDir
+			}
 		}
 	} else {
 		lower := strings.ToLower(name)
-		if id, ok := p.FileNames[lower]; ok {
-			defID = id
-		} else {
-			ext := strings.TrimPrefix(filepath.Ext(lower), ".")
-			if id, ok := p.FileExt[ext]; ok {
+		ext := strings.TrimPrefix(filepath.Ext(lower), ".")
+		if !darkIcon {
+			if id, ok := p.LightFileNames[lower]; ok {
 				defID = id
+			} else if id, ok := p.LightFileExt[ext]; ok {
+				defID = id
+			}
+		}
+		if defID == "" {
+			if id, ok := p.FileNames[lower]; ok {
+				defID = id
+			} else if id, ok := p.FileExt[ext]; ok {
+				defID = id
+			} else if !darkIcon && p.LightDefaultFile != "" {
+				defID = p.LightDefaultFile
 			} else {
 				defID = p.DefaultFile
 			}
@@ -383,6 +498,9 @@ func loadCachedIconImage(path string) ui.ImageSource {
 
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) == 0 {
+		iconPackMu.Lock()
+		iconImageCache[path] = nil
+		iconPackMu.Unlock()
 		return nil
 	}
 	var src ui.ImageSource
