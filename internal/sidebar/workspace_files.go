@@ -9,6 +9,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
+	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/themes"
 	"github.com/Liubruh/mdMygo/internal/uianim"
 	"github.com/Liubruh/mdMygo/internal/workspace"
@@ -22,6 +23,8 @@ type fileViewPillMatchKey struct{}
 type DraggedShelfItem struct {
 	Path string
 }
+
+func (DraggedShelfItem) shelfDragMarker() {}
 
 // projectPalette 沿用原型中的 5 组低饱和高辨识度项目色标，使侧边栏、标签页、面包屑与快速查找色标完全一致。
 var projectPalette = []ui.Color{
@@ -110,6 +113,12 @@ func (s *State) SetProjectRoots(roots []string) {
 		cleaned = append(cleaned, r)
 	}
 	s.ProjectRootsList = cleaned
+	for fk := range s.FailedRoots {
+		baseKey := strings.TrimPrefix(fk, "all:")
+		if !seen[baseKey] {
+			delete(s.FailedRoots, fk)
+		}
+	}
 	if len(cleaned) == 0 {
 		s.PendingRoot = ""
 		s.Tree = nil
@@ -158,16 +167,16 @@ func (s *State) NeedsProjectLoads(mode config.FileViewMode) (needTrees []string,
 				needReadmes = append(needReadmes, r)
 			}
 			// 同时确保基础树也按需就绪，便于切回文档视图秒开
-			if _, ok := s.ProjectTrees[k]; !ok && !s.LoadingRoots[k] {
+			if _, ok := s.ProjectTrees[k]; !ok && !s.LoadingRoots[k] && s.FailedRoots[k] == "" {
 				needTrees = append(needTrees, r)
 			}
 		} else if mode == config.FileViewAll {
 			allKey := "all:" + k
-			if _, ok := s.ProjectAllTrees[k]; !ok && !s.LoadingRoots[allKey] {
+			if _, ok := s.ProjectAllTrees[k]; !ok && !s.LoadingRoots[allKey] && s.FailedRoots[allKey] == "" {
 				needTrees = append(needTrees, r)
 			}
 		} else {
-			if _, ok := s.ProjectTrees[k]; !ok && !s.LoadingRoots[k] {
+			if _, ok := s.ProjectTrees[k]; !ok && !s.LoadingRoots[k] && s.FailedRoots[k] == "" {
 				needTrees = append(needTrees, r)
 			}
 		}
@@ -211,8 +220,10 @@ func (s *State) ApplyProjectIndex(root string, idx *workspace.TreeIndex, allMode
 		return
 	}
 	k := normRootKey(root)
+	failKey := k
 	if allMode {
-		delete(s.LoadingRoots, "all:"+k)
+		failKey = "all:" + k
+		delete(s.LoadingRoots, failKey)
 	} else {
 		delete(s.LoadingRoots, k)
 		if sameFilePath(root, s.LoadingRoot) {
@@ -220,11 +231,20 @@ func (s *State) ApplyProjectIndex(root string, idx *workspace.TreeIndex, allMode
 		}
 	}
 	if err != nil {
+		if failKey != "" {
+			if s.FailedRoots == nil {
+				s.FailedRoots = make(map[string]string)
+			}
+			s.FailedRoots[failKey] = err.Error()
+		}
 		s.LastError = err.Error()
 		return
 	}
 	if idx == nil {
 		return
+	}
+	if s.FailedRoots != nil {
+		delete(s.FailedRoots, failKey)
 	}
 	s.LastError = ""
 	if allMode {
@@ -353,6 +373,7 @@ func (s *State) InvalidateCaches() {
 	s.ProjectAllTrees = make(map[string]*workspace.TreeIndex)
 	s.ProjectReadmes = make(map[string][]workspace.DocMeta)
 	s.LoadingRoots = make(map[string]bool)
+	s.FailedRoots = make(map[string]string)
 	s.LoadingReadmes = make(map[string]bool)
 	s.LoadingDirs = make(map[string]bool)
 }
@@ -373,9 +394,6 @@ func (s *State) projectTreeFor(root string, allMode bool) *workspace.TreeIndex {
 
 func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 	t := c.Theme()
-	if s.PinnedFiles == nil {
-		s.PinnedFiles = make(map[string]bool)
-	}
 	if s.CollapsedProjects == nil {
 		s.CollapsedProjects = make(map[string]bool)
 	}
@@ -396,16 +414,51 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 	}
 
 	ui.Column(c).Fill().Children(func() {
-		// 1. 顶部筛选输入 + 三档视图切换胶囊（全部 / 文档 / README）
+		// 1. 顶部筛选输入 + 目录工具按钮 + 三档视图切换胶囊（全部 / 文档 / README）
 		if len(roots) > 0 || len(p.ReadingShelf) > 0 {
+			hdrBorder := t.Border.Alpha(0.65)
+			if p.GlassMode {
+				hdrBorder = liquidglass.HairlineBorder(t.Dark)
+			}
 			ui.Column(c).FillWidth().Padding(7, 10, 6, 10).Gap(6).
-				BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.65)).Children(func() {
-				ui.TextInput(c.Key("file-tree-filter"), &s.FileFilter).
-					Placeholder(i18n.T("筛选文件名 / 路径…", "Filter files / paths…")).FontSize(fs - 1).Padding(4, 8).Radius(7).FillWidth()
+				BorderWidth(0, 0, 1, 0).BorderColor(hdrBorder).Children(func() {
+				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+					ftFilterIn := ui.TextInput(c.Key("file-tree-filter"), &s.FileFilter).
+						Placeholder(i18n.T("筛选文件名 / 路径…", "Filter files / paths…")).FontSize(fs - 1).Padding(4, 8).Radius(7).Grow(1)
+					if p.GlassMode {
+						liquidglass.ApplyGlassInput(ftFilterIn, t.Dark, 7)
+					}
+					if len(roots) > 0 {
+						collapseBtn := ui.Button(c.Key("ft-collapse-all"), "").Label(i18n.T("全部折叠", "Collapse All")).Size(26, 26).Padding(0).Radius(6).Center().
+							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Transition(uianim.MicroFade()).Children(func() {
+							ui.Icon(c, icons.CollapseAll).FontSize(fs + 0.5)
+						})
+						if collapseBtn.Hovered() {
+							collapseBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
+						}
+						if collapseBtn.Clicked() {
+							s.CollapseAllProjects()
+							c.AnimationFrame()
+						}
+
+						refBtn := ui.Button(c.Key("ft-refresh-dir"), "").Label(i18n.T("刷新全部项目", "Refresh All Projects")).Size(26, 26).Padding(0).Radius(6).Center().
+							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Transition(uianim.MicroFade()).Children(func() {
+							ui.Icon(c, icons.Refresh).FontSize(fs)
+						})
+						if refBtn.Hovered() {
+							refBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
+						}
+						if refBtn.Clicked() && p.OnRefreshDir != nil {
+							p.OnRefreshDir()
+						}
+					}
+				})
 
 				// 三档视图切换（带平滑滑动胶囊指示器）
 				trackBg := t.Border.Alpha(0.34)
-				if t.Dark {
+				if p.GlassMode {
+					trackBg = liquidglass.FillSubtle(t.Dark)
+				} else if t.Dark {
 					trackBg = t.Background.Alpha(0.55)
 				}
 				readmeTotal := 0
@@ -422,9 +475,13 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 						for _, mode := range fvModes {
 							ui.Box(c.Key("fv-pill-slot-"+string(mode))).Grow(1).FillHeight().PassThrough().Children(func() {
 								if viewMode == mode {
-									ui.Box(c.Key("fv-pill-active-"+string(mode))).Fill().Radius(5).
-										Background(t.Background).Border(1, t.Border.Alpha(0.8)).PassThrough().
+									fvPill := ui.Box(c.Key("fv-pill-active-"+string(mode))).Fill().PassThrough().
 										Transition(uianim.SlidingPill(fileViewPillMatchKey{}))
+									if p.GlassMode {
+										liquidglass.ApplyActivePill(fvPill, t.Dark, 5)
+									} else {
+										fvPill.Radius(5).Background(t.Background).Border(1, t.Border.Alpha(0.8))
+									}
 								}
 							})
 						}
@@ -436,7 +493,7 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 							if showCount {
 								txt = fmt.Sprintf("%s %d", label, count)
 							}
-							btn := ui.Row(c.Key("fv-"+string(mode))).Grow(1).Padding(3.5, 4).Radius(5).
+							btn := ui.Row(c.Key("fv-"+string(mode))).Grow(1).Basis(0).MinWidth(0).Padding(3.5, 4).Radius(5).
 								Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 								Background(ui.Transparent).Transition(uianim.ColorFade())
 							if !active && btn.Hovered() {
@@ -473,15 +530,15 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 			return
 		}
 
-		// 2. 统一滚动区域：阅读架（置顶） + 多项目列表 / README 视图
-		ui.Scroll(c.Key("files-main-scroll")).Grow(1).FillWidth().Padding(4, 0, 14, 0).Children(func() {
+		// 2. 统一滚动区域：阅读架（置顶） + 多项目列表 / README 视图（右侧预留 12px 滚动条安全槽，避免覆盖百分比与计数）
+		ui.Scroll(c.Key("files-main-scroll")).Grow(1).FillWidth().Padding(4, 12, 14, 0).Children(func() {
 			ui.Column(c).FillWidth().Gap(2).Children(func() {
 				// 2a. 阅读架区块（支持折叠、在读/参考双分组、拖拽排序与从文件树拖入）
 				s.renderReadingShelfSection(c, p, fs, roots)
 
 				// 2b. 项目区块标题
 				ui.Row(c.Key("sb-projects-hdr")).FillWidth().Padding(8, 10, 4, 10).Gap(5).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, i18n.T("项目", "PROJECTS")).FontSize(fs - 1.8).Bold().TextColor(t.TextMuted.Alpha(0.85)).Grow(1)
+					ui.Text(c, i18n.T("项目", "PROJECTS")).FontSize(fs - 1.8).Bold().TextColor(t.TextMuted).Grow(1)
 					if len(roots) > 0 {
 						ui.Text(c, fmt.Sprintf("%d", len(roots))).FontSize(fs - 2).TextColor(t.TextMuted).
 							Padding(0.5, 5.5).Radius(8).Background(t.Border.Alpha(0.35))
@@ -518,23 +575,31 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 				// 2c. 逐项目渲染（支持多项目色标、README 平铺视图与懒加载目录树）
 				filterTerms := strings.Fields(strings.ToLower(strings.TrimSpace(s.FileFilter)))
 				totalShown := 0
-				for idx, root := range roots {
-					shown := s.renderProjectBlock(c, p, fs, idx, root, viewMode, filterTerms, shelfMap, len(roots) > 1)
-					totalShown += shown
-				}
+				ui.Column(c).FillWidth().Padding(0, 6).Children(func() {
+					for idx, root := range roots {
+						shown := s.renderProjectBlock(c, p, fs, idx, root, viewMode, filterTerms, shelfMap, len(roots) > 1)
+						totalShown += shown
+					}
+				})
 
 				if len(filterTerms) > 0 && totalShown == 0 {
-					ui.Column(c).FillWidth().Margin(8, 10).Padding(12, 10).Gap(6).Radius(8).
-						Border(1, t.Border.Alpha(0.75)).Center().Children(func() {
-						ui.Text(c, i18n.Tf("没有匹配「%s」的文件", "No files matching \"%s\"", strings.TrimSpace(s.FileFilter))).
-							FontSize(fs - 1).TextColor(t.TextMuted)
-						if p.OnOpenQuickFinder != nil {
-							if ui.Button(c.Key("ft-filter-try-qp"), i18n.T("试试 Ctrl+P 全局快速查找", "Try Ctrl+P Quick Open")).
-								FontSize(fs - 1.2).Padding(3, 9).Radius(6).
-								Border(1, t.Border.Alpha(0.8)).Background(t.Background).TextColor(t.Accent).Clicked() {
-								p.OnOpenQuickFinder()
+					ui.Box(c).FillWidth().Padding(8, 10).Children(func() {
+						ui.Column(c).FillWidth().Padding(12, 10).Gap(6).Radius(8).
+							Border(1, t.Border.Alpha(0.75)).Center().Children(func() {
+							ui.Text(c, i18n.Tf("没有匹配「%s」的文件", "No files matching \"%s\"", strings.TrimSpace(s.FileFilter))).
+								FontSize(fs - 1).TextColor(t.TextMuted)
+							if p.OnOpenQuickFinder != nil {
+								qpBtn := ui.Button(c.Key("ft-filter-try-qp"), i18n.T("试试 Ctrl+P 全局快速查找", "Try Ctrl+P Quick Open")).
+									FontSize(fs - 1.2).Padding(3, 9).Radius(6).
+									Border(1, t.Border.Alpha(0.8)).Background(t.Background).TextColor(t.Accent)
+								if p.GlassMode {
+									qpBtn.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
+								}
+								if qpBtn.Clicked() {
+									p.OnOpenQuickFinder()
+								}
 							}
-						}
+						})
 					})
 				}
 			})
@@ -562,6 +627,9 @@ func (s *State) renderEmptyFilesState(c *ui.Context, p Props, fs float32) {
 					card := ui.Row(c.Key(fmt.Sprintf("ft-rec-dir-%d", i))).FillWidth().Padding(7, 9).Gap(7).
 						Radius(8).AlignItems(ui.Center).Background(t.Background).Border(1, t.Border.Alpha(0.75)).
 						Cursor(ui.CursorPointer)
+					if p.GlassMode {
+						card.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
+					}
 					if card.Hovered() {
 						card.Border(1, t.Accent.Alpha(0.6)).Background(t.Accent.Alpha(0.06))
 					}
@@ -614,23 +682,25 @@ func (s *State) renderReadingShelfSection(c *ui.Context, p Props, fs float32, ro
 	ui.Column(c.Key("shelf-body")).FillWidth().Clip().Transition(uianim.Collapse()).Children(func() {
 		// 空阅读架：支持直接从文件树拖入文件
 		if len(p.ReadingShelf) == 0 {
-			dropBox := ui.Column(c.Key("shelf-empty-drop")).FillWidth().Margin(2, 10, 6, 10).Padding(10, 8).Radius(8).
-				Border(1, t.Border.Alpha(0.85)).Center()
-			_, overFile := ui.DragOver[DraggedFile](dropBox)
-			if overFile {
-				dropBox.Border(1.4, t.Accent).Background(t.Accent.Alpha(0.10))
-			}
-			dropBox.Children(func() {
-				col := t.TextMuted.Alpha(0.82)
+			ui.Box(c).FillWidth().Padding(2, 10, 6, 10).Children(func() {
+				dropBox := ui.Column(c.Key("shelf-empty-drop")).FillWidth().Padding(10, 8).Radius(8).
+					Border(1, t.Border.Alpha(0.85)).Center()
+				_, overFile := ui.DragOver[DraggedFile](dropBox)
 				if overFile {
-					col = t.Accent
+					dropBox.Border(1.4, t.Accent).Background(t.Accent.Alpha(0.10))
 				}
-				ui.Text(c, i18n.T("拖入常看的 README，或点文件右侧 ☆ 加入", "Drag a README here, or click ☆ on any file")).FontSize(fs - 1.5).TextColor(col)
+				dropBox.Children(func() {
+					col := t.TextMuted.Alpha(0.82)
+					if overFile {
+						col = t.Accent
+					}
+					ui.Text(c, i18n.T("拖入常看的 README，或点文件右侧 ☆ 加入", "Drag a README here, or click ☆ on any file")).FontSize(fs - 1.5).TextColor(col)
+				})
+				if df, ok := ui.Drop[DraggedFile](dropBox); ok && df.Path != "" && p.OnMoveShelfItem != nil {
+					p.OnMoveShelfItem(df.Path, s.shelfTitleFallback(df.Path, ""), config.ShelfGroupReading, "")
+					c.AnimationFrame()
+				}
 			})
-			if df, ok := ui.Drop[DraggedFile](dropBox); ok && df.Path != "" && p.OnMoveShelfItem != nil {
-				p.OnMoveShelfItem(df.Path, s.shelfTitleFallback(df.Path, ""), config.ShelfGroupReading, "")
-				c.AnimationFrame()
-			}
 			return
 		}
 
@@ -643,63 +713,82 @@ func (s *State) renderReadingShelfSection(c *ui.Context, p Props, fs float32, ro
 			{config.ShelfGroupRef, i18n.T("参考", "Reference")},
 		}
 
-		ui.Column(c).FillWidth().Padding(0, 0, 6, 0).Gap(2).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.65)).Children(func() {
-			for _, g := range groups {
-				grp := g
-				var items []config.ReadingShelfItem
-				for _, it := range p.ReadingShelf {
-					itGroup := it.Group
-					if itGroup != config.ShelfGroupRef {
-						itGroup = config.ShelfGroupReading
+		renderShelfGroups := func() {
+			shelfWrap := ui.Column(c).FillWidth().Padding(0, 0, 6, 0).Gap(2)
+			if p.GlassMode {
+				shelfWrap.Padding(4, 0, 6, 0).Radius(11).
+					Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
+			} else {
+				shelfWrap.BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.65))
+			}
+			shelfWrap.Children(func() {
+				for _, g := range groups {
+					grp := g
+					var items []config.ReadingShelfItem
+					for _, it := range p.ReadingShelf {
+						itGroup := it.Group
+						if itGroup != config.ShelfGroupRef {
+							itGroup = config.ShelfGroupReading
+						}
+						if itGroup == grp.id {
+							items = append(items, it)
+						}
 					}
-					if itGroup == grp.id {
-						items = append(items, it)
+
+					groupZone := ui.Column(c.Key("shelf-group-"+string(grp.id))).FillWidth().Gap(2).Padding(1, 6, 3, 6)
+					_, overGroupDrop := ui.DragOver[shelfDragPayload](groupZone)
+					if overGroupDrop {
+						groupZone.Background(t.Accent.Alpha(0.06)).Radius(6)
 					}
-				}
 
-				groupZone := ui.Column(c.Key("shelf-group-"+string(grp.id))).FillWidth().Gap(1).Padding(1, 0, 3, 0)
-				_, overFile := ui.DragOver[DraggedFile](groupZone)
-				_, overShelf := ui.DragOver[DraggedShelfItem](groupZone)
-				if overFile || overShelf {
-					groupZone.Background(t.Accent.Alpha(0.06)).Radius(6)
-				}
+					groupZone.Children(func() {
+						ui.Row(c).FillWidth().Padding(3, 6, 2, 10).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, fmt.Sprintf("%s · %d", grp.label, len(items))).
+								FontSize(fs - 2).TextColor(t.TextMuted)
+						})
 
-				groupZone.Children(func() {
-					ui.Row(c).FillWidth().Padding(3, 12, 2, 20).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, fmt.Sprintf("%s · %d", grp.label, len(items))).
-							FontSize(fs - 2).TextColor(t.TextMuted.Alpha(0.75))
+						if len(items) == 0 {
+							emptyHint := ui.Box(c.Key("shelf-empty-"+string(grp.id))).FillWidth().
+								Margin(2, 0, 2, 0).Padding(5, 8).Radius(6).
+								Border(1, t.Border.Alpha(0.55)).Center()
+							if overGroupDrop {
+								emptyHint.Border(1.2, t.Accent).Background(t.Accent.Alpha(0.10))
+							}
+							emptyHint.Children(func() {
+								ui.Text(c, i18n.Tf("拖到这里放入「%s」", "Drop here to add to %s", grp.label)).FontSize(fs - 2).TextColor(t.TextMuted)
+							})
+						}
+
+						for _, item := range items {
+							it := item
+							s.renderShelfCard(c, p, fs, roots, it, grp.id, greenBar)
+						}
 					})
 
-					if len(items) == 0 {
-						emptyHint := ui.Box(c.Key("shelf-empty-"+string(grp.id))).FillWidth().
-							Margin(1, 10, 2, 14).Padding(5, 8).Radius(6).
-							Border(1, t.Border.Alpha(0.55)).Center()
-						if overFile || overShelf {
-							emptyHint.Border(1.2, t.Accent).Background(t.Accent.Alpha(0.10))
+					// 拖拽落到分组空白处：移到该分组末尾
+					if dropped, ok := ui.Drop[shelfDragPayload](groupZone); ok && p.OnMoveShelfItem != nil {
+						switch v := dropped.(type) {
+						case DraggedFile:
+							if v.Path != "" {
+								p.OnMoveShelfItem(v.Path, s.shelfTitleFallback(v.Path, ""), grp.id, "")
+								c.AnimationFrame()
+							}
+						case DraggedShelfItem:
+							if v.Path != "" {
+								p.OnMoveShelfItem(v.Path, s.shelfTitleFallback(v.Path, ""), grp.id, "")
+								c.AnimationFrame()
+							}
 						}
-						emptyHint.Children(func() {
-							ui.Text(c, i18n.Tf("拖到这里放入「%s」", "Drop here to add to %s", grp.label)).FontSize(fs - 2).TextColor(t.TextMuted.Alpha(0.7))
-						})
 					}
-
-					for _, item := range items {
-						it := item
-						s.renderShelfCard(c, p, fs, roots, it, grp.id, greenBar)
-					}
-				})
-
-				// 拖拽落到分组空白处：移到该分组末尾
-				if df, ok := ui.Drop[DraggedFile](groupZone); ok && df.Path != "" && p.OnMoveShelfItem != nil {
-					p.OnMoveShelfItem(df.Path, s.shelfTitleFallback(df.Path, ""), grp.id, "")
-					c.AnimationFrame()
 				}
-				if ds, ok := ui.Drop[DraggedShelfItem](groupZone); ok && ds.Path != "" && p.OnMoveShelfItem != nil {
-					p.OnMoveShelfItem(ds.Path, s.shelfTitleFallback(ds.Path, ""), grp.id, "")
-					c.AnimationFrame()
-				}
-			}
-		})
+			})
+		}
+
+		if p.GlassMode {
+			ui.Box(c).FillWidth().Padding(2, 6, 6, 6).Children(renderShelfGroups)
+		} else {
+			renderShelfGroups()
+		}
 	})
 }
 
@@ -721,15 +810,14 @@ func (s *State) renderShelfCard(
 		}
 	}
 
-	card := ui.Row(c.Key("shelf-item-"+it.Path)).FillWidth().Margin(0, 6).Padding(5, 8, 5, 10).
-		Gap(6).Radius(7).AlignItems(ui.Center).Cursor(ui.CursorPointer).Tooltip(it.Path)
+	card := ui.Column(c.Key("shelf-item-"+it.Path)).FillWidth().Margin(1, 0).Padding(6, 9, 6, 10).
+		Gap(4).Radius(7).Cursor(ui.CursorPointer).Tooltip(it.Path)
 	card.Drag(DraggedShelfItem{Path: it.Path})
 
-	_, overShelf := ui.DragOver[DraggedShelfItem](card)
-	_, overFile := ui.DragOver[DraggedFile](card)
+	_, overCardDrop := ui.DragOver[shelfDragPayload](card)
 	hovered := card.Hovered()
 
-	if overShelf || overFile {
+	if overCardDrop {
 		card.Background(t.Accent.Alpha(0.14)).BorderWidth(2, 0, 0, 0).BorderColor(t.Accent)
 	} else if isActive {
 		card.Background(t.Accent.Alpha(0.13)).Border(1, t.Accent.Alpha(0.26))
@@ -741,68 +829,89 @@ func (s *State) renderShelfCard(
 
 	var removeClicked bool
 	card.Children(func() {
-		// 左侧：标题 + 更新蓝点 + 副标题（项目色点 + 项目 · 目录）
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-				titleTxt := ui.Text(c, title).FontSize(fs - 0.3).Bold().SingleLine().Grow(1)
-				if isActive {
-					titleTxt.TextColor(t.Accent)
+		// Row 1：标题 + 更新蓝点 + 右侧进度百分比（悬停显示移出 ×）
+		ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+			titleTxt := ui.Text(c, title).FontSize(fs - 0.3).Bold().SingleLine().Grow(1).MinWidth(0)
+			if isActive {
+				titleTxt.TextColor(t.Accent)
+			} else {
+				titleTxt.TextColor(t.Text)
+			}
+			if updated {
+				ui.Box(c).Size(6, 6).Radius(3).Background(t.Accent).Shrink(0).Tooltip(i18n.T("上次阅读后文档已更新", "Document updated since last read"))
+			}
+
+			if hovered && p.OnToggleShelf != nil {
+				rmBtn := ui.Button(c.Key("shelf-rm-"+it.Path), "").Label(i18n.T("移出阅读架", "Remove from Shelf")).
+					Size(20, 20).Padding(0).Radius(5).Center().
+					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
+					ui.Icon(c, icons.Close).FontSize(fs - 1.5)
+				})
+				if rmBtn.Hovered() {
+					rmBtn.Background(t.Border.Alpha(0.5)).TextColor(t.Text)
+				}
+				if rmBtn.Clicked() {
+					removeClicked = true
+				}
+			} else {
+				pctLabel := fmt.Sprintf("%d%%", it.Progress)
+				if it.Progress >= 100 {
+					pctLabel = i18n.T("已读", "Done")
+				}
+				pctTxt := ui.Text(c, pctLabel).FontSize(fs - 2).Shrink(0)
+				if it.Progress >= 100 {
+					pctTxt.Bold().TextColor(greenBar)
+				} else if it.Progress > 0 {
+					pctTxt.Bold().TextColor(t.Accent)
 				} else {
-					titleTxt.TextColor(t.Text)
+					pctTxt.TextColor(t.TextMuted)
 				}
-				if updated {
-					ui.Box(c).Size(6, 6).Radius(3).Background(t.Accent).Shrink(0).Tooltip(i18n.T("上次阅读后文档已更新", "Document updated since last read"))
-				}
-			})
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-				dotCol := t.TextMuted.Alpha(0.45)
-				if hasProj {
-					dotCol = projCol
-				}
-				ui.Box(c).Size(6.5, 6.5).Radius(2).Background(dotCol).Shrink(0)
-				ui.Text(c, subLoc).FontSize(fs - 1.8).TextColor(t.TextMuted).SingleLine().Grow(1)
-			})
+			}
 		})
 
-		// 右侧：悬停时显示移除 ×，常态显示进度百分比 + 细进度条
-		if hovered && p.OnToggleShelf != nil {
-			rmBtn := ui.Button(c.Key("shelf-rm-"+it.Path), "").Label(i18n.T("移出阅读架", "Remove from Shelf")).
-				Size(20, 20).Padding(0).Radius(5).Center().
-				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
-				ui.Icon(c, icons.Close).FontSize(fs - 1.5)
-			})
-			if rmBtn.Hovered() {
-				rmBtn.Background(t.Border.Alpha(0.5)).TextColor(t.Text)
+		// Row 2：项目色点 + 目录位置
+		ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+			dotCol := t.TextMuted
+			if hasProj {
+				dotCol = projCol
 			}
-			if rmBtn.Clicked() {
-				removeClicked = true
-			}
-		} else {
-			pctLabel := fmt.Sprintf("%d%%", it.Progress)
-			if it.Progress >= 100 {
-				pctLabel = i18n.T("已读", "Done")
-			}
-			pctRatio := float32(it.Progress) / 100.0
-			ui.Column(c).AlignItems(ui.End).Gap(3).Shrink(0).Children(func() {
-				ui.Text(c, pctLabel).FontSize(fs - 2.2).TextColor(t.TextMuted)
-				bar := ui.Box(c).Width(32).Height(3).Radius(2).Background(t.Border.Alpha(0.75)).Clip()
-				bar.DrawOver(func(painter *ui.Painter, r ui.Rect) {
-					if pctRatio > 0 {
-						painter.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * pctRatio, H: r.H}, greenBar, 1.5)
-					}
-				})
-			})
+			ui.Box(c).Size(6.5, 6.5).Radius(2).Background(dotCol).Shrink(0)
+			ui.Text(c, subLoc).FontSize(fs - 1.8).TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0)
+		})
+
+		// Row 3：全宽极细进度条（无进度呈浅轨，有进度采用主题强调色，已读 100% 呈现翠绿色）
+		pctRatio := float32(it.Progress) / 100.0
+		if pctRatio < 0 {
+			pctRatio = 0
+		} else if pctRatio > 1 {
+			pctRatio = 1
 		}
+		fillCol := t.Accent
+		if it.Progress >= 100 {
+			fillCol = greenBar
+		}
+		bar := ui.Box(c).FillWidth().Height(3.5).Radius(999).Background(t.Border.Alpha(0.75)).Clip()
+		bar.DrawOver(func(painter *ui.Painter, r ui.Rect) {
+			if pctRatio > 0 {
+				painter.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * pctRatio, H: r.H}, fillCol, 1.75)
+			}
+		})
 	})
 
 	// 拖放到卡片上方：插入到当前条目之前
-	if ds, ok := ui.Drop[DraggedShelfItem](card); ok && ds.Path != "" && !sameFilePath(ds.Path, it.Path) && p.OnMoveShelfItem != nil {
-		p.OnMoveShelfItem(ds.Path, s.shelfTitleFallback(ds.Path, ""), grp, it.Path)
-		c.AnimationFrame()
-	}
-	if df, ok := ui.Drop[DraggedFile](card); ok && df.Path != "" && p.OnMoveShelfItem != nil {
-		p.OnMoveShelfItem(df.Path, s.shelfTitleFallback(df.Path, ""), grp, it.Path)
-		c.AnimationFrame()
+	if dropped, ok := ui.Drop[shelfDragPayload](card); ok && p.OnMoveShelfItem != nil {
+		switch v := dropped.(type) {
+		case DraggedShelfItem:
+			if v.Path != "" && !sameFilePath(v.Path, it.Path) {
+				p.OnMoveShelfItem(v.Path, s.shelfTitleFallback(v.Path, ""), grp, it.Path)
+				c.AnimationFrame()
+			}
+		case DraggedFile:
+			if v.Path != "" {
+				p.OnMoveShelfItem(v.Path, s.shelfTitleFallback(v.Path, ""), grp, it.Path)
+				c.AnimationFrame()
+			}
+		}
 	}
 
 	// 右键菜单
@@ -998,7 +1107,7 @@ func (s *State) renderProjectBlock(
 
 	shown := 0
 	if creatingHere && sameFilePath(s.InlineTargetDir, tree.Root) {
-		ui.Box(c).FillWidth().Padding(0, 6, 0, 18).Children(func() {
+		ui.Box(c).FillWidth().Padding(0, 0, 0, 18).Children(func() {
 			s.renderInlineTreeRow(c, p, fs, s.InlineMode == InlineNewFolder, "")
 		})
 	}
@@ -1020,7 +1129,7 @@ func (s *State) renderProjectHeader(
 ) {
 	t := c.Theme()
 	rk := normRootKey(root)
-	row := ui.Row(c.Key("proj-hdr-"+rk)).FillWidth().Margin(1, 6).Padding(4, 8, 4, 6).Gap(6).
+	row := ui.Row(c.Key("proj-hdr-"+rk)).FillWidth().Margin(1, 0).Padding(4, 8, 4, 6).Gap(6).
 		Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).Tooltip(root)
 	if row.Hovered() {
 		row.Background(t.Border.Alpha(0.28))
@@ -1034,7 +1143,7 @@ func (s *State) renderProjectHeader(
 		ui.Box(c).Size(8, 8).Radius(2.5).Background(projCol).Shrink(0)
 		ui.Text(c, projName).FontSize(fs - 0.2).Bold().TextColor(t.Text).SingleLine().Grow(1)
 		if countLabel != "" {
-			ui.Text(c, countLabel).FontSize(fs - 1.8).TextColor(t.TextMuted.Alpha(0.8)).Shrink(0)
+			ui.Text(c, countLabel).FontSize(fs - 1.8).TextColor(t.TextMuted).Shrink(0)
 		}
 	})
 	row.ContextMenu(func(m *ui.Menu) {
@@ -1081,7 +1190,7 @@ func (s *State) renderReadmeRow(
 	readmeGreen := ui.RGB(47, 158, 99)
 	starGold := ui.RGB(229, 169, 60)
 
-	row := ui.Row(c.Key("rm-row-"+d.Path)).FillWidth().Margin(0.5, 6).Padding(4.5, 6, 4.5, 22).
+	row := ui.Row(c.Key("rm-row-"+d.Path)).FillWidth().Margin(0.5, 0).Padding(4.5, 6, 4.5, 22).
 		Gap(6).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).Tooltip(d.Path)
 	row.Drag(DraggedFile{Path: d.Path})
 	if row.Dragging() {
@@ -1244,7 +1353,7 @@ func (s *State) renderTreeChildren(
 
 		// 重命名原地输入
 		if s.InlineMode == InlineRename && sameFilePath(path, s.InlineTargetDir) {
-			ui.Box(c).FillWidth().Padding(0, 6, 0, float32(depth*14+8)).Children(func() {
+			ui.Box(c).FillWidth().Padding(0, 0, 0, float32(depth*14+8)).Children(func() {
 				s.renderInlineTreeRow(c, p, fs, entry.IsDir, entry.Name)
 			})
 			shown++
@@ -1254,7 +1363,7 @@ func (s *State) renderTreeChildren(
 		indent := float32(depth*14 + 8)
 		if entry.IsDir {
 			isOpen := len(filterTerms) > 0 || s.TreeOutline.Open.Has(path)
-			row := ui.Row(c.Key("ft-dir-"+path)).FillWidth().Margin(0.5, 6).Padding(4.5, 8, 4.5, indent).
+			row := ui.Row(c.Key("ft-dir-"+path)).FillWidth().Margin(0.5, 0).Padding(4.5, 8, 4.5, indent).
 				Gap(5).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer)
 			if row.Hovered() {
 				row.Background(t.Border.Alpha(0.28))
@@ -1303,7 +1412,7 @@ func (s *State) renderTreeChildren(
 					}
 				}
 				if creatingInTree && sameFilePath(s.InlineTargetDir, path) {
-					ui.Box(c).FillWidth().Padding(0, 6, 0, float32((depth+1)*14+8)).Children(func() {
+					ui.Box(c).FillWidth().Padding(0, 0, 0, float32((depth+1)*14+8)).Children(func() {
 						s.renderInlineTreeRow(c, p, fs, s.InlineMode == InlineNewFolder, "")
 					})
 				}
@@ -1320,7 +1429,7 @@ func (s *State) renderTreeChildren(
 		isActive := sameFilePath(path, p.ActivePath)
 		_, onShelf := shelfMap[normRootKey(path)]
 
-		row := ui.Row(c.Key("ft-"+path)).FillWidth().Margin(0.5, 6).Padding(4.5, 6, 4.5, indent+14).
+		row := ui.Row(c.Key("ft-"+path)).FillWidth().Margin(0.5, 0).Padding(4.5, 6, 4.5, indent+14).
 			Gap(6).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).Tooltip(path)
 		if supported {
 			row.Drag(DraggedFile{Path: path})
@@ -1362,7 +1471,7 @@ func (s *State) renderTreeChildren(
 				}
 			}
 
-			txt := ui.Text(c, entry.Name).FontSize(fs - 0.2).SingleLine().Grow(1)
+			txt := ui.Text(c, entry.Name).FontSize(fs - 0.2).SingleLine().Grow(1).MinWidth(0)
 			if isActive {
 				txt.Bold().TextColor(t.Accent)
 			} else if !supported {

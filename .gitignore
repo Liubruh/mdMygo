@@ -19,6 +19,7 @@ run_err.txt
 # Local design mockups, dev index & personal agent prompts (kept local only)
 design/
 docs/ARCHITECTURE.md
+docs/PDF_EDITOR_FRAMEWORK.md
 CHANGELOG.md
 AGENTS.md
 CLAUDE.md

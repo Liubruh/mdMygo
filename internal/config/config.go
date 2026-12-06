@@ -85,7 +85,9 @@ type Config struct {
 	// 外观、主题与液态玻璃效果
 	Language        LanguageMode `json:"language"`        // 界面语言（zh=简体中文 / en=English）
 	Theme           ThemeMode    `json:"theme"`           // 主题 ID（light / warm / dark / nord / catppuccin / tokyo / dracula / system / vscode:xxx）
-	IconTheme       string    `json:"iconTheme"`       // 图标主题（"builtin" 或导入的 VS Code icon-theme.json 路径）
+	PaperTone       string       `json:"paperTone,omitempty"` // 纸张与文字明暗模式（auto / light / sepia / dark）
+	IconTone        string       `json:"iconTone,omitempty"`  // 文件图标明暗模式（auto / light / dark）
+	IconTheme       string       `json:"iconTheme"`       // 图标主题（"builtin" 或导入的 VS Code icon-theme.json 路径）
 	GlassEffect     bool      `json:"glassEffect"`     // 顶部滚动高斯模糊与液态玻璃效果
 	UIAnimations    bool      `json:"uiAnimations"`    // 启用界面过渡与交互动效（侧边栏切换、弹窗与抽屉滑入滑出等）
 	FontFamily      string    `json:"fontFamily"`      // 正文排版字体族（留空使用默认无衬线栈）
@@ -137,6 +139,12 @@ type Config struct {
 	ShowBacklinks     bool `json:"showBacklinks"`     // 编辑器底部展示当前笔记的反向链接（Backlinks）
 	ShowAnnotations   bool `json:"showAnnotations"`   // 显示论文高亮、公式/代码评价与右侧富文本批注（支持 Ctrl+Alt+H 一键隐藏）
 
+	// PDF 阅读、批注与手写编辑配置
+	PDFPaperFilter   string  `json:"pdfPaperFilter,omitempty"`   // PDF 纸面护眼滤镜：original / sepia / dark-paper
+	PDFDefaultZoom   float32 `json:"pdfDefaultZoom,omitempty"`   // PDF 默认缩放倍率（0.5 ~ 3.0）
+	PDFDefaultLayout string  `json:"pdfDefaultLayout,omitempty"` // PDF 默认页面布局：single / spread
+	PDFiumPath       string  `json:"pdfiumPath,omitempty"`       // 可选自定义 PDFium 动态库路径
+
 	// 模块容错特性开关
 	EnableLivePreview bool `json:"enableLivePreview"` // 启用 Typora 即时渲染引擎
 	EnableOutline     bool `json:"enableOutline"`     // 启用大纲自动解析
@@ -153,6 +161,8 @@ func Default() Config {
 	return Config{
 		Language:          LangZH,
 		Theme:             ThemeLight,
+		PaperTone:         "auto",
+		IconTone:          "auto",
 		IconTheme:         "builtin",
 		GlassEffect:       true,
 		UIAnimations:      true,
@@ -181,6 +191,9 @@ func Default() Config {
 		ExportIncludeTOC:   true,
 		ShowBacklinks:      true,
 		ShowAnnotations:    true,
+		PDFPaperFilter:     "original",
+		PDFDefaultZoom:     1.0,
+		PDFDefaultLayout:   "single",
 		EnableLivePreview:  true,
 		EnableOutline:      true,
 		EnableStats:        true,
@@ -198,6 +211,18 @@ func (c *Config) Normalize() {
 	}
 	if c.Theme == "" {
 		c.Theme = ThemeLight
+	}
+	switch strings.ToLower(strings.TrimSpace(c.PaperTone)) {
+	case "auto", "light", "sepia", "dark":
+		c.PaperTone = strings.ToLower(strings.TrimSpace(c.PaperTone))
+	default:
+		c.PaperTone = "auto"
+	}
+	switch strings.ToLower(strings.TrimSpace(c.IconTone)) {
+	case "auto", "light", "dark":
+		c.IconTone = strings.ToLower(strings.TrimSpace(c.IconTone))
+	default:
+		c.IconTone = "auto"
 	}
 	if c.IconTheme == "" {
 		c.IconTheme = "builtin"
@@ -275,6 +300,26 @@ func (c *Config) Normalize() {
 	c.RecentFolders = normalizeRecentList(c.RecentFolders, 12)
 	c.IgnoredVersion = strings.TrimSpace(c.IgnoredVersion)
 	c.UpdateProxy = strings.TrimSpace(c.UpdateProxy)
+	c.PDFiumPath = strings.TrimSpace(c.PDFiumPath)
+	switch strings.ToLower(strings.TrimSpace(c.PDFPaperFilter)) {
+	case "original", "sepia", "dark-paper":
+		c.PDFPaperFilter = strings.ToLower(strings.TrimSpace(c.PDFPaperFilter))
+	default:
+		c.PDFPaperFilter = "original"
+	}
+	if c.PDFDefaultZoom <= 0 {
+		c.PDFDefaultZoom = 1.0
+	} else if c.PDFDefaultZoom < 0.5 {
+		c.PDFDefaultZoom = 0.5
+	} else if c.PDFDefaultZoom > 3.0 {
+		c.PDFDefaultZoom = 3.0
+	}
+	switch strings.ToLower(strings.TrimSpace(c.PDFDefaultLayout)) {
+	case "single", "spread":
+		c.PDFDefaultLayout = strings.ToLower(strings.TrimSpace(c.PDFDefaultLayout))
+	default:
+		c.PDFDefaultLayout = "single"
+	}
 }
 
 func normalizeStringList(in []string, caseInsensitive bool) []string {
@@ -785,12 +830,67 @@ func samePathFold(a, b string) bool {
 	return true
 }
 
+// Clone 返回当前 Config 的深拷贝（包含全部切片与嵌套 PluginSettings 映射），
+// 确保并发读、JSON 序列化或界面渲染期间不会与写入产生数据竞争或 map 并发崩溃。
+func (c Config) Clone() Config {
+	out := c
+	if c.FontFallbacks != nil {
+		out.FontFallbacks = append([]string(nil), c.FontFallbacks...)
+	}
+	if c.UIFontFallbacks != nil {
+		out.UIFontFallbacks = append([]string(nil), c.UIFontFallbacks...)
+	}
+	if c.CustomFontPaths != nil {
+		out.CustomFontPaths = append([]string(nil), c.CustomFontPaths...)
+	}
+	if c.RecentFiles != nil {
+		out.RecentFiles = append([]string(nil), c.RecentFiles...)
+	}
+	if c.RecentFolders != nil {
+		out.RecentFolders = append([]string(nil), c.RecentFolders...)
+	}
+	if c.SlashCommandOrder != nil {
+		out.SlashCommandOrder = append([]string(nil), c.SlashCommandOrder...)
+	}
+	if c.DisabledPlugins != nil {
+		out.DisabledPlugins = append([]string(nil), c.DisabledPlugins...)
+	}
+	if c.Workspaces != nil {
+		out.Workspaces = make([]WorkspaceProfile, len(c.Workspaces))
+		for i, wp := range c.Workspaces {
+			if wp.Roots != nil {
+				wp.Roots = append([]string(nil), wp.Roots...)
+			}
+			out.Workspaces[i] = wp
+		}
+	}
+	if c.ReadingShelf != nil {
+		out.ReadingShelf = append([]ReadingShelfItem(nil), c.ReadingShelf...)
+	}
+	if c.PluginSettings != nil {
+		out.PluginSettings = make(map[string]map[string]string, len(c.PluginSettings))
+		for k, inner := range c.PluginSettings {
+			if inner == nil {
+				out.PluginSettings[k] = nil
+				continue
+			}
+			cp := make(map[string]string, len(inner))
+			for ik, iv := range inner {
+				cp[ik] = iv
+			}
+			out.PluginSettings[k] = cp
+		}
+	}
+	return out
+}
+
 // Store 提供并发安全的配置读写、持久化、热重载与变更订阅。
 type Store struct {
 	mu        sync.RWMutex
 	saveMu    sync.Mutex // 串行化写盘，并与热重载轮询互斥
 	path      string
 	cfg       Config
+	dirty     bool
 	lastBytes []byte
 	listeners []func(Config)
 }
@@ -822,10 +922,13 @@ func LoadStore(path string) (*Store, error) {
 	}
 	cfg := Default()
 	if err := json.Unmarshal(data, &cfg); err != nil {
+		if path != "" {
+			_ = os.WriteFile(path+".bak", data, 0o644)
+		}
 		return s, err
 	}
 	cfg.Normalize()
-	s.cfg = cfg
+	s.cfg = cfg.Clone()
 	s.lastBytes = bytes.Clone(data)
 	return s, nil
 }
@@ -837,11 +940,11 @@ func (s *Store) Path() string {
 	return s.path
 }
 
-// Get 返回当前配置的拷贝。
+// Get 返回当前配置的深拷贝。
 func (s *Store) Get() Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cfg
+	return s.cfg.Clone()
 }
 
 // UpdateMemoryOnly 仅更新内存中的配置并规范化，不写磁盘（供启动期避免首帧前阻塞落盘，稍后统一异步写入）。
@@ -850,28 +953,33 @@ func (s *Store) UpdateMemoryOnly(mutate func(*Config)) {
 		return
 	}
 	s.mu.Lock()
-	cfg := s.cfg
+	cfg := s.cfg.Clone()
 	mutate(&cfg)
 	cfg.Normalize()
 	s.cfg = cfg
+	s.dirty = true
 	s.mu.Unlock()
 }
 
 // Update 原子更新配置、自动校验、落盘持久化并通知全部监听者。
 func (s *Store) Update(mutate func(*Config)) error {
 	s.mu.Lock()
-	cfg := s.cfg
+	cfg := s.cfg.Clone()
 	if mutate != nil {
 		mutate(&cfg)
 	}
 	cfg.Normalize()
 	s.cfg = cfg
-	listeners := append([]func(Config){}, s.listeners...)
+	s.dirty = true
 	s.mu.Unlock()
 
 	err := s.persist()
+	s.mu.RLock()
+	latest := s.cfg.Clone()
+	listeners := append([]func(Config){}, s.listeners...)
+	s.mu.RUnlock()
 	for _, fn := range listeners {
-		fn(cfg)
+		fn(latest.Clone())
 	}
 	return err
 }
@@ -880,11 +988,11 @@ func (s *Store) Update(mutate func(*Config)) error {
 func (s *Store) Save() error {
 	err := s.persist()
 	s.mu.RLock()
-	cfg := s.cfg
+	cfg := s.cfg.Clone()
 	listeners := append([]func(Config){}, s.listeners...)
 	s.mu.RUnlock()
 	for _, fn := range listeners {
-		fn(cfg)
+		fn(cfg.Clone())
 	}
 	return err
 }
@@ -897,7 +1005,7 @@ func (s *Store) persist() error {
 	defer s.saveMu.Unlock()
 
 	s.mu.RLock()
-	cfg := s.cfg
+	cfg := s.cfg.Clone()
 	path := s.path
 	s.mu.RUnlock()
 
@@ -905,6 +1013,7 @@ func (s *Store) persist() error {
 	if err == nil && written != nil {
 		s.mu.Lock()
 		s.lastBytes = written
+		s.dirty = false
 		s.mu.Unlock()
 	}
 	return err
@@ -926,9 +1035,11 @@ func (s *Store) ReloadFromDisk() (changed bool, err error) {
 	s.mu.RLock()
 	path := s.path
 	prevBytes := s.lastBytes
+	dirty := s.dirty
 	s.mu.RUnlock()
 
-	if path == "" {
+	// 若内存存在尚未落盘的连续拖动/记忆更新，不以旧盘内容覆盖内存态
+	if dirty || path == "" {
 		return false, nil
 	}
 	data, err := os.ReadFile(path)
@@ -957,11 +1068,11 @@ func (s *Store) ReloadFromDisk() (changed bool, err error) {
 
 func (s *Store) notifyListeners() {
 	s.mu.RLock()
-	cfg := s.cfg
+	cfg := s.cfg.Clone()
 	listeners := append([]func(Config){}, s.listeners...)
 	s.mu.RUnlock()
 	for _, fn := range listeners {
-		fn(cfg)
+		fn(cfg.Clone())
 	}
 }
 
@@ -995,12 +1106,30 @@ func saveAtomic(path string, cfg Config) ([]byte, error) {
 		return nil, err
 	}
 	data = append(data, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	tmpFile, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(data); err != nil {
 		return nil, err
 	}
+	if err := tmpFile.Sync(); err != nil {
+		return nil, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return nil, err
+	}
+	cleanup = false
 	return data, nil
 }

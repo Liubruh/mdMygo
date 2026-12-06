@@ -36,11 +36,16 @@ var ignoredDirs = map[string]bool{
 	"target":       true,
 }
 
+// IsPDFFile 判断路径是否为 PDF 文档。
+func IsPDFFile(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".pdf")
+}
+
 // IsSupportedDoc 判断路径是否为编辑器支持打开的文档后缀。
 func IsSupportedDoc(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
-	case ".md", ".markdown", ".mdown", ".mkd", ".txt":
+	case ".md", ".markdown", ".mdown", ".mkd", ".txt", ".pdf":
 		return true
 	default:
 		return false
@@ -51,7 +56,7 @@ func IsSupportedDoc(path string) bool {
 func IsReadmeFile(path string) bool {
 	base := strings.ToLower(filepath.Base(path))
 	ext := strings.ToLower(filepath.Ext(base))
-	if ext == "" || !IsSupportedDoc(base) {
+	if ext == "" || ext == ".pdf" || !IsSupportedDoc(base) {
 		return false
 	}
 	stem := strings.TrimSuffix(base, ext)
@@ -136,6 +141,10 @@ func ExtractDocSummary(path string) (title, subtitle string, modUnix int64) {
 	info, err := os.Stat(path)
 	if err == nil {
 		modUnix = info.ModTime().Unix()
+	}
+	if IsPDFFile(path) {
+		base := filepath.Base(path)
+		return strings.TrimSuffix(base, filepath.Ext(base)), "PDF", modUnix
 	}
 	f, err := os.Open(path)
 	if err != nil {

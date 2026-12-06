@@ -2,6 +2,7 @@ package themes
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -204,5 +205,132 @@ func TestResolveFileIconFolderExpandedState(t *testing.T) {
 	opened := ResolveFileIcon("docs", true, ui.Hex("#888888"), true)
 	if closed.SVG == nil || opened.SVG == nil || closed.SVG == opened.SVG {
 		t.Fatalf("expected distinct built-in SVGs for closed vs expanded folder")
+	}
+}
+
+func TestApplyPaperAndIconTone(t *testing.T) {
+	darkSpec := Resolve("dracula", true)
+	autoSpec := ApplyPaperAndIconTone(darkSpec, "auto", "auto")
+	if !autoSpec.Dark || autoSpec.Background != darkSpec.Background {
+		t.Fatalf("expected auto tone to keep theme unchanged")
+	}
+
+	lightOverDark := ApplyPaperAndIconTone(darkSpec, "light", "auto")
+	if lightOverDark.Dark || lightOverDark.Accent != darkSpec.Accent {
+		t.Fatalf("expected light paper over dracula to switch Dark=false and preserve Accent, got dark=%v accent=%+v", lightOverDark.Dark, lightOverDark.Accent)
+	}
+	if lightOverDark.Background != ui.Hex("#FFFFFF") {
+		t.Fatalf("expected white paper background, got %+v", lightOverDark.Background)
+	}
+
+	sepiaOverDark := ApplyPaperAndIconTone(darkSpec, "sepia", "auto")
+	if sepiaOverDark.Dark || sepiaOverDark.Accent != darkSpec.Accent {
+		t.Fatalf("expected sepia paper over dracula to switch Dark=false and preserve Accent")
+	}
+
+	lightSpec := Resolve("vue", false)
+	darkOverLight := ApplyPaperAndIconTone(lightSpec, "dark", "auto")
+	if !darkOverLight.Dark || darkOverLight.Accent != lightSpec.Accent {
+		t.Fatalf("expected dark paper over vue to switch Dark=true and preserve Accent")
+	}
+}
+
+func TestIconPackLightSectionAndToneToggle(t *testing.T) {
+	dir := t.TempDir()
+	darkSVG := filepath.Join(dir, "md-dark.svg")
+	lightSVG := filepath.Join(dir, "md-light.svg")
+	if err := os.WriteFile(darkSVG, []byte(`<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#FFFFFF"/></svg>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lightSVG, []byte(`<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#111111"/></svg>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	iconJSON := filepath.Join(dir, "dual-icons.json")
+	raw := `{
+		"iconDefinitions": {
+			"_md_dark": { "iconPath": "./md-dark.svg" },
+			"_md_light": { "iconPath": "./md-light.svg" }
+		},
+		"fileExtensions": { "md": "_md_dark" },
+		"light": {
+			"fileExtensions": { "md": "_md_light" }
+		}
+	}`
+	if err := os.WriteFile(iconJSON, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := LoadVSCodeIconTheme(iconJSON)
+	if err != nil || pack == nil {
+		t.Fatalf("LoadVSCodeIconTheme failed: %v", err)
+	}
+	defer func() {
+		ClearCustomIconTheme()
+		SetIconTone("auto", false)
+	}()
+
+	SetIconTone("light", true)
+	if IsIconToneDark() {
+		t.Fatalf("expected IsIconToneDark false for light override")
+	}
+	lightVis := ResolveFileIcon("note.md", false, ui.Hex("#888888"))
+
+	SetIconTone("dark", false)
+	if !IsIconToneDark() {
+		t.Fatalf("expected IsIconToneDark true for dark override")
+	}
+	darkVis := ResolveFileIcon("note.md", false, ui.Hex("#888888"))
+
+	if lightVis.Image == nil || darkVis.Image == nil || lightVis.Image == darkVis.Image {
+		t.Fatalf("expected distinct light and dark images for VS Code icon pack")
+	}
+
+	ClearCustomIconTheme()
+	SetIconTone("light", true)
+	builtLight := ResolveFileIcon("doc.pdf", false, ui.Hex("#888888"))
+	SetIconTone("dark", false)
+	builtDark := ResolveFileIcon("doc.pdf", false, ui.Hex("#888888"))
+	if builtLight.Tint == builtDark.Tint {
+		t.Fatalf("expected distinct built-in icon tints for light vs dark icon tone")
+	}
+}
+
+func relativeLuminance(c ui.Color) float64 {
+	lin := func(v uint8) float64 {
+		s := float64(v) / 255.0
+		if s <= 0.03928 {
+			return s / 12.92
+		}
+		return math.Pow((s+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
+}
+
+func contrastRatio(a, b ui.Color) float64 {
+	l1 := relativeLuminance(a)
+	l2 := relativeLuminance(b)
+	if l1 < l2 {
+		l1, l2 = l2, l1
+	}
+	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+func TestBuiltinThemesMutedContrastAA(t *testing.T) {
+	for _, spec := range BuiltinSpecs() {
+		checks := []struct {
+			name string
+			fg   ui.Color
+			bg   ui.Color
+		}{
+			{"Text/Background", spec.Text, spec.Background},
+			{"Text/Surface", spec.Text, spec.Surface},
+			{"TextMuted/Background", spec.TextMuted, spec.Background},
+			{"TextMuted/Surface", spec.TextMuted, spec.Surface},
+		}
+		for _, ch := range checks {
+			ratio := contrastRatio(ch.fg, ch.bg)
+			if ratio < 4.5 {
+				t.Errorf("theme %q (%s) contrast %.2f < 4.50 (WCAG AA)", spec.ID, ch.name, ratio)
+			}
+		}
 	}
 }

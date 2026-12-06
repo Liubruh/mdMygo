@@ -32,6 +32,7 @@ const (
 	anchorMath
 	anchorDetails
 	anchorAlert
+	anchorQuote
 )
 
 type blockAnchor struct {
@@ -195,6 +196,16 @@ type InteractiveState struct {
 	AlertNeedFocus     bool
 	alertPress         htmlBlockPressState
 
+	// 普通 Markdown 引用块 (> ...) 原地编辑状态（永不退回原始 > Markdown）
+	QuoteLine          int
+	QuoteEditor        *editor.State
+	QuoteEditorSyncVer uint64
+	QuoteDecVer        uint64
+	QuoteDecAnchor     int
+	QuoteDecHead       int
+	QuoteNeedFocus     bool
+	quotePress         htmlBlockPressState
+
 	// Notion 风格可视化表格原地单元格编辑状态 + 拖拽列宽/行高状态
 	TableLine         int                  // 当前激活表格的起始行（-1 表示未激活）
 	TableRow          int                  // -1 表示表头行，>=0 表示数据行索引
@@ -282,6 +293,9 @@ func NewInteractiveState() *InteractiveState {
 		AlertLine:            -1,
 		AlertDecAnchor:       -1,
 		AlertDecHead:         -1,
+		QuoteLine:            -1,
+		QuoteDecAnchor:       -1,
+		QuoteDecHead:         -1,
 		TableLine:        -1,
 		TableRow:         -2,
 		TableCol:         -1,
@@ -348,6 +362,14 @@ func (s *InteractiveState) Reset() {
 	s.AlertDecHead = -1
 	s.AlertNeedFocus = false
 	s.alertPress = htmlBlockPressState{}
+	s.QuoteLine = -1
+	s.QuoteEditor = nil
+	s.QuoteEditorSyncVer = 0
+	s.QuoteDecVer = 0
+	s.QuoteDecAnchor = -1
+	s.QuoteDecHead = -1
+	s.QuoteNeedFocus = false
+	s.quotePress = htmlBlockPressState{}
 	s.TableLine = -1
 	s.TableRow = -2
 	s.TableCol = -1
@@ -548,6 +570,13 @@ func (s *InteractiveState) ReconcileBuffer(b *editor.Buffer) {
 			s.CloseAlertEditor()
 		}
 	}
+	if s.QuoteLine >= 0 {
+		if nl, ok := remapLine(anchorQuote, s.QuoteLine); ok {
+			s.QuoteLine = nl
+		} else {
+			s.CloseQuoteEditor()
+		}
+	}
 	if s.CopiedCodeLine >= 0 {
 		if nl, ok := remapLine(anchorCode, s.CopiedCodeLine); ok {
 			s.CopiedCodeLine = nl
@@ -688,6 +717,22 @@ func scanBlockAnchors(b *editor.Buffer) []blockAnchor {
 				i = last
 				continue
 			}
+			firstTxt := ""
+			if len(items) > 0 {
+				firstTxt = strings.TrimSpace(items[0].text)
+			}
+			out = append(out, blockAnchor{kind: anchorQuote, line: i, sig: firstTxt})
+			i = last
+			continue
+		}
+		if items, last, ok := detectHTMLBlockquoteRange(b, i); ok {
+			firstTxt := ""
+			if len(items) > 0 {
+				firstTxt = strings.TrimSpace(items[0].text)
+			}
+			out = append(out, blockAnchor{kind: anchorQuote, line: i, sig: firstTxt})
+			i = last
+			continue
 		}
 	}
 	return out
@@ -889,6 +934,7 @@ func (s *InteractiveState) OpenAlertEditor(line int, body string, targetBodyLine
 	s.EditLangLine = -1
 	s.CloseTableEditor()
 	s.CloseDetailsEditor()
+	s.CloseQuoteEditor()
 	s.ClearCodeSelections(-1)
 	s.AlertLine = line
 	buf := editor.NewBuffer(body)
@@ -934,6 +980,65 @@ func (s *InteractiveState) CloseAlertEditor() {
 	s.Rev++
 }
 
+// OpenQuoteEditor 在普通 Markdown 引用块内部原地展开正文编辑器（永不退回原始 > Markdown）。
+func (s *InteractiveState) OpenQuoteEditor(line int, body string, targetBodyLine int) {
+	if s == nil {
+		return
+	}
+	s.MathLine = -1
+	s.MathDraft = ""
+	s.MathEditor = nil
+	s.MathNeedFocus = false
+	s.CodeLine = -1
+	s.EditLangLine = -1
+	s.CloseTableEditor()
+	s.CloseDetailsEditor()
+	s.CloseAlertEditor()
+	s.ClearCodeSelections(-1)
+	s.QuoteLine = line
+	buf := editor.NewBuffer(body)
+	buf.SetLanguage(editor.LanguageFor("quote.md"))
+	s.QuoteEditor = &editor.State{
+		Buffer:         buf,
+		FitContent:     true,
+		SoftWrap:       true,
+		LineNumbers:    editor.LineNumbersOff,
+		NoIndentGuides: true,
+		NoFolding:      true,
+		NoActiveLine:   true,
+		NoScrollbars:   true,
+		Placeholder:    i18n.T("输入引用内容…", "Enter quote content…"),
+	}
+	caretOff := buf.Len()
+	if targetBodyLine >= 0 && buf.LineCount() > 0 {
+		ln := min(targetBodyLine, buf.LineCount()-1)
+		col := len(strings.TrimRight(buf.Line(ln), "\r"))
+		caretOff = buf.Offset(editor.Pos{Line: ln, Col: col})
+	}
+	s.QuoteEditor.Select(caretOff, caretOff)
+	s.QuoteEditorSyncVer = buf.Version()
+	s.QuoteDecVer = 0
+	s.QuoteDecAnchor = -1
+	s.QuoteDecHead = -1
+	s.QuoteNeedFocus = true
+	s.Rev++
+}
+
+// CloseQuoteEditor 退出引用块原地编辑态（仍保持竖线引用块渲染）。
+func (s *InteractiveState) CloseQuoteEditor() {
+	if s == nil || s.QuoteLine < 0 {
+		return
+	}
+	s.QuoteLine = -1
+	s.QuoteEditor = nil
+	s.QuoteEditorSyncVer = 0
+	s.QuoteDecVer = 0
+	s.QuoteDecAnchor = -1
+	s.QuoteDecHead = -1
+	s.QuoteNeedFocus = false
+	s.Rev++
+}
+
 // OpenDetailsEditor 在 HTML <details> 折叠卡片内原地展开标题与富文本正文编辑器（绝不退回原始 <details> HTML 源码）。
 func (s *InteractiveState) OpenDetailsEditor(line int, summary, body string, targetBodyLine int) {
 	if s == nil {
@@ -947,6 +1052,7 @@ func (s *InteractiveState) OpenDetailsEditor(line int, summary, body string, tar
 	s.EditLangLine = -1
 	s.CloseTableEditor()
 	s.CloseAlertEditor()
+	s.CloseQuoteEditor()
 	s.ClearCodeSelections(-1)
 	if s.DetailsOpen == nil {
 		s.DetailsOpen = make(map[int]bool)
@@ -1005,7 +1111,7 @@ func (s *InteractiveState) HasActiveEditor() bool {
 	if s == nil {
 		return false
 	}
-	return s.MathLine >= 0 || s.CodeLine >= 0 || s.TableLine >= 0 || s.AlertLine >= 0 || s.DetailsLine >= 0
+	return s.MathLine >= 0 || s.CodeLine >= 0 || s.TableLine >= 0 || s.AlertLine >= 0 || s.QuoteLine >= 0 || s.DetailsLine >= 0
 }
 
 // EnsureCodeSession 获取或创建指定行代码块的内嵌语法高亮编辑器会话。
@@ -1112,6 +1218,7 @@ func (s *InteractiveState) OpenMathEditor(line int, rawExpr string) {
 	s.MathEditorSyncVer = buf.Version()
 	s.MathNeedFocus = true
 	s.CloseAlertEditor()
+	s.CloseQuoteEditor()
 	s.CloseDetailsEditor()
 	s.ClearCodeSelections(-1)
 	s.Rev++
@@ -1144,6 +1251,8 @@ func (s *InteractiveState) OpenCodeEditor(line int, lang, code string) {
 	s.CodeLine = line
 	s.CodeLang = lang
 	s.EditLangLine = -1
+	s.CloseAlertEditor()
+	s.CloseQuoteEditor()
 	s.CloseDetailsEditor()
 	s.ClearCodeSelections(line)
 	sess := s.EnsureCodeSession(line, lang, code)
@@ -1171,7 +1280,7 @@ func (s *InteractiveState) HasActiveSubEditor() bool {
 	if s == nil {
 		return false
 	}
-	if s.CodeLine >= 0 || s.EditLangLine >= 0 || s.TableLine >= 0 || s.MathLine >= 0 || s.AlertLine >= 0 || s.DetailsLine >= 0 {
+	if s.CodeLine >= 0 || s.EditLangLine >= 0 || s.TableLine >= 0 || s.MathLine >= 0 || s.AlertLine >= 0 || s.QuoteLine >= 0 || s.DetailsLine >= 0 {
 		return true
 	}
 	for _, open := range s.MermaidEditLines {
@@ -1187,7 +1296,7 @@ func (s *InteractiveState) HasPendingSubEditorFocus() bool {
 	if s == nil {
 		return false
 	}
-	if s.CellNeedFocus || s.MathNeedFocus || s.AlertNeedFocus || s.DetailsNeedFocus {
+	if s.CellNeedFocus || s.MathNeedFocus || s.AlertNeedFocus || s.QuoteNeedFocus || s.DetailsNeedFocus {
 		return true
 	}
 	for _, sess := range s.CodeSessions {
@@ -1214,6 +1323,9 @@ func (s *InteractiveState) FocusCodeBlock(line int, lang string) {
 	}
 	if s.AlertLine >= 0 {
 		s.CloseAlertEditor()
+	}
+	if s.QuoteLine >= 0 {
+		s.CloseQuoteEditor()
 	}
 	if s.DetailsLine >= 0 {
 		s.CloseDetailsEditor()
@@ -1264,6 +1376,8 @@ func (s *InteractiveState) SelectTableCell(tableLine, row, col int, initialText 
 	s.TableLine = tableLine
 	s.TableRow = row
 	s.TableCol = col
+	s.CloseAlertEditor()
+	s.CloseQuoteEditor()
 	s.TableSelKind = ""
 	s.TableSelIndex = -1
 	s.TableMenuOpen = false
@@ -1305,6 +1419,8 @@ func (s *InteractiveState) SelectTableAxis(tableLine int, kind string, idx int) 
 	s.CloseDetailsEditor()
 	s.ClearCodeSelections(-1)
 	s.TableLine = tableLine
+	s.CloseAlertEditor()
+	s.CloseQuoteEditor()
 	if kind == "col" {
 		s.TableRow = -1
 		s.TableCol = idx

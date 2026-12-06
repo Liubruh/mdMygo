@@ -336,3 +336,57 @@ func TestUIAnimationsDefaultAndBackwardCompatibility(t *testing.T) {
 		t.Fatalf("expected persisted UIAnimations=false")
 	}
 }
+
+func TestPDFConfigDefaultsAndNormalize(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Get().PDFPaperFilter != "original" || s.Get().PDFDefaultZoom != 1.0 || s.Get().PDFDefaultLayout != "single" {
+		t.Fatalf("unexpected PDF defaults: %+v", s.Get())
+	}
+	if err := s.Update(func(c *Config) {
+		c.PDFPaperFilter = "SEPIA"
+		c.PDFDefaultZoom = 9.0
+		c.PDFDefaultLayout = "invalid"
+		c.PDFiumPath = "  C:/libs/pdfium.dll  "
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := s.Get()
+	if got.PDFPaperFilter != "sepia" || got.PDFDefaultZoom != 3.0 || got.PDFDefaultLayout != "single" || got.PDFiumPath != "C:/libs/pdfium.dll" {
+		t.Fatalf("unexpected normalized PDF config: %+v", got)
+	}
+}
+
+func TestPaperAndIconToneDefaultsAndNormalize(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Get().PaperTone != "auto" || s.Get().IconTone != "auto" {
+		t.Fatalf("expected auto defaults for PaperTone/IconTone, got paper=%q icon=%q", s.Get().PaperTone, s.Get().IconTone)
+	}
+	if err := s.Update(func(c *Config) {
+		c.PaperTone = " SEPIA "
+		c.IconTone = " DARK "
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Get(); got.PaperTone != "sepia" || got.IconTone != "dark" {
+		t.Fatalf("expected normalized sepia/dark, got paper=%q icon=%q", got.PaperTone, got.IconTone)
+	}
+	if err := s.Update(func(c *Config) {
+		c.PaperTone = "invalid"
+		c.IconTone = "unknown"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Get(); got.PaperTone != "auto" || got.IconTone != "auto" {
+		t.Fatalf("expected fallback auto, got paper=%q icon=%q", got.PaperTone, got.IconTone)
+	}
+}

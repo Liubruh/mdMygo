@@ -82,7 +82,7 @@ func FindUnusedAssets(root string) (UnusedAssetsReport, error) {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(path))
-		if IsSupportedDoc(path) || ext == ".html" || ext == ".htm" || strings.HasSuffix(strings.ToLower(path), ".notes.json") {
+		if !IsPDFFile(path) && (IsSupportedDoc(path) || ext == ".html" || ext == ".htm" || strings.HasSuffix(strings.ToLower(path), ".notes.json")) {
 			docFiles = append(docFiles, path)
 			return nil
 		}

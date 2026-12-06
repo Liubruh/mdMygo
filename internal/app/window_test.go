@@ -9,6 +9,7 @@ import (
 
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
+	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/plugins"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
 	"github.com/Liubruh/mdMygo/internal/settingsview"
@@ -17,6 +18,10 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
+
+func init() {
+	liquidglass.SetHeadlessFastFill(true)
+}
 
 func newTestController(t *testing.T) (*WindowController, *config.Store, *safeguard.Guard) {
 	t.Helper()
@@ -1352,5 +1357,44 @@ func savePNG(t *testing.T, path string, tester *ui.Tester) {
 	defer f.Close()
 	if err := png.Encode(f, tester.Image()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestZenModeSafetyShortcutsAndSidebarsRestore(t *testing.T) {
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	ctrl := NewWindowController(docstore.New("# Hello\n\nBody", "hello.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	// Ctrl+Shift+Z 不应再误触进入禅模式
+	tester.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+	tester.Frame()
+	if store.Get().ZenMode {
+		t.Fatalf("expected Ctrl+Shift+Z NOT to toggle Zen Mode")
+	}
+
+	// F11 进入禅模式并展示退出胶囊
+	tester.Key(0, ui.KeyF11)
+	tester.Frame()
+	if !store.Get().ZenMode {
+		t.Fatalf("expected F11 to enter Zen Mode")
+	}
+	if !tester.HasText("退出禅模式 (F11)") && !tester.HasText("Exit Zen Mode (F11)") {
+		t.Fatalf("expected visible Zen Mode exit pill in View")
+	}
+
+	// 在禅模式下调用 ToggleSidebar 自动退出禅模式并显示侧边栏
+	ctrl.ToggleSidebar()
+	if store.Get().ZenMode || !store.Get().ShowSidebar {
+		t.Fatalf("expected ToggleSidebar to exit Zen Mode and show sidebar, got zen=%v show=%v", store.Get().ZenMode, store.Get().ShowSidebar)
+	}
+
+	// 再次进入禅模式后调用 ToggleAnnotationPanel 自动退出禅模式并打开右侧批注抽屉
+	ctrl.ToggleZenMode()
+	ctrl.ToggleAnnotationPanel()
+	if store.Get().ZenMode || !ctrl.AnnotationPanelOpen {
+		t.Fatalf("expected ToggleAnnotationPanel to exit Zen Mode and open right drawer, got zen=%v open=%v", store.Get().ZenMode, ctrl.AnnotationPanelOpen)
 	}
 }

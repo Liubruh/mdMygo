@@ -14,6 +14,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
+	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/livepreview"
 	"github.com/Liubruh/mdMygo/internal/search"
 	"github.com/Liubruh/mdMygo/internal/uianim"
@@ -423,13 +424,18 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 		return
 	}
 
-	ui.Column(c.Key("floating-find-replace")).Absolute().Top(topOffset).Right(12).Width(372).MaxWidthPercent(90).
-		Padding(8, 10).Gap(6).Radius(12).Background(t.Surface).Border(1, t.Border).
-		Shadow(0, 8, 24, 0, shadowCol).Transition(uianim.FloatingDrop()).Children(func() {
-		// 第 1 行：展开替换开关 + 查找框 + Aa / ab / .* + 计数 + 上/下 + 关闭
-		ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+	findCol := ui.Column(c.Key("floating-find-replace")).Absolute().Top(topOffset).Right(12).Width(436).MaxWidthPercent(92).
+		Padding(6, 8).Gap(6).Transition(uianim.FloatingDrop())
+	if cfg.GlassEffect {
+		liquidglass.ApplyInteractive(c, "floating-find-replace", findCol, t, liquidglass.KindStrong, 16)
+	} else {
+		findCol.Radius(10).Background(t.Surface).Border(1, t.Border).Shadow(0, 8, 24, 0, shadowCol)
+	}
+	findCol.Children(func() {
+		// 第 1 行（默认单行紧凑胶囊）：展开替换 + 查找框 + 内联匹配计数 + Aa / ab / .* + SVG 上/下 + 关闭
+		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			expBtn := ui.Button(c.Key("fr-toggle-rep"), "").Label(i18n.T("展开/收起替换行", "Toggle Replace")).
-				Size(22, 24).Padding(0).Radius(6).Center().
+				Size(26, 26).Padding(0).Radius(6).Center().
 				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).
 				Children(func() {
 					if w.ReplaceOpen {
@@ -438,12 +444,18 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 						ui.Icon(c, icons.ChevronRight).FontSize(fs)
 					}
 				})
+			if expBtn.Hovered() {
+				expBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+			}
 			if expBtn.Clicked() {
 				w.ReplaceOpen = !w.ReplaceOpen
 			}
 
-			in := ui.TextInput(c.Key("fr-query"), &w.Query).Placeholder(i18n.T("查找内容…", "Find…")).
+			in := ui.TextInput(c.Key("fr-query"), &w.Query).Placeholder(i18n.T("查找内容… (Ctrl+H 替换)", "Find… (Ctrl+H Replace)")).
 				FontSize(fs).Radius(7).Grow(1)
+			if cfg.GlassEffect {
+				liquidglass.ApplyGlassInput(in, t.Dark, 7)
+			}
 			if w.findFocusNeeded {
 				in.AutoFocus()
 				in.Focus()
@@ -471,11 +483,22 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 				c.AnimationFrame()
 			}
 
+			if w.Query != "" && w.FindError == "" {
+				if len(w.findMatches) == 0 {
+					ui.Text(c, i18n.T("0 处", "0")).FontSize(fs - 1).TextColor(t.Warning).Padding(0, 3).Shrink(0)
+				} else {
+					ui.Text(c, fmt.Sprintf("%d/%d", w.MatchIdx+1, len(w.findMatches))).
+						FontSize(fs - 1).TextColor(t.TextMuted).Padding(0, 3).Shrink(0)
+				}
+			}
+
 			toggleFlag := func(key, label, tip string, active *bool) {
 				b := ui.Button(c.Key(key), label).KeepFocus().Label(tip).FontSize(fs - 1).Padding(3, 5).Radius(5).
 					Border(1, t.Border.Alpha(0.6))
 				if *active {
 					b.Background(t.Accent.Alpha(0.16)).Border(1, t.Accent.Alpha(0.75)).TextColor(t.Accent).Bold()
+				} else if cfg.GlassEffect {
+					b.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark)).TextColor(t.TextMuted)
 				} else {
 					b.Background(t.Background).TextColor(t.TextMuted)
 				}
@@ -492,53 +515,72 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 			toggleFlag("fr-case", "Aa", i18n.T("区分大小写", "Match Case"), &w.FindCaseSensitive)
 			toggleFlag("fr-word", "ab", i18n.T("全词匹配", "Whole Word"), &w.FindWholeWord)
 			toggleFlag("fr-regex", ".*", i18n.T("正则表达式", "Regular Expression"), &w.FindRegex)
-		})
 
-		// 匹配计数与上下导航行
-		ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Padding(0, 2, 0, 26).Children(func() {
-			if w.FindError != "" {
-				ui.Text(c, w.FindError).FontSize(fs - 1).TextColor(t.Danger).Grow(1)
-			} else if w.Query == "" {
-				ui.Text(c, i18n.T("输入关键字查找，Ctrl+H 切换替换", "Type to search · Ctrl+H for Replace")).FontSize(fs - 1.5).TextColor(t.TextMuted).Grow(1)
-			} else if len(w.findMatches) == 0 {
-				ui.Text(c, i18n.T("无匹配结果", "No matches")).FontSize(fs - 1).TextColor(t.Warning).Grow(1)
-			} else {
-				ui.Text(c, fmt.Sprintf("%d / %d", w.MatchIdx+1, len(w.findMatches))).
-					FontSize(fs - 1).TextColor(t.TextMuted).Grow(1)
+			prevBtn := ui.Button(c.Key("fr-prev"), "").KeepFocus().Label(i18n.T("上一处", "Previous match")).
+				Size(26, 26).Padding(0).Radius(6).Center().
+				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
+				ui.Icon(c, icons.ChevronUp).FontSize(fs)
+			})
+			if prevBtn.Hovered() {
+				prevBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
 			}
-
-			if ui.Button(c.Key("fr-prev"), "↑").KeepFocus().Label(i18n.T("上一处", "Previous match")).FontSize(fs - 0.5).Padding(2, 7).Radius(6).
-				Border(1, t.Border.Alpha(0.7)).Background(t.Background).TextColor(t.TextMuted).Clicked() && len(w.findMatches) > 0 {
+			if prevBtn.Clicked() && len(w.findMatches) > 0 {
 				w.MatchIdx = (w.MatchIdx - 1 + len(w.findMatches)) % len(w.findMatches)
 				w.jumpToCurrentFindMatch()
 				c.AnimationFrame()
 			}
-			if ui.Button(c.Key("fr-next"), "↓").KeepFocus().Label(i18n.T("下一处", "Next match")).FontSize(fs - 0.5).Padding(2, 7).Radius(6).
-				Border(1, t.Border.Alpha(0.7)).Background(t.Background).TextColor(t.TextMuted).Clicked() && len(w.findMatches) > 0 {
+
+			nextBtn := ui.Button(c.Key("fr-next"), "").KeepFocus().Label(i18n.T("下一处", "Next match")).
+				Size(26, 26).Padding(0).Radius(6).Center().
+				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
+				ui.Icon(c, icons.ChevronDown).FontSize(fs)
+			})
+			if nextBtn.Hovered() {
+				nextBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+			}
+			if nextBtn.Clicked() && len(w.findMatches) > 0 {
 				w.MatchIdx = (w.MatchIdx + 1) % len(w.findMatches)
 				w.jumpToCurrentFindMatch()
 				c.AnimationFrame()
 			}
-			closeBtn := ui.Button(c.Key("fr-close"), "").Label(i18n.T("关闭查找 (Esc)", "Close Find (Esc)")).Size(22, 22).Padding(0).Radius(6).Center().
+
+			closeBtn := ui.Button(c.Key("fr-close"), "").Label(i18n.T("关闭查找 (Esc)", "Close Find (Esc)")).
+				Size(26, 26).Padding(0).Radius(6).Center().
 				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
 				ui.Icon(c, icons.Close).FontSize(fs - 0.5)
 			})
+			if closeBtn.Hovered() {
+				closeBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+			}
 			if closeBtn.Clicked() {
 				w.closeFindOverlay()
 			}
 		})
 
-		// 第 2 行（可展开）：替换为 + 单个替换 + 全部替换
+		if w.FindError != "" {
+			ui.Row(c).FillWidth().Padding(0, 4, 0, 30).Children(func() {
+				ui.Text(c, w.FindError).FontSize(fs - 1).TextColor(t.Danger).Grow(1)
+			})
+		}
+
+		// 第 2 行（按需展开）：替换为 + 单个替换 + 全部替换
 		if w.ReplaceOpen {
-			ui.Row(c.Key("fr-replace-row")).FillWidth().Gap(5).AlignItems(ui.Center).Padding(2, 0, 0, 26).
+			ui.Row(c.Key("fr-replace-row")).FillWidth().Gap(5).AlignItems(ui.Center).Padding(0, 0, 0, 30).
 				Clip().Transition(uianim.Collapse()).Children(func() {
 				repIn := ui.TextInput(c.Key("fr-replace"), &w.ReplaceText).Placeholder(i18n.T("替换为…", "Replace with…")).
 					FontSize(fs).Radius(7).Grow(1)
+				if cfg.GlassEffect {
+					liquidglass.ApplyGlassInput(repIn, t.Dark, 7)
+				}
 				if repIn.Submitted() {
 					w.ReplaceCurrentMatch()
 				}
-				if ui.Button(c.Key("fr-rep-one"), i18n.T("替换", "Replace")).FontSize(fs - 1).Padding(3, 8).Radius(6).
-					Border(1, t.Border.Alpha(0.8)).Background(t.Background).Clicked() {
+				repOneBtn := ui.Button(c.Key("fr-rep-one"), i18n.T("替换", "Replace")).FontSize(fs - 1).Padding(3, 8).Radius(6).
+					Border(1, t.Border.Alpha(0.8)).Background(t.Background)
+				if cfg.GlassEffect {
+					repOneBtn.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
+				}
+				if repOneBtn.Clicked() {
 					w.ReplaceCurrentMatch()
 				}
 				if ui.PrimaryButton(c.Key("fr-rep-all"), i18n.T("全部", "All")).FontSize(fs - 1).Padding(3, 8).Radius(6).Clicked() {
@@ -593,9 +635,18 @@ func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) 
 		return
 	}
 
-	ui.Column(c.Key("stats-popover")).Absolute().Bottom(44).Right(16).Width(232).
-		Padding(12, 14).Gap(7).Radius(12).Background(t.Surface).Border(1, t.Border).
-		Shadow(0, 10, 28, 0, shadowCol).Transition(uianim.PopoverRise()).Children(func() {
+	statsBottom := float32(14)
+	if cfg.GlassEffect {
+		statsBottom = 54
+	}
+	statsPop := ui.Column(c.Key("stats-popover")).Absolute().Bottom(statsBottom).Right(16).Width(232).
+		Padding(12, 14).Gap(7).Transition(uianim.PopoverRise())
+	if cfg.GlassEffect {
+		liquidglass.ApplyInteractive(c, "stats-popover", statsPop, t, liquidglass.KindStrong, 16)
+	} else {
+		statsPop.Radius(12).Background(t.Surface).Border(1, t.Border).Shadow(0, 10, 28, 0, shadowCol)
+	}
+	statsPop.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, i18n.T("文档详细统计", "Document Statistics")).FontSize(fs + 0.5).Bold().TextColor(t.Text).Grow(1)
 			closeBtn := ui.Button(c.Key("sp-close"), "").Label(i18n.T("关闭统计", "Close Statistics")).Size(18, 18).Padding(0).Radius(5).Center().
@@ -1419,14 +1470,14 @@ func (w *WindowController) ToggleSourceMode() {
 	}
 }
 
-// ToggleZenMode 切换专注无界纸面（禅模式 · F11 / Ctrl+Shift+Z）。
+// ToggleZenMode 切换专注无界纸面（禅模式 · F11）。
 func (w *WindowController) ToggleZenMode() {
 	w.updateConfig(func(c *config.Config) {
 		c.ZenMode = !c.ZenMode
 	})
 	if w.currentConfig().ZenMode {
 		w.StatsPopoverOpen = false
-		w.notify(i18n.T("已进入禅模式", "Entered Zen Mode"), i18n.T("按 F11 或 Ctrl+Shift+Z 退出", "Press F11 or Ctrl+Shift+Z to exit"), "info")
+		w.notify(i18n.T("已进入禅模式", "Entered Zen Mode"), i18n.T("按 F11 退出", "Press F11 to exit"), "info")
 	} else {
 		w.notify(i18n.T("已退出禅模式", "Exited Zen Mode"), "", "info")
 	}

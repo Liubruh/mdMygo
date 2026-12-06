@@ -18,9 +18,13 @@ import (
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/integration"
+	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/livepreview"
 	"github.com/Liubruh/mdMygo/internal/outline"
 	"github.com/Liubruh/mdMygo/internal/palette"
+	"github.com/Liubruh/mdMygo/internal/pdfannot"
+	"github.com/Liubruh/mdMygo/internal/pdfengine"
+	"github.com/Liubruh/mdMygo/internal/pdfview"
 	"github.com/Liubruh/mdMygo/internal/plugins"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
 	"github.com/Liubruh/mdMygo/internal/search"
@@ -193,6 +197,15 @@ type WindowController struct {
 	annDrawerDragAccum      float32   // 本次拖拽累计水平位移（窗口坐标）
 	annDrawerWidthLive      float32   // 拖拽期间的实时抽屉宽度（松手后落盘）
 
+	// PDF 抽屉筛选与原地评注编辑器状态
+	pdfFilterKind       string
+	pdfEditingAnnID     string
+	pdfNoteEditor       *editor.State
+	pdfNoteNeedFocus    bool
+	sidebarHasFocus     bool
+	rightDrawerHasFocus bool
+	lastActiveTab       *EditorTab
+
 	// 界面过渡动效与侧边栏拖拽调宽状态
 	sidebarDragActive  bool
 	sidebarDragStartW  float32
@@ -221,7 +234,11 @@ type WindowController struct {
 	lastCustomFontPath string
 	loadedCustomFonts  map[string]bool
 	lastIconTheme      string
-	lastWinBgTheme     string
+	lastWinBgTheme  string
+	lastVibrancySet bool
+	lastVibrancyOn  bool
+	lastVibrant     bool
+	lastThemeSrc    mygo.ThemeSource
 	ctxMenuInstalled   bool
 	ctxMenuChecked     bool
 	ctxMenuChecking    bool
@@ -282,7 +299,7 @@ func NewWindowController(host DocumentHost, store *config.Store, guard *safeguar
 	}
 	for _, mod := range []string{
 		"sidebar", "outline", "livepreview", "findbar", "statusbar",
-		"palette", "settings", "stats", "export", "fonts", "integration", "docstore", "themes", "plugins", "updater",
+		"palette", "settings", "stats", "export", "fonts", "integration", "docstore", "themes", "plugins", "updater", "pdf",
 	} {
 		guard.Register(mod)
 	}
@@ -312,7 +329,15 @@ func NewWindowController(host DocumentHost, store *config.Store, guard *safeguar
 		Updater:    updater.NewClient(version.RepoOwner, version.RepoName, version.Display()),
 		updateSnap: updater.Snapshot{CurrentVersion: version.Display(), Status: updater.StatusIdle},
 	}
-	initTab := ctrl.newEditorTab(host, nil, initPath)
+	var initTab *EditorTab
+	if initPath != "" && workspace.IsPDFFile(initPath) {
+		if pdfTab, err := ctrl.newPDFTab(initPath); err == nil && pdfTab != nil {
+			initTab = pdfTab
+		}
+	}
+	if initTab == nil {
+		initTab = ctrl.newEditorTab(host, nil, initPath)
+	}
 	ctrl.Panes[0] = &EditorPane{
 		ID:        0,
 		Tabs:      []*EditorTab{initTab},
@@ -406,8 +431,9 @@ func (w *WindowController) DetachWindow() {
 		w.updateInitTimer = nil
 	}
 	w.CancelUpdateDownload()
-	// 退出前把滑块拖动等防抖中尚未落盘的配置立即写盘
+	// 退出前把滑块拖动等防抖中尚未落盘的配置立即写盘，并释放所有已打开的 PDF 引擎句柄与渲染协程
 	w.flushConfigSave()
+	w.flushAllPDFOnClose()
 }
 
 // window 在锁内读取当前绑定的原生窗口，供后台协程（如对话框 Parent）安全使用。
@@ -455,6 +481,7 @@ func (w *WindowController) loadFolderInternal(dir string, switchToFilesTab bool)
 		c.AddRecentFolder(dir)
 		c.ShowSidebar = true
 		if switchToFilesTab {
+			c.ZenMode = false
 			c.SidebarTab = config.SidebarFiles
 		}
 	})
@@ -640,6 +667,18 @@ func (w *WindowController) triggerPostFirstFrameInit(cfg config.Config) {
 			w.CheckForUpdatesAsync(true)
 		})
 	}
+
+	// 4. 若用户此前已注册旧版 Windows 右键菜单，后台静默补齐 .pdf 关联与「打开方式」并刷新状态
+	go func() {
+		_ = w.Guard.Run("integration", func() {
+			_ = integration.SyncPDFContextMenuIfInstalled()
+		})
+		installed := integration.IsContextMenuInstalled()
+		w.runOnUI(func() {
+			w.ctxMenuInstalled = installed
+			w.ctxMenuChecked = true
+		})
+	}()
 }
 
 // OpenFolderAndFirstDoc 切换工作区文件夹，并在当前窗口原地打开目录下的 README.md 或首个文档。
@@ -655,13 +694,14 @@ func (w *WindowController) OpenFolderAndFirstDoc(dir string) {
 	w.notify("已切换工作区", filepath.Base(dir), "success")
 }
 
-// PickFirstMarkdown 在目录中优先选择 README.md，其次选择首个支持的文档文件。
+// PickFirstMarkdown 在目录中优先选择 README.md，其次选择首个非 PDF 文档，若仅含 PDF 则回退至首个 PDF。
 func PickFirstMarkdown(dir string) string {
 	entries, err := workspace.ListDir(dir)
 	if err != nil {
 		return ""
 	}
-	fallback := ""
+	docFallback := ""
+	pdfFallback := ""
 	for _, e := range entries {
 		if e.IsDir {
 			continue
@@ -669,11 +709,20 @@ func PickFirstMarkdown(dir string) string {
 		if strings.EqualFold(e.Name, "README.md") {
 			return e.Path
 		}
-		if fallback == "" {
-			fallback = e.Path
+		if workspace.IsPDFFile(e.Path) {
+			if pdfFallback == "" {
+				pdfFallback = e.Path
+			}
+			continue
+		}
+		if docFallback == "" {
+			docFallback = e.Path
 		}
 	}
-	return fallback
+	if docFallback != "" {
+		return docFallback
+	}
+	return pdfFallback
 }
 
 // OpenFileInPlace 在当前同一窗口内打开文档（绝不弹出新编辑器窗口）：
@@ -699,7 +748,7 @@ func (w *WindowController) NewDocumentInPlace() {
 		newTab.needFocus = true
 		pane.Tabs = append(pane.Tabs, newTab)
 		pane.ActiveIdx = len(pane.Tabs) - 1
-	} else if curTab != nil && curTab.Host != nil && !w.isHostShared(curTab.Host, curTab) {
+	} else if curTab != nil && !curTab.IsPDF && curTab.Host != nil && !w.isHostShared(curTab.Host, curTab) {
 		curTab.Host.NewUntitled("", "Untitled.md")
 		w.replaceTabContent(curTab, "", "document.md")
 	} else {
@@ -711,6 +760,7 @@ func (w *WindowController) NewDocumentInPlace() {
 			pane.Tabs = []*EditorTab{newTab}
 			pane.ActiveIdx = 0
 		} else {
+			w.closeTabPDFIfUnused(curTab)
 			pane.Tabs[pane.ActiveIdx] = newTab
 		}
 	}
@@ -752,9 +802,41 @@ func (w *WindowController) View(c *ui.Context) {
 
 	w.ensureAssetsLoaded(cfg)
 	theme, spec := ApplyTheme(c, cfg)
-	if w.Win != nil && string(cfg.Theme) != w.lastWinBgTheme {
-		w.lastWinBgTheme = string(cfg.Theme)
-		_ = w.Win.SetBackgroundColor(themes.WindowBackgroundCSS(string(cfg.Theme)))
+	wantVibrant := cfg.GlassEffect && !c.Preferences().ReduceTransparency
+	if w.Win != nil && (!w.lastVibrancySet || w.lastVibrancyOn != wantVibrant) {
+		w.lastVibrancySet = true
+		w.lastVibrancyOn = wantVibrant
+		if wantVibrant {
+			w.Win.SetVibrancy(mygo.VibrancyGlass)
+		} else {
+			w.Win.SetVibrancy(mygo.VibrancyNone)
+		}
+	}
+	vibrant := wantVibrant && c.Vibrancy()
+	w.lastVibrant = vibrant
+	if w.Win != nil {
+		wantSrc := mygo.ThemeSystem
+		if cfg.Theme != config.ThemeSystem || (cfg.PaperTone != "" && cfg.PaperTone != "auto") {
+			if spec.Dark {
+				wantSrc = mygo.ThemeDark
+			} else {
+				wantSrc = mygo.ThemeLight
+			}
+		}
+		if wantSrc != w.lastThemeSrc {
+			w.lastThemeSrc = wantSrc
+			mygo.Theme.SetSource(wantSrc)
+		}
+	}
+	if vibrant {
+		c.Root().Background(ui.Transparent)
+	} else {
+		c.Root().Background(theme.Background)
+	}
+	winBgKey := string(cfg.Theme) + "|" + cfg.PaperTone
+	if w.Win != nil && winBgKey != w.lastWinBgTheme {
+		w.lastWinBgTheme = winBgKey
+		_ = w.Win.SetBackgroundColor(themes.WindowBackgroundCSSWithTone(string(cfg.Theme), cfg.PaperTone))
 	}
 
 	if w.pendingNotice != nil {
@@ -789,12 +871,26 @@ func (w *WindowController) View(c *ui.Context) {
 	showStatusBar := cfg.ShowStatusBar && !cfg.ZenMode
 	immersivePaper := (cfg.ZenMode || !showSidebar) && w.SplitMode == SplitNone
 
-	ui.Column(c).Fill().Background(theme.Background).Children(func() {
+	var centerAreaW float32
+	rootCol := ui.Column(c).Fill()
+	if !vibrant {
+		if cfg.GlassEffect {
+			rootCol.Background(spec.CanvasBg)
+		} else {
+			rootCol.Background(theme.Background)
+		}
+	}
+	rootCol.Children(func() {
 		w.renderConflictBanner(c)
 
 		mainRow := ui.Row(c.Key("main-workspace-row")).Grow(1).FillWidth()
+		if cfg.GlassEffect {
+			mainRow.Padding(8)
+		}
 		mainRowW := mainRow.LayoutBounds().W
+		var usedSidebarW float32
 		mainRow.Children(func() {
+			w.sidebarHasFocus = false
 			if showSidebar {
 				sidebarW := cfg.SidebarWidth
 				if w.sidebarDragActive && w.sidebarWidthLive > 0 {
@@ -805,9 +901,16 @@ func (w *WindowController) View(c *ui.Context) {
 				} else if sidebarW > 440 {
 					sidebarW = 440
 				}
-				ui.Column(c.Key("sidebar-drawer")).Width(sidebarW).FillHeight().Shrink(0).
-					Background(theme.Surface).BorderWidth(0, 1, 0, 0).BorderColor(theme.Border).
-					Clip().Transition(uianim.DrawerSlideLeft()).Children(func() {
+				usedSidebarW = sidebarW + 6
+				sbDrawer := ui.Column(c.Key("sidebar-drawer")).Width(sidebarW).FillHeight().Shrink(0).
+					Clip().Transition(uianim.DrawerSlideLeft())
+				if cfg.GlassEffect {
+					liquidglass.ApplyAcrylicDrawer(sbDrawer, theme, vibrant, 16)
+				} else {
+					sbDrawer.Background(theme.Surface).BorderWidth(0, 1, 0, 0).BorderColor(theme.Border)
+				}
+				w.sidebarHasFocus = sbDrawer.FocusWithin()
+				sbDrawer.Children(func() {
 					w.Guard.RenderUI(c, "sidebar", func() {
 						if w.TestHookBeforeSidebar != nil {
 							w.TestHookBeforeSidebar()
@@ -878,11 +981,55 @@ func (w *WindowController) View(c *ui.Context) {
 					}
 				})
 			}
-			ui.Box(c.Key("main-editor-area")).Grow(1).MinWidth(0).FillHeight().Children(func() {
-				w.renderEditorArea(c, cfg, tb, cardShadow)
+			edAreaBox := ui.Box(c.Key("main-editor-area")).Grow(1).MinWidth(0).FillHeight()
+			outerPad := float32(0)
+			if cfg.GlassEffect {
+				outerPad = 16
+				edAreaBox.Radius(16).Background(theme.Background).
+					Border(1, liquidglass.HairlineBorder(theme.Dark)).
+					Shadow(0, 8, 26, -4, cardShadow).Clip()
+			}
+			centerAreaW = edAreaBox.LayoutBounds().W
+			if centerAreaW <= 0 && mainRowW > 0 {
+				usedAnnW := float32(0)
+				if cfg.ShowAnnotations && w.AnnotationPanelOpen && !cfg.ZenMode {
+					usedAnnW = w.effectiveAnnotationPanelWidth(cfg, mainRowW) + 6
+				}
+				centerAreaW = mainRowW - outerPad - usedSidebarW - usedAnnW
+			}
+			edAreaBox.Children(func() {
+				w.renderEditorArea(c, cfg, tb, cardShadow, centerAreaW)
+				if cfg.GlassEffect && showStatusBar {
+					w.Guard.RenderUI(c, "statusbar", func() {
+						w.renderStatusBar(c, cfg, immersivePaper, centerAreaW)
+					})
+				}
+				// 右上角悬浮查找替换浮层挂载于主编辑区内，避免覆盖右侧批注/PDF 抽屉
+				if w.Finding {
+					findTop := float32(48)
+					if cfg.GlassEffect {
+						findTop = 56
+					}
+					pane := w.activePane()
+					tab := w.activeTab()
+					if pane != nil && (len(pane.Tabs) > 1 || w.SplitMode != SplitNone) && !(tab != nil && tab.IsPDF) {
+						findTop = 74
+						if cfg.GlassEffect {
+							findTop = 96
+						}
+					}
+					w.Guard.RenderUI(c, "findbar", func() {
+						w.renderFloatingFindReplace(c, cfg, findTop)
+					})
+				}
+				// 点击底栏字数统计弹出的详细统计浮层挂载于主编辑区内，避开底栏与右侧抽屉
+				w.Guard.RenderUI(c, "stats", func() {
+					w.renderStatsPopover(c, cfg)
+				})
 			})
 
 			// 右侧论文批注与反向链接知识抽屉（当 ShowAnnotations 为 false 时一键彻底隐藏；左边界支持鼠标拖拽调宽、双击重置）
+			w.rightDrawerHasFocus = false
 			if cfg.ShowAnnotations && w.AnnotationPanelOpen && !cfg.ZenMode {
 				drawerW := w.effectiveAnnotationPanelWidth(cfg, mainRowW)
 				splitter := ui.Box(c.Key("annotation-drawer-splitter")).KeepFocus().
@@ -928,47 +1075,59 @@ func (w *WindowController) View(c *ui.Context) {
 				splitHovered := splitter.Hovered()
 				splitDragging := w.annDrawerDragActive
 				splitter.Draw(func(p *ui.Painter, r ui.Rect) {
-					lineCol := theme.Border
-					lineW := float32(1)
-					if splitDragging || splitHovered {
-						lineCol = theme.Accent.Alpha(0.85)
-						lineW = 2
+					if !cfg.GlassEffect {
+						lineCol := theme.Border
+						lineW := float32(1)
+						if splitDragging || splitHovered {
+							lineCol = theme.Accent.Alpha(0.85)
+							lineW = 2
+						}
+						cx := r.X + (r.W-lineW)*0.5
+						p.Fill(ui.Rect{X: cx, Y: r.Y, W: lineW, H: r.H}, lineCol, 0)
+					} else if splitDragging || splitHovered {
+						cx := r.X + (r.W-2)*0.5
+						p.Fill(ui.Rect{X: cx, Y: r.Y, W: 2, H: r.H}, theme.Accent.Alpha(0.85), 0)
 					}
-					cx := r.X + (r.W-lineW)*0.5
-					p.Fill(ui.Rect{X: cx, Y: r.Y, W: lineW, H: r.H}, lineCol, 0)
 					if splitDragging || splitHovered {
-						pillH := float32(32)
-						if pillH > r.H*0.5 {
-							pillH = r.H * 0.5
+						pillH := float32(36)
+						if pillH > r.H*0.28 {
+							pillH = r.H * 0.28
 						}
 						py := r.Y + (r.H-pillH)*0.5
-						p.Fill(ui.Rect{X: r.X + (r.W-4)*0.5, Y: py, W: 4, H: pillH}, theme.Accent.Alpha(0.9), 2)
+						p.Fill(ui.Rect{X: r.X + (r.W-3)*0.5, Y: py, W: 3, H: pillH}, theme.Accent.Alpha(0.92), 1.5)
 					}
 				})
 				w.renderAnnotationPanel(c, cfg, spec, EditorTheme(spec, theme), cardShadow, drawerW)
 			}
 		})
 
-		if showStatusBar {
+		if !cfg.GlassEffect && showStatusBar {
 			w.Guard.RenderUI(c, "statusbar", func() {
-				w.renderStatusBar(c, cfg, immersivePaper)
+				w.renderStatusBar(c, cfg, immersivePaper, centerAreaW)
 			})
 		}
 	})
 
-	// 右上角悬浮查找替换浮层（不引发工作区任何布局跳动）
-	if w.Finding {
-		findTop := float32(46)
-		if !immersivePaper {
-			findTop = 54
+	// 禅模式下在右下角提供轻盈退出胶囊，防止用户迷失找不到侧边栏/底栏控制入口
+	if cfg.ZenMode {
+		exitPill := ui.Button(c.Key("zen-exit-pill"), i18n.T("退出禅模式 (F11)", "Exit Zen Mode (F11)")).
+			Absolute().Right(18).Bottom(16).FontSize(11.5).Padding(5, 11).Radius(999).
+			TextColor(theme.TextMuted)
+		if cfg.GlassEffect {
+			liquidglass.ApplyInteractive(c, "zen-exit-pill", exitPill, theme, liquidglass.KindCapsule, 999).TextColor(theme.Text)
+		} else {
+			exitPill.Background(theme.Surface.Alpha(0.92)).Border(1, theme.Border).Shadow(0, 4, 14, 0, cardShadow)
 		}
-		w.Guard.RenderUI(c, "findbar", func() {
-			w.renderFloatingFindReplace(c, cfg, findTop)
-		})
+		if exitPill.Hovered() {
+			if !cfg.GlassEffect {
+				exitPill.Background(theme.Surface)
+			}
+			exitPill.Border(1, theme.Accent.Alpha(0.55)).TextColor(theme.Accent)
+		}
+		if exitPill.Clicked() {
+			w.ToggleZenMode()
+		}
 	}
-
-	// 点击底栏字数统计弹出的详细统计浮层
-	w.renderStatsPopover(c, cfg)
 
 	// 点击渲染态图片弹出的窗口内居中大图灯箱
 	w.renderImageLightbox(c, cfg)
@@ -984,6 +1143,7 @@ func (w *WindowController) View(c *ui.Context) {
 	})
 
 	w.Guard.RenderUI(c, "palette", func() {
+		w.Palette.GlassEffect = cfg.GlassEffect
 		w.Palette.View(c, w.paletteItems)
 	})
 
@@ -994,6 +1154,8 @@ func (w *WindowController) View(c *ui.Context) {
 	w.Guard.RenderUI(c, "updater", func() {
 		w.renderUpdateDialog(c, cfg)
 	})
+
+	w.renderToastViewport(c, cfg, theme, cardShadow)
 
 	// 首帧构建完毕后再触发异步目录浅扫、配置异步落盘与延迟插件初始化，严格保证首屏零阻塞
 	w.ensureWorkspaceLoaded(cfg)
@@ -1085,13 +1247,16 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 		return
 	}
 
+	activeTab := w.activeTab()
+	isPDFTab := activeTab != nil && activeTab.IsPDF && activeTab.PDF != nil
+
 	// Ctrl+Alt+H 一键隐藏 / 显示全部论文高亮与批注
 	if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyH) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Alt, ui.KeyH)) {
 		w.ToggleShowAnnotations()
 		return
 	}
-	// Ctrl+Alt+M 对当前选中段落/公式/代码块添加高亮与富文本 Markdown 批注
-	if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyM) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Alt, ui.KeyM)) {
+	// Ctrl+Alt+M 对当前选中段落/公式/代码块添加高亮与富文本 Markdown 批注（仅 Markdown 标签）
+	if !isPDFTab && (c.Shortcut(ui.Cmd|ui.Alt, ui.KeyM) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Alt, ui.KeyM))) {
 		w.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, true)
 		return
 	}
@@ -1101,17 +1266,17 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 		w.OpenQuickOpenPalette()
 		return
 	}
-	// Ctrl+/ 一键切换「即时渲染 ↔ 纯 Markdown 源码视图」
-	if c.Shortcut(ui.Cmd, ui.KeySlash) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeySlash)) {
+	// Ctrl+/ 一键切换「即时渲染 ↔ 纯 Markdown 源码视图」（仅 Markdown 标签）
+	if !isPDFTab && (c.Shortcut(ui.Cmd, ui.KeySlash) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeySlash))) {
 		w.ToggleSourceMode()
 		return
 	}
-	// F11 或 Ctrl+Shift+Z 切换禅模式 / 专注无界纸面
-	if c.Shortcut(0, ui.KeyF11) || c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ)) {
+	// F11 切换禅模式（避免 Ctrl+Shift+Z 与通用重做快捷键冲突导致误触隐藏全部界面栏）
+	if c.Shortcut(0, ui.KeyF11) {
 		w.ToggleZenMode()
 		return
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyH) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyH)) {
+	if !isPDFTab && (c.Shortcut(ui.Cmd, ui.KeyH) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyH))) {
 		w.openFindOverlay(true)
 		return
 	}
@@ -1168,15 +1333,48 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyF) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyF)) {
+		if isPDFTab {
+			w.updateConfig(func(x *config.Config) {
+				x.ZenMode = false
+				x.ShowSidebar = true
+				x.SidebarTab = config.SidebarSearch
+			})
+			w.Sidebar.FocusPDFSearch()
+			return
+		}
 		w.openFindOverlay(false)
 		return
 	}
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyS) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyS)) {
+		if isPDFTab {
+			w.SavePDFWithAnnotations(activeTab)
+			return
+		}
 		w.SaveAsDialog()
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyS) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyS)) {
+		if isPDFTab {
+			w.savePDFSidecarAsync(activeTab.PDF.Path, activeTab.PDF.Annot, true)
+			return
+		}
 		w.SaveCurrentOrSaveAs()
+		return
+	}
+	if isPDFTab {
+		blockPlain := w.pdfEditingAnnID != "" ||
+			activeTab.PDF.IsEditingText() ||
+			w.sidebarHasFocus ||
+			w.rightDrawerHasFocus ||
+			w.Palette.Open ||
+			w.Settings.Open ||
+			w.QuickFinderOpen ||
+			w.Finding ||
+			w.Sidebar.InlineMode != sidebar.InlineNone
+		_ = w.Guard.Run("pdf", func() {
+			_ = activeTab.PDF.HandleShortcuts(c, blockPlain)
+		})
+		return
 	}
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyE) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyE)) {
 		w.ExportHTMLDialog()
@@ -1504,7 +1702,8 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 		totalLines = w.Editor.Buffer.LineCount()
 	}
 	wsRoots := w.activeWorkspaceRoots(cfg)
-	w.Sidebar.View(c, sidebar.Props{
+	props := sidebar.Props{
+		GlassMode:          cfg.GlassEffect,
 		ActiveTab:          cfg.SidebarTab,
 		Headings:           w.cachedHeadings,
 		CurrentLine:        w.Editor.CursorPos().Line,
@@ -1585,13 +1784,62 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 		OnRenamePath: func(oldPath, newName string) {
 			_ = w.RenamePathInWorkspace(oldPath, newName)
 		},
-		OnDeletePath: w.ConfirmDeletePathInWorkspace,
+		OnDeletePath:  w.ConfirmDeletePathInWorkspace,
 		OnRevealPath:  w.revealPath,
 		OnOpenDefault: w.openWithDefaultApp,
-	})
+	}
+
+	if tab := w.activeTab(); tab != nil && tab.IsPDF && tab.PDF != nil {
+		ts := tab.PDF
+		props.IsPDF = true
+		props.PDFPageCount = ts.PageCount()
+		props.PDFCurrentPage = ts.ActivePageIdx
+		props.PDFPaperDark = ts.PaperFilter == pdfannot.PaperDarkPaper
+		props.PDFBookmarks = ts.Bookmarks
+		props.PDFSearchQuery = ts.SearchQuery
+		props.PDFSearchHits = ts.CurrentSearchHits()
+
+		if cfg.ShowSidebar && cfg.SidebarTab == config.SidebarOutline {
+			annCounts := make(map[string]int, len(ts.Annot.Items))
+			for _, it := range ts.Annot.Items {
+				if it.Type == pdfannot.AnnInk && strings.TrimSpace(it.Body) == "" {
+					continue
+				}
+				annCounts[it.PageUID]++
+			}
+			thumbs := make([]sidebar.PDFThumbInfo, len(ts.Annot.PageEdits))
+			for i, op := range ts.Annot.PageEdits {
+				thumbs[i] = sidebar.PDFThumbInfo{
+					PageIndex:  i,
+					PageNum:    i + 1,
+					AnnCount:   annCounts[op.PageUID],
+					Rotation:   op.Rotation,
+					IsNotePage: op.SourcePage < 0,
+				}
+			}
+			props.PDFThumbs = thumbs
+		}
+		props.OnRenderPDFThumb = ts.RenderThumbnailImage
+		props.OnPDFMapSourcePage = ts.LogicalIndexOfSourcePage
+		props.OnPDFJumpPage = ts.JumpToPage
+		props.OnPDFRotatePage = ts.RotatePage
+		props.OnPDFInsertNotePage = func(afterIdx int) { ts.InsertNotePageAfter(afterIdx) }
+		props.OnPDFDeletePage = func(idx int) { ts.DeleteNotePage(idx) }
+		props.OnPDFSearchChange = ts.RunSearch
+		props.OnPDFJumpSearchHit = func(h pdfengine.SearchHit) {
+			for i, op := range ts.Annot.PageEdits {
+				if op.SourcePage == h.PageIndex {
+					ts.JumpToPage(i)
+					return
+				}
+			}
+		}
+	}
+
+	w.Sidebar.View(c, props)
 }
 
-func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, immersivePaper bool) {
+func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, immersivePaper bool, centerAreaW float32) {
 	t := c.Theme()
 	pos := w.Editor.CursorPos()
 	fs := float32(cfg.UIFontSize) - 1
@@ -1599,44 +1847,61 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 		fs = 10.5
 	}
 
-	docName := "Untitled"
+	availW := centerAreaW - 24
+	if !cfg.GlassEffect || centerAreaW <= 0 {
+		availW = 900
+	}
+	compact := cfg.GlassEffect && availW < 720
+	iconOnly := cfg.GlassEffect && availW < 560
+	ultraNarrow := cfg.GlassEffect && availW < 420
+
+	activeTab := w.activeTab()
+	isPDF := activeTab != nil && activeTab.IsPDF && activeTab.PDF != nil
+
 	saveStatus := i18n.T("草稿", "Draft")
-	dotCol := t.TextMuted.Alpha(0.55)
+	saveStatusShort := i18n.T("草稿", "Draft")
+	dotCol := t.TextMuted
 	if w.Host != nil {
 		st := w.Host.State()
-		if st.Name != "" {
-			docName = st.Name
-		}
 		switch {
+		case isPDF:
+			saveStatus = i18n.T("批注伴生同步", "Annotations Synced")
+			saveStatusShort = i18n.T("已同步", "Synced")
+			dotCol = t.Success
 		case st.Path == "":
 			if st.Edited {
-				saveStatus = i18n.T("草稿 · Hot Exit 保护中", "Draft · Hot Exit Protected")
+				saveStatus = i18n.T("草稿 · Hot Exit", "Draft · Hot Exit")
+				saveStatusShort = i18n.T("草稿", "Draft")
 				dotCol = t.Accent
 			}
 		case st.ReadOnly:
 			saveStatus = i18n.T("只读", "Read-Only")
+			saveStatusShort = i18n.T("只读", "Read-Only")
 			dotCol = t.Warning
 		case st.Edited:
-			saveStatus = i18n.T("未保存 · Hot Exit 保护中", "Unsaved · Hot Exit Protected")
+			saveStatus = i18n.T("未保存 · Hot Exit", "Unsaved · Hot Exit")
+			saveStatusShort = i18n.T("未保存", "Unsaved")
 			dotCol = t.Accent
 		default:
 			saveStatus = i18n.T("已自动保存", "Saved")
+			saveStatusShort = i18n.T("已保存", "Saved")
 			dotCol = t.Success
 		}
 	}
 
-	barH := max(27, fs+15)
-	barBg := t.Surface
-	if immersivePaper {
-		barBg = t.Background
+	btnRadius := float32(6)
+	if cfg.GlassEffect {
+		btnRadius = 999
 	}
-	bar := ui.Row(c.Key("bottom-statusbar")).Height(barH).FillWidth().Padding(0, 10).Gap(5).AlignItems(ui.Center).
-		Background(barBg).BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.85))
 
-	bar.Children(func() {
-		// 1. 左区（遵循空间映射直觉：仅放置控制左侧边栏、全局设置、命令面板的开关 + 呼吸保存状态）
-		sideBtn := ui.Button(c.Key("sb-sidebar"), "").Label(i18n.T("切换侧边栏 (Ctrl+Shift+L)", "Toggle Sidebar (Ctrl+Shift+L)")).Padding(3, 6).Radius(6).
-			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+	renderLeftControls := func() {
+		// 1. 左区（遵循空间映射直觉：控制左侧边栏、全局设置、命令面板开关 + 呼吸保存状态）
+		iconPadH := float32(7)
+		if iconOnly {
+			iconPadH = 5
+		}
+		sideBtn := ui.Button(c.Key("sb-sidebar"), "").Label(i18n.T("切换侧边栏 (Ctrl+Shift+L)", "Toggle Sidebar (Ctrl+Shift+L)")).Padding(4, iconPadH).Radius(btnRadius).
+			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
 		if cfg.ShowSidebar {
 			sideBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
 		} else if sideBtn.Hovered() {
@@ -1649,8 +1914,8 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			w.ToggleSidebar()
 		}
 
-		setBtn := ui.Button(c.Key("sb-settings"), "").Label(i18n.T("可视化设置画面 (Ctrl+,)", "Settings (Ctrl+,)")).Padding(3, 6).Radius(6).
-			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+		setBtn := ui.Button(c.Key("sb-settings"), "").Label(i18n.T("可视化设置画面 (Ctrl+,)", "Settings (Ctrl+,)")).Padding(4, iconPadH).Radius(btnRadius).
+			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
 		if w.Settings.Open {
 			setBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
 		} else if setBtn.Hovered() {
@@ -1664,8 +1929,8 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			w.Settings.Toggle()
 		}
 
-		cmdBtn := ui.Button(c.Key("sb-palette"), "").Label(i18n.T("Quick Pick 命令面板 (Ctrl+Shift+P)", "Command Palette (Ctrl+Shift+P)")).Padding(3, 6).Radius(6).
-			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+		cmdBtn := ui.Button(c.Key("sb-palette"), "").Label(i18n.T("Quick Pick 命令面板 (Ctrl+Shift+P)", "Command Palette (Ctrl+Shift+P)")).Padding(4, iconPadH).Radius(btnRadius).
+			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
 		if cmdBtn.Hovered() {
 			cmdBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
 		}
@@ -1677,18 +1942,26 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			w.Palette.Toggle()
 		}
 
-		ui.Box(c).Width(1).Height(12).Background(t.Border.Alpha(0.8)).Margin(0, 2)
+		ui.Box(c).Width(1).Height(12).Background(t.Border.Alpha(0.8)).Margin(0, 2).Shrink(0)
 
-		// 安静的保存状态呼吸微点 + 当前文档名
-		ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(0, 4).Children(func() {
-			ui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
-			ui.Text(c, docName).FontSize(fs).TextColor(t.TextMuted.Alpha(0.9)).SingleLine()
-			ui.Text(c, "·").FontSize(fs).TextColor(t.TextMuted.Alpha(0.45))
-			ui.Text(c, saveStatus).FontSize(fs - 0.5).TextColor(t.TextMuted.Alpha(0.78)).SingleLine()
+		// 安静的保存状态呼吸微点 + 自适应状态标签
+		statusPadH := float32(4)
+		if iconOnly {
+			statusPadH = 2
+		}
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(0, statusPadH).Tooltip(saveStatus).Shrink(0).Children(func() {
+			ui.Box(c).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
+			if !iconOnly {
+				lbl := saveStatus
+				if compact {
+					lbl = saveStatusShort
+				}
+				ui.Text(c, lbl).FontSize(fs - 0.3).TextColor(t.TextMuted).SingleLine()
+			}
 		})
+	}
 
-		ui.Box(c).Grow(1)
-
+	renderRightControls := func() {
 		// 2. 右区（更新提醒胶囊 + 文档度量 + 聚焦/源码视图切换 + 正对上方右侧抽屉的合体批注胶囊）
 		if showUpd, updSnap := w.shouldShowUpdatePill(cfg); showUpd {
 			pillLabel := ""
@@ -1706,82 +1979,180 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 				updBtn := ui.Button(c.Key("sb-update-pill"), "").
 					Label(i18n.T("点击查看更新说明并一键安装", "Click to view release notes and install update")).
 					FontSize(fs - 0.5).Padding(2, 8).Radius(999).Border(1, t.Accent.Alpha(0.35)).
-					Background(t.Accent.Alpha(0.13)).TextColor(t.Accent).Children(func() {
+					Background(t.Accent.Alpha(0.13)).TextColor(t.Accent).Shrink(0).Children(func() {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, icons.Update).FontSize(fs)
-						ui.Text(c, pillLabel).FontSize(fs - 0.5).Bold()
+						ui.Text(c, pillLabel).FontSize(fs - 0.5).Bold().SingleLine()
 					})
 				})
 				if updBtn.Clicked() {
 					w.OpenUpdateDialog()
 				}
-				ui.Text(c, "·").FontSize(fs).TextColor(t.TextMuted.Alpha(0.5))
+				if !iconOnly {
+					ui.Text(c, "·").FontSize(fs).TextColor(t.TextMuted.Alpha(0.5))
+				}
 			}
 		}
 
 		if unhealthy := w.Guard.UnhealthyCount(); unhealthy > 0 {
 			if ui.Button(c.Key("sb-health-warn"), i18n.Tf("⚠ %d 模块降级", "⚠ %d Degraded", unhealthy)).
 				FontSize(fs).Padding(2, 8).Radius(999).Border(0, ui.Transparent).
-				Background(t.Danger.Alpha(0.12)).TextColor(t.Danger).Clicked() {
+				Background(t.Danger.Alpha(0.12)).TextColor(t.Danger).Shrink(0).Clicked() {
 				w.Settings.OpenTab(settingsview.TabHealth)
 			}
-			ui.Text(c, "·").FontSize(fs).TextColor(t.TextMuted.Alpha(0.5))
-		}
-
-		focusBtn := ui.Button(c.Key("sb-focus-mode"), i18n.T("聚焦", "Focus")).Label(i18n.T("切换当前段落聚焦模式 (Focus Mode)", "Toggle Focus Mode")).
-			FontSize(fs - 0.5).Padding(2, 6).Radius(6).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-		if cfg.FocusMode {
-			focusBtn.Background(t.Accent.Alpha(0.13)).TextColor(t.Accent).Bold()
-		} else if focusBtn.Hovered() {
-			focusBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
-		}
-		if focusBtn.Clicked() {
-			w.updateConfig(func(x *config.Config) { x.FocusMode = !x.FocusMode })
-		}
-
-		srcMode := !cfg.EnableLivePreview
-		srcBtn := ui.Button(c.Key("sb-source-mode"), "").Label(i18n.T("切换纯 Markdown 源码视图 (Ctrl+/)", "Toggle Markdown Source View (Ctrl+/)")).Padding(3, 6).Radius(6).
-			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-		if srcMode {
-			srcBtn.Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
-		} else if srcBtn.Hovered() {
-			srcBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
-		}
-		srcBtn.Children(func() {
-			ui.Icon(c, icons.CodeSource).FontSize(fs + 1.5)
-		})
-		if srcBtn.Clicked() {
-			w.ToggleSourceMode()
-		}
-
-		ui.Text(c, i18n.Tf("行 %d, 列 %d", "Ln %d, Col %d", pos.Line+1, pos.Col+1)).FontSize(fs).TextColor(t.TextMuted).Padding(0, 3)
-
-		if cfg.EnableStats {
-			ui.Text(c, "·").FontSize(fs).TextColor(t.TextMuted.Alpha(0.5))
-			statBtn := ui.Button(c.Key("sb-stats-btn"), w.cachedStats.Summary()).
-				Label(i18n.T("点击查看详细字数与段落统计", "Click for detailed word and paragraph stats")).FontSize(fs).Padding(2, 7).Radius(6).
-				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-			if w.StatsPopoverOpen {
-				statBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
-			} else if statBtn.Hovered() {
-				statBtn.Background(t.Border.Alpha(0.4)).TextColor(t.Text)
-			}
-			if statBtn.Clicked() {
-				w.StatsPopoverOpen = !w.StatsPopoverOpen
+			if !iconOnly {
+				ui.Text(c, "·").FontSize(fs).TextColor(t.TextMuted.Alpha(0.5))
 			}
 		}
 
-		// 右下角合体式「[💬 批注 N | 👁]」双段胶囊（空间上与右侧批注/反向链接抽屉严格上下对齐）
 		noteCount := 0
-		if tab := w.activeTab(); tab != nil {
-			noteCount = len(tab.Notes)
+		if isPDF {
+			paperLbl := i18n.T("纸面：原纸", "Paper: Original")
+			switch pdfannot.NormalizePaperFilter(cfg.PDFPaperFilter) {
+			case pdfannot.PaperSepia:
+				paperLbl = i18n.T("纸面：护眼", "Paper: Sepia")
+			case pdfannot.PaperDarkPaper:
+				paperLbl = i18n.T("纸面：暗夜纸", "Paper: Dark")
+			}
+			if iconOnly {
+				paperLbl = i18n.T("纸面", "Paper")
+			}
+			paperBtn := ui.Button(c.Key("sb-pdf-paper"), paperLbl).FontSize(fs - 0.5).Padding(2, 7).Radius(btnRadius).
+				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
+			if paperBtn.Hovered() {
+				paperBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+			}
+			if paperBtn.Clicked() {
+				w.CyclePDFPaperFilter(activeTab)
+			}
+
+			pgLabel := i18n.Tf("第 %d / %d 页", "Page %d / %d", activeTab.PDF.ActivePageIdx+1, max(1, activeTab.PDF.PageCount()))
+			if compact {
+				pgLabel = fmt.Sprintf("%d/%d", activeTab.PDF.ActivePageIdx+1, max(1, activeTab.PDF.PageCount()))
+			}
+			pgBtn := ui.Button(c.Key("sb-pdf-page"), pgLabel).
+				Tooltip(i18n.T("点击跳转至下一页", "Click for next page")).
+				FontSize(fs - 0.2).Padding(2, 7).Radius(btnRadius).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
+			if pgBtn.Hovered() {
+				pgBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+			}
+			if pgBtn.Clicked() && activeTab.PDF.PageCount() > 0 {
+				activeTab.PDF.JumpToPage((activeTab.PDF.ActivePageIdx + 1) % activeTab.PDF.PageCount())
+			}
+
+			if !ultraNarrow {
+				ui.Text(c, fmt.Sprintf("%d%%", int(activeTab.PDF.Zoom*100+0.5))).FontSize(fs - 0.2).TextColor(t.TextMuted).Padding(0, 4).SingleLine()
+			}
+			noteCount = pdfMeaningfulNoteCount(activeTab.PDF.Annot.Items)
+		} else {
+			modeBtnPadH := float32(7)
+			if iconOnly {
+				modeBtnPadH = 5
+			}
+			focusBtn := ui.Button(c.Key("sb-focus-mode"), "").
+				Label(i18n.T("切换当前段落聚焦模式 (Focus Mode)", "Toggle Focus Mode")).
+				Tooltip(i18n.T("聚焦模式 (Focus Mode)", "Focus Mode")).
+				Padding(3, modeBtnPadH).Radius(btnRadius).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
+			if cfg.FocusMode {
+				focusBtn.Background(t.Accent.Alpha(0.13)).TextColor(t.Accent)
+			} else if focusBtn.Hovered() {
+				focusBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+			}
+			focusBtn.Children(func() {
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icons.FocusTarget).FontSize(fs + 0.5)
+					if !iconOnly {
+						lbl := ui.Text(c, i18n.T("聚焦", "Focus")).FontSize(fs - 0.4).SingleLine()
+						if cfg.FocusMode {
+							lbl.Bold()
+						}
+					}
+				})
+			})
+			if focusBtn.Clicked() {
+				w.updateConfig(func(x *config.Config) { x.FocusMode = !x.FocusMode })
+			}
+
+			srcMode := !cfg.EnableLivePreview
+			srcBtn := ui.Button(c.Key("sb-source-mode"), "").
+				Label(i18n.T("切换纯 Markdown 源码视图 (Ctrl+/)", "Toggle Markdown Source View (Ctrl+/)")).
+				Tooltip(i18n.T("纯 Markdown 源码视图 (Ctrl+/)", "Markdown Source View (Ctrl+/)")).
+				Padding(3, modeBtnPadH).Radius(btnRadius).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
+			if srcMode {
+				srcBtn.Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
+			} else if srcBtn.Hovered() {
+				srcBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+			}
+			srcBtn.Children(func() {
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icons.CodeSource).FontSize(fs + 0.5)
+					if !iconOnly {
+						lbl := ui.Text(c, i18n.T("源码", "Source")).FontSize(fs - 0.4).SingleLine()
+						if srcMode {
+							lbl.Bold()
+						}
+					}
+				})
+			})
+			if srcBtn.Clicked() {
+				w.ToggleSourceMode()
+			}
+
+			if !iconOnly {
+				cursorLbl := i18n.Tf("行 %d, 列 %d", "Ln %d, Col %d", pos.Line+1, pos.Col+1)
+				if compact {
+					cursorLbl = fmt.Sprintf("%d:%d", pos.Line+1, pos.Col+1)
+				}
+				ui.Text(c, cursorLbl).FontSize(fs).TextColor(t.TextMuted).Padding(0, 3).SingleLine()
+			}
+
+			if cfg.EnableStats && !ultraNarrow {
+				if !iconOnly {
+					ui.Text(c, "·").FontSize(fs).TextColor(t.TextMuted.Alpha(0.5))
+				}
+				statsLbl := w.cachedStats.Summary()
+				if compact {
+					statsLbl = i18n.Tf("%d 词", "%d w", w.cachedStats.Words)
+				}
+				statBtn := ui.Button(c.Key("sb-stats-btn"), statsLbl).
+					Label(i18n.T("点击查看详细字数与段落统计", "Click for detailed word and paragraph stats")).
+					Tooltip(w.cachedStats.Summary()).
+					FontSize(fs).Padding(2, 6).Radius(btnRadius).
+					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
+				if w.StatsPopoverOpen {
+					statBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
+				} else if statBtn.Hovered() {
+					statBtn.Background(t.Border.Alpha(0.4)).TextColor(t.Text)
+				}
+				if statBtn.Clicked() {
+					w.StatsPopoverOpen = !w.StatsPopoverOpen
+				}
+			}
+
+			// 右下角合体式「[💬 批注 N | 👁]」双段胶囊（空间上与右侧批注/反向链接抽屉严格上下对齐）
+			if activeTab != nil {
+				noteCount = len(activeTab.Notes)
+			}
 		}
 		annLabel := i18n.T("批注", "Notes")
 		if noteCount > 0 {
 			annLabel = i18n.Tf("批注 %d", "Notes %d", noteCount)
 		}
-		ui.Row(c.Key("sb-ann-split-pill")).Height(21).AlignItems(ui.Center).
-			Radius(6).Background(t.Background.Alpha(0.65)).Border(1, t.Border.Alpha(0.85)).Clip().Children(func() {
+		if iconOnly {
+			if noteCount > 0 {
+				annLabel = fmt.Sprintf("%d", noteCount)
+			} else {
+				annLabel = ""
+			}
+		}
+		pillBg := t.Background.Alpha(0.65)
+		pillBorder := t.Border.Alpha(0.85)
+		if cfg.GlassEffect {
+			pillBg = liquidglass.FillSubtle(t.Dark)
+			pillBorder = liquidglass.HairlineBorder(t.Dark)
+		}
+		ui.Row(c.Key("sb-ann-split-pill")).Height(23).AlignItems(ui.Center).Shrink(0).
+			Radius(btnRadius).Background(pillBg).Border(1, pillBorder).Clip().Children(func() {
 			annBtn := ui.Button(c.Key("sb-ann-panel"), "").
 				Label(i18n.T("打开 / 收起论文批注与反链栏（支持 Markdown / 公式 / 粘贴图片）", "Toggle Annotations & Backlinks Panel")).
 				FillHeight().Padding(0, 7).Radius(0).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
@@ -1793,14 +2164,16 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			annBtn.Children(func() {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, icons.Comment).FontSize(fs + 0.5)
-					ui.Text(c, annLabel).FontSize(fs - 0.2)
+					if annLabel != "" {
+						ui.Text(c, annLabel).FontSize(fs - 0.2).SingleLine()
+					}
 				})
 			})
 			if annBtn.Clicked() {
 				w.ToggleAnnotationPanel()
 			}
 
-			ui.Box(c).Width(1).Height(12).Background(t.Border.Alpha(0.85))
+			ui.Box(c).Width(1).Height(12).Background(pillBorder)
 
 			hideAnnTip := i18n.T("一键隐藏全部高亮与注释 (Ctrl+Alt+H)", "Hide all highlights & annotations (Ctrl+Alt+H)")
 			if !cfg.ShowAnnotations {
@@ -1809,7 +2182,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			hideAnnBtn := ui.Button(c.Key("sb-ann-hide"), "").Label(hideAnnTip).
 				FillHeight().Padding(0, 6).Radius(0).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
 			if !cfg.ShowAnnotations {
-				hideAnnBtn.Background(ui.Hex("#D97706").Alpha(0.15)).TextColor(ui.Hex("#D97706"))
+				hideAnnBtn.Background(t.Warning.Alpha(0.15)).TextColor(t.Warning)
 			} else if hideAnnBtn.Hovered() {
 				hideAnnBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
 			}
@@ -1819,7 +2192,9 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 						ui.Icon(c, icons.Eye).FontSize(fs + 0.5)
 					} else {
 						ui.Icon(c, icons.EyeOff).FontSize(fs + 0.5)
-						ui.Text(c, i18n.T("已隐藏注释", "Hidden")).FontSize(fs - 0.5)
+						if !iconOnly {
+							ui.Text(c, i18n.T("已隐藏注释", "Hidden")).FontSize(fs - 0.5).SingleLine()
+						}
 					}
 				})
 			})
@@ -1827,6 +2202,91 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 				w.ToggleShowAnnotations()
 			}
 		})
+	}
+
+	if cfg.GlassEffect {
+		padH := float32(8)
+		gap := float32(4)
+		if compact {
+			padH = 6
+			gap = 3
+		}
+		if iconOnly {
+			padH = 5
+			gap = 2
+		}
+		ui.Row(c.Key("bottom-statusbar")).Absolute().Left(12).Right(12).Bottom(10).
+			AlignItems(ui.Center).Gap(6).Clip().PassThrough().Children(func() {
+			leftCap := ui.Row(c.Key("sb-glass-left")).Height(32).Padding(0, padH).Gap(gap).AlignItems(ui.Center).MinWidth(0).Shrink(1)
+			liquidglass.ApplyInteractive(c, "sb-glass-left", leftCap, t, liquidglass.KindCapsule, 999).Children(renderLeftControls)
+			ui.Spacer(c).MinWidth(8).PassThrough()
+			rightCap := ui.Row(c.Key("sb-glass-right")).Height(32).Padding(0, padH).Gap(gap).AlignItems(ui.Center).MinWidth(0).Shrink(1)
+			liquidglass.ApplyInteractive(c, "sb-glass-right", rightCap, t, liquidglass.KindCapsule, 999).Children(renderRightControls)
+		})
+		return
+	}
+
+	barH := max(28, fs+16)
+	barBg := t.Surface
+	if immersivePaper {
+		barBg = t.Background
+	}
+	bar := ui.Row(c.Key("bottom-statusbar")).Height(barH).FillWidth().Padding(0, 10).Gap(5).AlignItems(ui.Center).
+		Background(barBg).BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.85))
+	bar.Children(func() {
+		renderLeftControls()
+		ui.Box(c).Grow(1)
+		renderRightControls()
+	})
+}
+
+func (w *WindowController) renderToastViewport(c *ui.Context, cfg config.Config, theme *ui.Theme, cardShadow ui.Color) {
+	bottomOffset := float32(42)
+	if cfg.GlassEffect {
+		bottomOffset = 56
+	}
+	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
+		viewport.Bottom(bottomOffset).AlignItems(ui.Center).Gap(8)
+		for _, ts := range toasts {
+			p := ui.ToastBase(c, ts)
+			dotCol := theme.Accent
+			switch ts.Type {
+			case "error":
+				dotCol = theme.Danger
+			case "success":
+				dotCol = theme.Success
+			case "warning":
+				dotCol = theme.Warning
+			}
+			root := p.Root.Row().AlignItems(ui.Center).Gap(10).Padding(10, 14).MaxWidth(520).TextColor(theme.Text)
+			if cfg.GlassEffect {
+				liquidglass.Apply(root, theme, liquidglass.KindStrong, 14)
+			} else {
+				root.Radius(10).
+					Background(theme.Surface).
+					Border(1, theme.Border).
+					Shadow(0, 6, 20, 0, cardShadow)
+			}
+			root.Children(func() {
+				ui.Box(c).Size(7, 7).Radius(4).Background(dotCol).Shrink(0)
+				ui.Column(c).Shrink(1).Gap(2).Children(func() {
+					ui.Text(c, ts.Title).FontSize(12.5).Bold()
+					if ts.Description != "" {
+						ui.Text(c, ts.Description).FontSize(11.5).TextColor(theme.TextMuted)
+					}
+				})
+				if ts.Action != "" {
+					p.ActionButton().Padding(4, 10).Radius(999).Background(theme.Accent.Alpha(0.14)).TextColor(theme.Accent).
+						Children(func() {
+							ui.Text(c, ts.Action).FontSize(11.5).Bold()
+						})
+				}
+				p.CloseButton().Label(i18n.T("关闭通知", "Close notification")).Size(22, 22).Radius(999).Center().
+					TextColor(theme.TextMuted).Children(func() {
+					ui.Icon(c, icons.Close).FontSize(12)
+				})
+			})
+		}
 	})
 }
 
@@ -1855,6 +2315,7 @@ func (w *WindowController) renderSettingsView(c *ui.Context, cfg config.Config) 
 		ContextMenuInstalled: w.ctxMenuInstalled,
 		Health:               w.Guard.Snapshot(),
 		UpdateSnapshot:       w.UpdateSnapshot(),
+		OnRequestUI:          w.requestUI,
 		OnUpdateConfig:       w.updateConfig,
 		OnUpdateConfigLive:   w.updateConfigLive,
 		OnCheckUpdates:       func() { w.CheckForUpdatesAsync(false) },
@@ -2021,6 +2482,77 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Keywords:  "theme typora github night newsprint vue lapis pixyll gothic whitey drake dark light nord catppuccin tokyo dracula vscode 主题 暗黑 亮色",
 			ValueText: curThemeName,
 			SubStep:   w.themePickerStep,
+		},
+		{
+			ID: "paper-tone", Category: i18n.T("主题", "Theme"), Title: i18n.T("切换纸张与文字明暗模式（跟随主题 / 亮色 / 暖纸 / 暗色）", "Paper & Text Mode (Auto / Light / Sepia / Dark)"),
+			Desc:      i18n.T("在保留当前主题强调色的基础上独立切换纸面与文字明暗", "Independently toggle light, sepia, or dark paper and ink while keeping accent color"),
+			Keywords:  "paper text tone light dark sepia mode 纸张 文字 亮色 暗色 暖纸 明暗",
+			ValueText: cfg.PaperTone,
+			SubStep: func() palette.Step {
+				return palette.Step{
+					Title: i18n.T("纸张与文字明暗模式", "Paper & Text Mode"),
+					Items: func() []palette.Item {
+						cur := w.currentConfig().PaperTone
+						opts := []struct{ id, title string }{
+							{"auto", i18n.T("跟随主题 (Auto)", "Follow Theme (Auto)")},
+							{"light", i18n.T("亮色纸面 (Light)", "Light Paper & Ink")},
+							{"sepia", i18n.T("护眼暖纸 (Sepia)", "Sepia Paper")},
+							{"dark", i18n.T("暗色纸面 (Dark)", "Dark Paper & Ink")},
+						}
+						out := make([]palette.Item, 0, len(opts))
+						for _, o := range opts {
+							opt := o
+							tag := ""
+							if cur == opt.id || (cur == "" && opt.id == "auto") {
+								tag = i18n.T("当前", "Active")
+							}
+							out = append(out, palette.Item{
+								ID: "paper-tone-" + opt.id, Title: opt.title, ValueText: tag,
+								Run: func() bool {
+									w.updateConfig(func(c *config.Config) { c.PaperTone = opt.id })
+									return false
+								},
+							})
+						}
+						return out
+					},
+				}
+			},
+		},
+		{
+			ID: "icon-tone", Category: i18n.T("主题", "Theme"), Title: i18n.T("切换文件图标明暗模式（跟随主题 / 亮色 / 暗色）", "Icon Theme Tone (Auto / Light / Dark)"),
+			Desc:      i18n.T("独立控制侧边栏与标签页文件图标适配亮色或暗色主题", "Independently choose light or dark variant for file and folder icons"),
+			Keywords:  "icon tone light dark theme 图标 明暗 亮色 暗色",
+			ValueText: cfg.IconTone,
+			SubStep: func() palette.Step {
+				return palette.Step{
+					Title: i18n.T("图标明暗模式", "Icon Tone"),
+					Items: func() []palette.Item {
+						cur := w.currentConfig().IconTone
+						opts := []struct{ id, title string }{
+							{"auto", i18n.T("跟随主题 (Auto)", "Follow Theme (Auto)")},
+							{"light", i18n.T("亮色图标 (Light)", "Light Icons")},
+							{"dark", i18n.T("暗色图标 (Dark)", "Dark Icons")},
+						}
+						out := make([]palette.Item, 0, len(opts))
+						for _, o := range opts {
+							opt := o
+							tag := ""
+							if cur == opt.id || (cur == "" && opt.id == "auto") {
+								tag = i18n.T("当前", "Active")
+							}
+							out = append(out, palette.Item{
+								ID: "icon-tone-" + opt.id, Title: opt.title, ValueText: tag,
+								Run: func() bool {
+									w.updateConfig(func(c *config.Config) { c.IconTone = opt.id })
+									return false
+								},
+							})
+						}
+						return out
+					},
+				}
+			},
 		},
 		{
 			ID: "import-vscode-theme", Category: i18n.T("主题", "Theme"), Title: i18n.T("导入 VS Code 配色主题 (.json)…", "Import VS Code Color Theme (.json)…"),
@@ -2340,9 +2872,9 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Run:       func() bool { w.updateConfig(func(c *config.Config) { c.ShowBacklinks = !c.ShowBacklinks }); return false },
 		},
 		{
-			ID: "context-menu-install", Category: i18n.T("系统", "System"), Title: i18n.T("注册右键菜单与「打开方式」（文件 / 文件夹）", "Register Windows Context Menu"),
-			Desc:      i18n.T("在 Windows 资源管理器右键文件或文件夹直接用 mdMygo 打开（无需管理员权限）", "Add \"Open with mdMygo\" to Windows Explorer (HKCU, no admin needed)"),
-			Keywords:  "explorer context menu right click open with 右键 打开方式 关联",
+			ID: "context-menu-install", Category: i18n.T("系统", "System"), Title: i18n.T("注册右键菜单与「打开方式」（文件 / PDF / 文件夹）", "Register Windows Context Menu (.md / .pdf / Folders)"),
+			Desc:      i18n.T("在 Windows 资源管理器右键 .md / .pdf 文件或文件夹直接用 mdMygo 打开（无需管理员权限）", "Add \"Open with mdMygo\" for .md, .pdf, and folders in Windows Explorer (HKCU, no admin needed)"),
+			Keywords:  "explorer context menu right click open with pdf 右键 打开方式 关联",
 			ValueText: ctxMenuTag,
 			Run:       func() bool { w.installContextMenuAsync(); return false },
 		},
@@ -2502,6 +3034,49 @@ func (w *WindowController) paletteItems() []palette.Item {
 		},
 	}
 
+	if activePDFTab := w.activeTab(); activePDFTab != nil && activePDFTab.IsPDF && activePDFTab.PDF != nil {
+		pdfTab := activePDFTab
+		items = append([]palette.Item{
+			{
+				ID: "pdf-export-annotated", Category: "PDF", Title: i18n.T("导出带 ISO 32000 批注的 PDF 副本", "Export Annotated PDF Copy"), Shortcut: "Ctrl+Shift+S",
+				Keywords: "pdf export save annot writeback 导出 保存 批注",
+				Run:      func() bool { w.SavePDFWithAnnotations(pdfTab); return false },
+			},
+			{
+				ID: "pdf-export-md", Category: "PDF", Title: i18n.T("导出 PDF 批注为 Markdown 读书笔记", "Export PDF Annotations as Markdown"),
+				Keywords: "pdf markdown notes export 读书笔记 导出",
+				Run:      func() bool { w.ExportPDFAnnotationsMarkdown(pdfTab); return false },
+			},
+			{
+				ID: "pdf-cycle-paper", Category: "PDF", Title: i18n.T("切换 PDF 纸面护眼滤镜（原纸 / 护眼 / 暗夜纸）", "Cycle PDF Paper Filter (Original / Sepia / Dark)"),
+				Keywords: "pdf paper sepia dark filter 纸面 护眼 暗夜",
+				Run:      func() bool { w.CyclePDFPaperFilter(pdfTab); return false },
+			},
+			{
+				ID: "pdf-toggle-spread", Category: "PDF", Title: i18n.T("切换 PDF 单页 / 双页视图", "Toggle PDF Single / Spread Layout"),
+				Keywords: "pdf single spread layout 单页 双页",
+				Run: func() bool {
+					if pdfTab.PDF.Layout == pdfview.LayoutSingle {
+						pdfTab.PDF.Layout = pdfview.LayoutSpread
+					} else {
+						pdfTab.PDF.Layout = pdfview.LayoutSingle
+					}
+					return false
+				},
+			},
+			{
+				ID: "pdf-insert-note-page", Category: "PDF", Title: i18n.T("在当前页后插入空白手写笔记页", "Insert Blank Note Page After Current Page"),
+				Keywords: "pdf insert note page scratchpad 插入 笔记页 空白页",
+				Run:      func() bool { pdfTab.PDF.InsertNotePageAfter(pdfTab.PDF.ActivePageIdx); return false },
+			},
+			{
+				ID: "pdf-rotate-page", Category: "PDF", Title: i18n.T("顺时针旋转当前 PDF 页面 90°", "Rotate Current PDF Page 90°"),
+				Keywords: "pdf rotate page 旋转",
+				Run:      func() bool { pdfTab.PDF.RotatePage(pdfTab.PDF.ActivePageIdx); return false },
+			},
+		}, items...)
+	}
+
 	// 动态注入全部已启用插件注册的命令，供 Ctrl+Shift+P 模糊搜索与一键执行
 	if w.Plugins != nil {
 		for _, pl := range w.Plugins.List() {
@@ -2576,7 +3151,7 @@ func (w *WindowController) themePickerStep() palette.Step {
 		Placeholder: i18n.T("搜索内置或已导入的 VS Code 主题名称…", "Search built-in or imported VS Code themes…"),
 		Items: func() []palette.Item {
 			cur := string(w.currentConfig().Theme)
-			themes.EnsureAllCustomThemesLoaded("")
+			themes.EnsureAllCustomThemesLoadedAsync(w.requestUI)
 			all := themes.AllSpecs()
 			out := make([]palette.Item, 0, len(all)+3)
 			sysTag := ""
@@ -2922,7 +3497,14 @@ func (w *WindowController) OpenScanVSCodeThemesPalette() {
 // --- 动作方法 ---
 
 func (w *WindowController) ToggleSidebar() {
-	w.updateConfig(func(c *config.Config) { c.ShowSidebar = !c.ShowSidebar })
+	w.updateConfig(func(c *config.Config) {
+		if c.ZenMode {
+			c.ZenMode = false
+			c.ShowSidebar = true
+			return
+		}
+		c.ShowSidebar = !c.ShowSidebar
+	})
 	w.ensureWorkspaceLoaded(w.currentConfig())
 }
 
@@ -3200,9 +3782,9 @@ func (w *WindowController) OpenFileDialog() {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent: w.window(),
-			Title:  i18n.T("选择本地 Markdown / 文本文件", "Open Markdown / Text File"),
+			Title:  i18n.T("选择本地 Markdown / PDF / 文本文件", "Open Markdown / PDF / Text File"),
 			Filters: []mygo.FileFilter{
-				{Name: i18n.T("Markdown / 文本", "Markdown / Text"), Extensions: []string{"md", "markdown", "mdown", "mkd", "txt", "json"}},
+				{Name: i18n.T("文档与 PDF", "Markdown / PDF / Text"), Extensions: []string{"md", "markdown", "mdown", "mkd", "txt", "pdf", "json"}},
 			},
 		})
 		if err != nil || len(paths) == 0 {
@@ -3990,21 +4572,26 @@ func (w *WindowController) notify(title, desc, kind string) {
 	w.pendingNotice = &noticeMsg{title: title, desc: desc, kind: kind}
 }
 
-func (w *WindowController) runOnUI(fn func()) {
+func (w *WindowController) requestUI() {
+	w.runOnUI(func() {})
+}
+
+func (w *WindowController) runOnUI(fn func()) bool {
 	// 在锁内同时快照 closed 与 Win，避免判空后被 DetachWindow 置 nil 引发空指针。
 	w.winMu.Lock()
 	closed, win := w.closed, w.Win
 	w.winMu.Unlock()
 	if closed {
-		return
+		return false
 	}
 	if win != nil {
 		win.Update(fn)
-		return
+		return true
 	}
 	if fn != nil {
 		fn()
 	}
+	return true
 }
 
 func isSubPath(root, target string) bool {

@@ -1406,6 +1406,7 @@ func htmlDetailsBlock(
 								BaseFontSize:      baseSize,
 								ThemeSpec:         themeSpec,
 								CompactBlankLines: false,
+								SubEditor:         true,
 								OnCopyText:        onCopy,
 								OnOpenLink:        onOpenLink,
 							})
@@ -1803,7 +1804,7 @@ func detectHTMLBlockquoteRange(b *editor.Buffer, first int) (items []quoteLineIt
 	}
 	inner := strings.TrimSpace(joined[openEnd+1 : closeStart])
 	if inner == "" {
-		return nil, first, false
+		return []quoteLineItem{{lineIdx: first, depth: 1, text: ""}}, endLine, true
 	}
 	for idx, rawLn := range strings.Split(inner, "\n") {
 		t := strings.TrimSpace(rawLn)
