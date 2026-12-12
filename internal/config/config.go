@@ -70,6 +70,8 @@ type ReadingShelfItem struct {
 	ScrollY      float64    `json:"scrollY,omitempty"`
 	Progress     int        `json:"progress,omitempty"`
 	LastReadUnix int64      `json:"lastReadUnix,omitempty"`
+	Page         int        `json:"page,omitempty"`
+	PageOffset   float64    `json:"pageOffset,omitempty"`
 }
 
 // SameFolderOpenMode 控制在同一个文件夹下打开其他文件时的行为。
@@ -116,6 +118,8 @@ type Config struct {
 	SidebarWidth         float32            `json:"sidebarWidth"`                // 左侧边栏宽度（DIP）
 	SidebarTab           SidebarTab         `json:"sidebarTab"`                  // 侧边栏默认页签（outline / files / search）
 	FileViewMode         FileViewMode       `json:"fileViewMode,omitempty"`      // 文件区视图模式（all / docs / readme）
+	CollapsedProjects    []string           `json:"collapsedProjects,omitempty"` // 左侧栏已折叠的项目路径列表
+	ShelfCollapsed       bool               `json:"shelfCollapsed,omitempty"`    // 左侧栏阅读架是否折叠
 	AnnotationPanelWidth float32            `json:"annotationPanelWidth"`        // 右侧批注/反链抽屉宽度（DIP，支持拖拽调节）
 	ShowStatusBar        bool               `json:"showStatusBar"`               // 是否显示底部状态栏
 	LastWorkspace        string             `json:"lastWorkspace"`               // 上次打开的文件夹路径
@@ -137,12 +141,15 @@ type Config struct {
 	ExportEmbedImages bool `json:"exportEmbedImages"` // 导出单文件 HTML 时将本地图片编码为 Base64 内嵌
 	ExportIncludeTOC  bool `json:"exportIncludeTOC"`  // 导出 HTML 时自动生成带锚点 id 的侧边悬浮目录
 	ShowBacklinks     bool `json:"showBacklinks"`     // 编辑器底部展示当前笔记的反向链接（Backlinks）
-	ShowAnnotations   bool `json:"showAnnotations"`   // 显示论文高亮、公式/代码评价与右侧富文本批注（支持 Ctrl+Alt+H 一键隐藏）
+	ShowAnnotations   bool   `json:"showAnnotations"`   // 显示论文高亮、公式/代码评价与右侧富文本批注（支持 Ctrl+Alt+H 一键隐藏）
+	AnnotationColor   string `json:"annotationColor,omitempty"` // 批注荧光笔记忆色：yellow / green / blue / pink / purple
 
 	// PDF 阅读、批注与手写编辑配置
 	PDFPaperFilter   string  `json:"pdfPaperFilter,omitempty"`   // PDF 纸面护眼滤镜：original / sepia / dark-paper
 	PDFDefaultZoom   float32 `json:"pdfDefaultZoom,omitempty"`   // PDF 默认缩放倍率（0.5 ~ 3.0）
 	PDFDefaultLayout string  `json:"pdfDefaultLayout,omitempty"` // PDF 默认页面布局：single / spread
+	PDFClickShowNote bool    `json:"pdfClickShowNote"`           // 点击 PDF 中已评注文本时就地弹出评注浮层（关闭则仅在右侧批注栏定位）
+	PDFToolbarScale  float32 `json:"pdfToolbarScale,omitempty"`  // PDF 悬浮工具条缩放比例（0.7 ~ 1.6）
 	PDFiumPath       string  `json:"pdfiumPath,omitempty"`       // 可选自定义 PDFium 动态库路径
 
 	// 模块容错特性开关
@@ -191,9 +198,12 @@ func Default() Config {
 		ExportIncludeTOC:   true,
 		ShowBacklinks:      true,
 		ShowAnnotations:    true,
+		AnnotationColor:    "yellow",
 		PDFPaperFilter:     "original",
 		PDFDefaultZoom:     1.0,
 		PDFDefaultLayout:   "single",
+		PDFClickShowNote:   true,
+		PDFToolbarScale:    1.0,
 		EnableLivePreview:  true,
 		EnableOutline:      true,
 		EnableStats:        true,
@@ -276,6 +286,7 @@ func (c *Config) Normalize() {
 	}
 	c.normalizeWorkspaces()
 	c.normalizeReadingShelf()
+	c.CollapsedProjects = normalizeStringList(c.CollapsedProjects, false)
 	switch c.SameFolderOpenMode {
 	case OpenModeTab, OpenModeReplace:
 	default:
@@ -313,6 +324,19 @@ func (c *Config) Normalize() {
 		c.PDFDefaultZoom = 0.5
 	} else if c.PDFDefaultZoom > 3.0 {
 		c.PDFDefaultZoom = 3.0
+	}
+	switch strings.ToLower(strings.TrimSpace(c.AnnotationColor)) {
+	case "yellow", "green", "blue", "pink", "purple":
+		c.AnnotationColor = strings.ToLower(strings.TrimSpace(c.AnnotationColor))
+	default:
+		c.AnnotationColor = "yellow"
+	}
+	if c.PDFToolbarScale <= 0 {
+		c.PDFToolbarScale = 1.0
+	} else if c.PDFToolbarScale < 0.7 {
+		c.PDFToolbarScale = 0.7
+	} else if c.PDFToolbarScale > 1.6 {
+		c.PDFToolbarScale = 1.6
 	}
 	switch strings.ToLower(strings.TrimSpace(c.PDFDefaultLayout)) {
 	case "single", "spread":
@@ -442,6 +466,8 @@ func (c *Config) normalizeReadingShelf() {
 			ScrollY:      scrollY,
 			Progress:     pct,
 			LastReadUnix: it.LastReadUnix,
+			Page:         max(it.Page, 0),
+			PageOffset:   min(max(it.PageOffset, 0), 1),
 		})
 	}
 	c.ReadingShelf = out
@@ -752,6 +778,17 @@ func (c *Config) UpdateReadingProgress(path, title string, scrollY float64, prog
 	return true
 }
 
+// UpdateReadingPDFPosition 记录 PDF 阅读架条目的精确位置：1-based 页码、页内纵向比例与整体百分比。
+func (c *Config) UpdateReadingPDFPosition(path string, page int, offset float64, progress int, readUnix int64) bool {
+	if !c.UpdateReadingProgress(path, "", 0, progress, readUnix) {
+		return false
+	}
+	_, item := c.FindReadingShelfItem(path)
+	item.Page = max(page, 0)
+	item.PageOffset = min(max(offset, 0), 1)
+	return true
+}
+
 // ResetReadingProgress 重置指定阅读架条目的阅读进度与滚动位置。
 func (c *Config) ResetReadingProgress(path string) bool {
 	_, item := c.FindReadingShelfItem(path)
@@ -760,6 +797,8 @@ func (c *Config) ResetReadingProgress(path string) bool {
 	}
 	item.ScrollY = 0
 	item.Progress = 0
+	item.Page = 0
+	item.PageOffset = 0
 	return true
 }
 

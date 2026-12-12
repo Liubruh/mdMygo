@@ -10,6 +10,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/docstore"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -222,5 +223,107 @@ func TestHandleExternalLaunchPDFAndInitialPlaceholder(t *testing.T) {
 	}
 	if got := filepath.Clean(tab.PDF.Path); got != filepath.Clean(pdfPath) {
 		t.Fatalf("expected PDF path %q, got %q", pdfPath, got)
+	}
+}
+
+func TestPDFPopoverNoteMarkdownClickEntersInPlaceEdit(t *testing.T) {
+	ws := t.TempDir()
+	pdfPath := writeSamplePDF(t, ws, "popover_md.pdf")
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	ctrl := NewWindowController(docstore.New("", "Untitled.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+
+	if err := ctrl.OpenFileInPlace(pdfPath); err != nil {
+		t.Fatalf("OpenFileInPlace failed: %v", err)
+	}
+	tab := ctrl.activeTab()
+	uid0 := tab.PDF.PageUIDAt(0)
+	hl := tab.PDF.AddHighlight(uid0, pdfannot.ColorYellow, pdfannot.StyleHighlight, "Attention", []pdfannot.NormRect{{X: 0.1, Y: 0.1, W: 0.2, H: 0.02}})
+	tab.PDF.UpdateAnnotationBody(hl.ID, "第一段 **加粗** $\\alpha$\n\n第二段点击测试")
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		cfg := ctrl.currentConfig()
+		_, ctrl.themeSpec = ApplyTheme(c, cfg)
+		ui.Box(c).Fill().Children(func() {
+			ctrl.renderPDFPaneForTab(c, cfg, 0, tab)
+		})
+	}, 900, 700)
+	tt.Frame()
+
+	tab.PDF.OpenEditPopover(hl.ID, uid0, 0.2, 0.1)
+	tt.Frame()
+
+	if err := tt.Click("第二段点击测试"); err != nil {
+		t.Fatalf("clicking rendered markdown paragraph inside popover failed: %v", err)
+	}
+	tt.Frame()
+	if tab.PDF.PopNoteEditingID != hl.ID || tab.PDF.PopNoteEditor == nil {
+		t.Fatalf("expected in-place popover editing started for %q, got %q", hl.ID, tab.PDF.PopNoteEditingID)
+	}
+	if got := tab.PDF.PopNoteEditor.Buffer.String(); got != "第一段 **加粗** $\\alpha$\n\n第二段点击测试" {
+		t.Fatalf("expected multi-paragraph note unified in popover editor without splitting on blank line, got %q", got)
+	}
+	if _, ok := tt.Access("粘贴截图或插入本地图片 (Ctrl+V)"); ok {
+		t.Fatalf("expected footer image button removed")
+	}
+	if _, ok := tt.Access("插入行内公式 $...$"); ok {
+		t.Fatalf("expected footer inline math button removed")
+	}
+	if _, ok := tt.Access("新增块级公式 $$...$$"); ok {
+		t.Fatalf("expected footer block math button removed")
+	}
+
+	tab.PDF.CommitPopoverNoteEdit()
+	tab.PDF.UpdateAnnotationBody(hl.ID, "前文段落\n\n$$\nx^2\n$$\n\n后文点击测试")
+	tt.Frame()
+	if err := tt.Click("后文点击测试"); err != nil {
+		t.Fatalf("clicking paragraph after math block failed: %v", err)
+	}
+	tt.Frame()
+	if got := tab.PDF.PopNoteEditor.Buffer.String(); got != "后文点击测试" {
+		t.Fatalf("expected trailing paragraph edited in place while math block stays rendered, got %q", got)
+	}
+	if !strings.Contains(tab.PDF.PopNotePrefix, "x^2") {
+		t.Fatalf("expected math block preserved in PopNotePrefix, got %q", tab.PDF.PopNotePrefix)
+	}
+}
+
+func TestPDFToolbarScaleAndColorPersistedAcrossReopen(t *testing.T) {
+	ws := t.TempDir()
+	pdfPath := writeSamplePDF(t, ws, "persist_prefs.pdf")
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+
+	store1, err := config.LoadStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl1 := NewWindowController(docstore.New("", "Untitled.md"), store1, safeguard.New())
+	ctrl1.BackupDir = t.TempDir()
+	if err := ctrl1.OpenFileInPlace(pdfPath); err != nil {
+		t.Fatal(err)
+	}
+	tab1 := ctrl1.activeTab()
+	if tab1 == nil || tab1.PDF == nil {
+		t.Fatalf("expected PDF tab opened")
+	}
+	tab1.PDF.OnToolbarScaleChange(1.4)
+	tab1.PDF.OnMarkupColorChange(pdfannot.ColorPurple)
+
+	// 模拟重启软件：重新 LoadStore 并创建新 WindowController 打开 PDF
+	store2, err := config.LoadStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl2 := NewWindowController(docstore.New("", "Untitled.md"), store2, safeguard.New())
+	ctrl2.BackupDir = t.TempDir()
+	if err := ctrl2.OpenFileInPlace(pdfPath); err != nil {
+		t.Fatal(err)
+	}
+	tab2 := ctrl2.activeTab()
+	if tab2 == nil || tab2.PDF == nil {
+		t.Fatalf("expected PDF tab reopened")
+	}
+	if tab2.PDF.TBScale != 1.4 || tab2.PDF.MarkupColor != pdfannot.ColorPurple {
+		t.Fatalf("expected persisted TBScale=1.4 and MarkupColor=purple, got scale=%v color=%q", tab2.PDF.TBScale, tab2.PDF.MarkupColor)
 	}
 }

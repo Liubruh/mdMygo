@@ -1,7 +1,9 @@
 package liquidglass
 
 import (
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -120,5 +122,58 @@ func TestReduceTransparencyFallback(t *testing.T) {
 
 	if !tester.HasText("Fallback Text") {
 		t.Fatalf("expected text to render under ReduceTransparency")
+	}
+}
+
+func TestApplyInteractiveHoverOnlyPreservesDragWindow(t *testing.T) {
+	theme := ui.Theme{
+		Background: ui.RGB(255, 255, 255),
+		Surface:    ui.RGB(244, 245, 247),
+		Text:       ui.RGB(15, 23, 42),
+		Accent:     ui.RGB(59, 130, 246),
+		Border:     ui.RGB(227, 231, 238),
+	}
+	clicks := 0
+	tester := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(&theme)
+		pill := ui.Row(c.Key("drag-pill")).Width(320).Height(40).Padding(0, 12).Gap(12).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "Drag Handle")
+			btn := ui.Button(c.Key("inner-btn"), "Action")
+			if btn.Clicked() {
+				clicks++
+			}
+		})
+		ApplyInteractiveHoverOnly(c, "drag-pill", pill, &theme, KindCapsule, 999).DragWindow()
+	}, 400, 120)
+	tester.Frame()
+
+	titleDoubles := func() int64 {
+		return reflect.ValueOf(tester).Elem().FieldByName("h").Elem().FieldByName("titleDoubles").Int()
+	}
+
+	tester.Move(40, 20)
+	tester.Advance(time.Second)
+	tester.ClickAt(40, 20)
+	tester.ClickAt(40, 20)
+	if got := titleDoubles(); got != 1 {
+		t.Fatalf("expected DragWindow double-click on ApplyInteractiveHoverOnly surface to reach window (titleDoubles=1), got %d", got)
+	}
+	if clicks != 0 {
+		t.Fatalf("expected inner button clicks=0, got %d", clicks)
+	}
+
+	btnRect, ok := tester.Find("Action")
+	if !ok {
+		t.Fatalf("expected Action button rect")
+	}
+	bx, by := btnRect.X+btnRect.W*0.5, btnRect.Y+btnRect.H*0.5
+	tester.Advance(time.Second)
+	tester.ClickAt(bx, by)
+	tester.ClickAt(bx, by)
+	if clicks != 2 {
+		t.Fatalf("expected inner button to still receive both clicks, got %d", clicks)
+	}
+	if got := titleDoubles(); got != 1 {
+		t.Fatalf("expected clicking inner button NOT to trigger DragWindow (titleDoubles=1), got %d", got)
 	}
 }

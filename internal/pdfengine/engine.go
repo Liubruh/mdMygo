@@ -20,8 +20,8 @@ import (
 const (
 	maxPDFFileBytes = 256 << 20 // 256 MiB 上限，防止恶意或损坏大文件耗尽内存
 	maxPDFPages     = 100000
-	maxRenderDim    = 4096
-	maxRenderPixels = 16_000_000
+	maxRenderDim    = 2560
+	maxRenderPixels = 4_000_000
 )
 
 func clampRenderSize(w, h int) (int, int) {
@@ -99,6 +99,11 @@ type Document interface {
 	Bookmarks() ([]Bookmark, error)
 	SaveWithAnnotations(dstPath string, edits []pdfannot.PageEditOp, items []pdfannot.Annotation) error
 	Close() error
+}
+
+// RegionRenderer 支持按可视区域局部光栅化高倍率 PDF 页面切片，避免整页大图爆内存。
+type RegionRenderer interface {
+	RenderPageRegion(pageIdx int, fullW, fullH int, visNorm pdfannot.NormRect, rotation int) (*image.RGBA, error)
 }
 
 // Open 打开指定路径的 PDF 文档：

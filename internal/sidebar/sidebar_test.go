@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -253,5 +254,101 @@ func TestSidebarActiveTabLabelVisibleOverPill(t *testing.T) {
 	}
 	if darkInkPixels < 8 {
 		t.Fatalf("expected visible 大纲 text glyphs over active pill background, got only %d dark pixels (bg=%v)", darkInkPixels, bg)
+	}
+}
+
+func TestReadingShelfCenteredAndMiddleTruncated(t *testing.T) {
+	dir := t.TempDir()
+	pdfPath := filepath.Join(dir, "MEDI-SOL：用于估计入睡潜伏期的可解释分布动力学模型与多模态实验分析.pdf")
+	_ = os.WriteFile(pdfPath, []byte("%PDF-1.4\n"), 0o644)
+
+	st := New()
+	const sbW = float32(280)
+	tester := ui.NewTester(func(c *ui.Context) {
+		st.View(c, Props{
+			ActiveTab:      config.SidebarFiles,
+			WorkspaceRoots: []string{dir},
+			FileViewMode:   config.FileViewDocs,
+			GlassMode:      true,
+			ReadingShelf: []config.ReadingShelfItem{
+				{
+					Path:     pdfPath,
+					Title:    "MEDI-SOL：用于估计入睡潜伏期的可解释分布动力学模型（中文翻译）-annotated",
+					Group:    config.ShelfGroupReading,
+					Progress: 40,
+				},
+			},
+		})
+	}, int(sbW), 480)
+	tester.Frame()
+
+	// 验证阅读架卡片内标题与右侧进度对称居中，且长标题在布局宽度内被单行截断（TruncateMiddle）
+	titleRect, ok := tester.Find("MEDI-SOL：用于估计入睡潜伏期的可解释分布动力学模型（中文翻译）-annotated")
+	if !ok || titleRect.W <= 0 {
+		t.Fatalf("expected shelf title rect, ok=%v rect=%+v", ok, titleRect)
+	}
+	pctRect, ok := tester.Find("40%")
+	if !ok || pctRect.W <= 0 {
+		t.Fatalf("expected shelf pct rect, ok=%v rect=%+v", ok, pctRect)
+	}
+	if titleRect.X+titleRect.W > pctRect.X {
+		t.Fatalf("expected middle-truncated title to fit before pct badge, title=%+v pct=%+v", titleRect, pctRect)
+	}
+	leftMargin := titleRect.X
+	rightMargin := sbW - (pctRect.X + pctRect.W)
+	if math.Abs(float64(leftMargin-rightMargin)) > 1.5 {
+		t.Fatalf("expected Reading Shelf card horizontally centered, left=%v right=%v title=%+v pct=%+v", leftMargin, rightMargin, titleRect, pctRect)
+	}
+}
+
+func TestProjectsToggleAllCollapseExpandAndPersistence(t *testing.T) {
+	p1 := filepath.Join(t.TempDir(), "alpha")
+	p2 := filepath.Join(t.TempDir(), "beta")
+	_ = os.MkdirAll(p1, 0o755)
+	_ = os.MkdirAll(p2, 0o755)
+
+	st := New()
+	var persisted []string
+	tester := ui.NewTester(func(c *ui.Context) {
+		st.View(c, Props{
+			ActiveTab:      config.SidebarFiles,
+			WorkspaceRoots: []string{p1, p2},
+			FileViewMode:   config.FileViewDocs,
+			OnCollapsedProjectsChange: func(collapsed []string) {
+				persisted = append([]string(nil), collapsed...)
+			},
+		})
+	}, 280, 480)
+	tester.Frame()
+
+	// 1. 点击 PROJECTS 旁的一键折叠按钮，应折叠全部项目并持久化状态
+	if err := tester.Click("全部折叠项目"); err != nil {
+		t.Fatalf("click 全部折叠项目 failed: %v", err)
+	}
+	tester.Frame()
+	if !st.AllProjectsCollapsed([]string{p1, p2}) {
+		t.Fatalf("expected all projects collapsed after toggle click")
+	}
+	if len(persisted) != 2 {
+		t.Fatalf("expected 2 collapsed project paths persisted, got %+v", persisted)
+	}
+
+	// 2. 按钮应切换为「全部展开项目」，再次点击一键展开全部项目并清空折叠记录
+	if err := tester.Click("全部展开项目"); err != nil {
+		t.Fatalf("click 全部展开项目 failed: %v", err)
+	}
+	tester.Frame()
+	if st.AllProjectsCollapsed([]string{p1, p2}) {
+		t.Fatalf("expected all projects expanded after second toggle click")
+	}
+	if len(persisted) != 0 {
+		t.Fatalf("expected empty persisted collapsed list after expand all, got %+v", persisted)
+	}
+
+	// 3. 模拟重启恢复：使用 SetCollapsedProjects 恢复上次折叠状态
+	st2 := New()
+	st2.SetCollapsedProjects([]string{p1})
+	if !st2.CollapsedProjects[normRootKey(p1)] || st2.CollapsedProjects[normRootKey(p2)] {
+		t.Fatalf("expected SetCollapsedProjects to restore only p1 collapsed, got %+v", st2.CollapsedProjects)
 	}
 }

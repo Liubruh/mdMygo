@@ -359,6 +359,8 @@ func (w *WindowController) checkResumeBannerOnOpen(path string) {
 	w.resumeBannerPct = 0
 	w.resumeBannerScrollY = 0
 	w.resumeBannerUpdated = false
+	w.resumeBannerPage = 0
+	w.resumeBannerOffset = 0
 	if strings.TrimSpace(path) == "" {
 		return
 	}
@@ -371,6 +373,8 @@ func (w *WindowController) checkResumeBannerOnOpen(path string) {
 		w.resumeBannerPath = filepath.Clean(path)
 		w.resumeBannerPct = item.Progress
 		w.resumeBannerScrollY = item.ScrollY
+		w.resumeBannerPage = item.Page
+		w.resumeBannerOffset = item.PageOffset
 		if item.LastReadUnix > 0 {
 			if info, err := os.Stat(path); err == nil && info.ModTime().Unix() > item.LastReadUnix+2 {
 				w.resumeBannerUpdated = true
@@ -382,6 +386,14 @@ func (w *WindowController) checkResumeBannerOnOpen(path string) {
 // ApplyResumeReading 响应「继续阅读」按钮，恢复上次记录的滚动位置。
 func (w *WindowController) ApplyResumeReading() {
 	tab := w.activeTab()
+	if tab != nil && tab.IsPDF && tab.PDF != nil {
+		page, off := w.resumeBannerPage, w.resumeBannerOffset
+		w.resumeBannerPath = ""
+		if page > 0 {
+			tab.PDF.RestorePosition(page-1, off)
+		}
+		return
+	}
 	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
 		w.resumeBannerPath = ""
 		return
@@ -471,6 +483,42 @@ func (w *WindowController) trackActiveReadingProgress(cfg config.Config, tab *Ed
 	if w.Sidebar != nil {
 		w.Sidebar.UpdateShelfMeta(path, h1, nowUnix)
 	}
+}
+
+// trackActivePDFReadingProgress 记录阅读架中 PDF 的页码、页内比例与整体进度（与缩放无关，可精确续读）。
+func (w *WindowController) trackActivePDFReadingProgress(cfg config.Config, tab *EditorTab) {
+	if tab == nil || tab.PDF == nil {
+		return
+	}
+	path := strings.TrimSpace(tab.PDF.Path)
+	_, item := cfg.FindReadingShelfItem(path)
+	if item == nil {
+		return
+	}
+	scrollY := float64(tab.PDF.Scroll.Y)
+	bannerPending := sameFilePathClean(w.resumeBannerPath, path)
+	if bannerPending && scrollY > 40 {
+		w.resumeBannerPath = ""
+		bannerPending = false
+	}
+	if bannerPending || (scrollY < 8 && item.Progress > 0) {
+		return
+	}
+	page, off, pct, ok := tab.PDF.ReadPosition()
+	if !ok || (scrollY < 8 && page == 0 && off < 0.02) {
+		return
+	}
+	if sameFilePathClean(w.lastTrackedScrollPath, path) && pct == w.lastTrackedScrollPct &&
+		math.Abs(scrollY-w.lastTrackedScrollY) < 48 {
+		return
+	}
+	w.lastTrackedScrollPath = path
+	w.lastTrackedScrollPct = pct
+	w.lastTrackedScrollY = scrollY
+	nowUnix := time.Now().Unix()
+	w.updateConfigLive(func(c *config.Config) {
+		c.UpdateReadingPDFPosition(path, page+1, off, pct, nowUnix)
+	})
 }
 
 // ==================== 多项目后台扫描 ====================
@@ -1340,6 +1388,9 @@ func (w *WindowController) renderResumeReadingBanner(c *ui.Context, cfg config.C
 		shadowColor = ui.RGBA(0, 0, 0, 0.45)
 	}
 	msg := i18n.Tf("上次读到 %d%%", "Last read at %d%%", w.resumeBannerPct)
+	if tab.IsPDF && w.resumeBannerPage > 0 {
+		msg = i18n.Tf("上次读到第 %d 页 · %d%%", "Last read at page %d · %d%%", w.resumeBannerPage, w.resumeBannerPct)
+	}
 	if w.resumeBannerUpdated {
 		msg += i18n.T(" · 文档在此后有更新", " · Document updated since")
 	}

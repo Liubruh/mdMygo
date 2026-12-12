@@ -2,6 +2,7 @@ package themes
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -332,5 +333,41 @@ func TestBuiltinThemesMutedContrastAA(t *testing.T) {
 				t.Errorf("theme %q (%s) contrast %.2f < 4.50 (WCAG AA)", spec.ID, ch.name, ratio)
 			}
 		}
+	}
+}
+
+func TestLoadVSCodeIconThemeRelocatesUpgradedExtension(t *testing.T) {
+	dir := t.TempDir()
+	extRoot := filepath.Join(dir, "extensions")
+
+	oldDir := filepath.Join(extRoot, "pkief.material-icon-theme-5.9.0", "dist")
+	newDir := filepath.Join(extRoot, "pkief.material-icon-theme-5.41.0", "dist")
+	for _, d := range []string{oldDir, newDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := `{"iconDefinitions":{"_md":{"iconPath":"./md.svg"}},"fileExtensions":{"md":"_md"}}`
+	if err := os.WriteFile(filepath.Join(oldDir, "material-icons.json"), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantPath := filepath.Join(newDir, "material-icons.json")
+	if err := os.WriteFile(wantPath, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stalePath := filepath.Join(extRoot, "pkief.material-icon-theme-5.40.0", "dist", "material-icons.json")
+	pack, err := LoadVSCodeIconTheme(stalePath)
+	if err != nil || pack == nil {
+		t.Fatalf("expected upgraded extension path to relocate cleanly, got pack=%+v err=%v", pack, err)
+	}
+	defer ClearCustomIconTheme()
+	if pack.Path != wantPath {
+		t.Fatalf("expected relocated path %q, got %q", wantPath, pack.Path)
+	}
+
+	missingPath := filepath.Join(extRoot, "unknown.icon-pack-1.0.0", "dist", "icons.json")
+	if _, err := LoadVSCodeIconTheme(missingPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for missing unrelated extension, got %v", err)
 	}
 }

@@ -464,10 +464,12 @@ type Props struct {
 	OnOpenInNewTab        func(path string)
 	OnOpenSplitHorizontal func(path string)
 	OnOpenSplitVertical   func(path string)
-	OnToggleShelf         func(path, title string)
-	OnAddToShelfGroup     func(path, title string, group config.ShelfGroup)
-	OnSetShelfGroup       func(path string, group config.ShelfGroup)
-	OnMoveShelfItem       func(path, title string, group config.ShelfGroup, beforePath string)
+	OnToggleShelf             func(path, title string)
+	OnAddToShelfGroup         func(path, title string, group config.ShelfGroup)
+	OnSetShelfGroup           func(path string, group config.ShelfGroup)
+	OnMoveShelfItem           func(path, title string, group config.ShelfGroup, beforePath string)
+	OnCollapsedProjectsChange func(collapsed []string)
+	OnShelfCollapsedChange    func(collapsed bool)
 	OnResetShelfProgress  func(path string)
 	OnCopyPath            func(path string)
 	OnOpenQuickFinder     func()
@@ -628,8 +630,15 @@ func (s *State) View(c *ui.Context, p Props) {
 					if m.Item(i18n.T("新建文件夹…", "New Folder…")).Chosen() {
 						s.BeginNewFolder(wsRoots[0])
 					}
-					if m.Item(i18n.T("全部折叠", "Collapse All")).Chosen() {
-						s.CollapseAllProjects()
+					toggleLabel := i18n.T("全部折叠", "Collapse All")
+					if s.AllProjectsCollapsed(wsRoots) {
+						toggleLabel = i18n.T("全部展开", "Expand All")
+					}
+					if m.Item(toggleLabel).Chosen() {
+						s.ToggleAllProjectsCollapsed(wsRoots)
+						if p.OnCollapsedProjectsChange != nil {
+							p.OnCollapsedProjectsChange(s.CollapsedProjectPaths(wsRoots))
+						}
 						c.AnimationFrame()
 					}
 					if m.Item(i18n.T("刷新全部项目", "Refresh All Projects")).Chosen() && p.OnRefreshDir != nil {

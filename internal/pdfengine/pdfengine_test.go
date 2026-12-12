@@ -2,8 +2,10 @@ package pdfengine
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -235,5 +237,139 @@ func TestDesktopDirPDFSmokeWhenEnvSet(t *testing.T) {
 	}
 	if tested == 0 {
 		t.Fatalf("no PDF files found in %q", dir)
+	}
+}
+
+func TestWasmPDFium200PageMemoryAndCleanup(t *testing.T) {
+	const totalPages = 200
+	dir := t.TempDir()
+	pdfPath := filepath.Join(dir, "200pages.pdf")
+
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	totalObjs := 4 + totalPages
+	offsets := make([]int, 0, totalObjs)
+
+	// 1: Catalog
+	offsets = append(offsets, buf.Len())
+	buf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
+	// 2: Pages
+	offsets = append(offsets, buf.Len())
+	buf.WriteString("2 0 obj\n<< /Type /Pages /Kids [")
+	for i := 0; i < totalPages; i++ {
+		if i > 0 {
+			buf.WriteByte(' ')
+		}
+		fmt.Fprintf(&buf, "%d 0 R", 3+i)
+	}
+	fmt.Fprintf(&buf, "] /Count %d >>\nendobj\n", totalPages)
+
+	fontObj := 3 + totalPages
+	contentObj := 4 + totalPages
+	for i := 0; i < totalPages; i++ {
+		offsets = append(offsets, buf.Len())
+		fmt.Fprintf(&buf, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n", 3+i, fontObj, contentObj)
+	}
+
+	offsets = append(offsets, buf.Len())
+	fmt.Fprintf(&buf, "%d 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n", fontObj)
+
+	stream := "BT /F1 24 Tf 72 720 Td (Page Memory Smoke) Tj ET"
+	offsets = append(offsets, buf.Len())
+	fmt.Fprintf(&buf, "%d 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n", contentObj, len(stream), stream)
+
+	xrefOffset := buf.Len()
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", totalObjs+1)
+	for _, off := range offsets {
+		buf.WriteString(pad10(off) + " 00000 n \n")
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", totalObjs+1, xrefOffset)
+
+	if err := os.WriteFile(pdfPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	doc, err := Open(pdfPath, "")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	if doc.PageCount() != totalPages {
+		_ = doc.Close()
+		t.Fatalf("expected %d pages, got %d", totalPages, doc.PageCount())
+	}
+
+	for i := 0; i < totalPages; i += 10 {
+		img, err := doc.RenderPage(i, 800, 1132, 0)
+		if err != nil || img == nil {
+			_ = doc.Close()
+			t.Fatalf("RenderPage(%d) failed: %v", i, err)
+		}
+		nonWhite := 0
+		for p := 0; p < len(img.Pix); p += 4 {
+			if img.Pix[p] < 245 || img.Pix[p+1] < 245 || img.Pix[p+2] < 245 {
+				nonWhite++
+			}
+		}
+		if nonWhite < 30 {
+			_ = doc.Close()
+			t.Fatalf("page %d rendered too few non-white pixels: %d", i, nonWhite)
+		}
+	}
+
+	if rr, ok := doc.(RegionRenderer); ok {
+		tiles := []struct {
+			rot  int
+			rect pdfannot.NormRect
+		}{
+			{0, pdfannot.NormRect{X: 0, Y: 0, W: 0.5, H: 0.5}},
+			{0, pdfannot.NormRect{X: 0.5, Y: 0.5, W: 0.5, H: 0.5}},
+			{90, pdfannot.NormRect{X: 0.5, Y: 0, W: 0.5, H: 0.5}},
+			{90, pdfannot.NormRect{X: 0, Y: 0.5, W: 0.5, H: 0.5}},
+		}
+		for idx, tc := range tiles {
+			fw, fh := 4000, 5660
+			if tc.rot%180 != 0 {
+				fw, fh = 5660, 4000
+			}
+			tileImg, err := rr.RenderPageRegion(0, fw, fh, tc.rect, tc.rot)
+			if err != nil || tileImg == nil {
+				_ = doc.Close()
+				t.Fatalf("RenderPageRegion case %d failed: %v", idx, err)
+			}
+			b := tileImg.Bounds()
+			if b.Dx() <= 0 || b.Dy() <= 0 || b.Dx() > maxRenderDim || b.Dy() > maxRenderDim {
+				_ = doc.Close()
+				t.Fatalf("RenderPageRegion case %d invalid bounds: %v", idx, b)
+			}
+		}
+	}
+
+	var msBefore runtime.MemStats
+	runtime.ReadMemStats(&msBefore)
+	t.Logf("during 200-page render: HeapAlloc=%.1f MiB HeapInuse=%.1f MiB Sys=%.1f MiB",
+		float64(msBefore.HeapAlloc)/(1024*1024),
+		float64(msBefore.HeapInuse)/(1024*1024),
+		float64(msBefore.Sys)/(1024*1024),
+	)
+
+	backend := doc.Backend()
+	if err := doc.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if backend == "pdfium-wasm" && WasmInstanceActive() {
+		t.Fatalf("expected WasmInstanceActive() == false after closing last document")
+	}
+
+	runtime.GC()
+	var msAfter runtime.MemStats
+	runtime.ReadMemStats(&msAfter)
+	t.Logf("after close + GC: HeapAlloc=%.1f MiB HeapInuse=%.1f MiB Sys=%.1f MiB",
+		float64(msAfter.HeapAlloc)/(1024*1024),
+		float64(msAfter.HeapInuse)/(1024*1024),
+		float64(msAfter.Sys)/(1024*1024),
+	)
+	if msAfter.HeapAlloc >= 160<<20 {
+		t.Fatalf("HeapAlloc after close too high: %.1f MiB (limit 160 MiB)", float64(msAfter.HeapAlloc)/(1024*1024))
 	}
 }

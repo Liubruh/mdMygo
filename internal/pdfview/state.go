@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,6 +61,7 @@ type PendingSelection struct {
 type RenderConfig struct {
 	UIFontSize      float32
 	ShowAnnotations bool
+	ClickShowNote   bool
 	GlassEffect     bool
 	PaperFilter     pdfannot.PaperFilter
 	OnCyclePaper    func()
@@ -70,12 +72,16 @@ type TabState struct {
 	Path    string
 	Doc     pdfengine.Document
 	DocErr  string
-	Annot   pdfannot.DocumentState
-	History *pdfannot.History
-	Cache   *PageCache
+	Annot      pdfannot.DocumentState
+	History    *pdfannot.History
+	Cache      *PageCache
+	ThumbCache *PageCache
 
 	Scroll      ui.ScrollState
 	Zoom        float32
+	lastZoomAt  time.Time
+	zoomTimerMu sync.Mutex
+	zoomTimer   *time.Timer
 	Layout      LayoutMode
 	PaperFilter pdfannot.PaperFilter
 
@@ -91,6 +97,8 @@ type TabState struct {
 	TextSize    float32
 
 	ActivePageIdx int
+	TBOffset      ui.Point
+	TBScale       float32
 	ActiveAnnID   string
 	FlashAnnID    string
 	FlashUntil    time.Time
@@ -101,14 +109,25 @@ type TabState struct {
 
 	// 文本/框选/手写/图形拖拽临时状态
 	PendingSel     *PendingSelection
-	EditPopAnn     string
-	EditPopPageUID string
-	EditPopNormX   float32
-	EditPopNormY   float32
-	editPopJustOpened bool
+	EditPopAnn         string
+	EditPopPageUID     string
+	EditPopNormX       float32
+	EditPopNormY       float32
+	EditPopW           float32
+	EditPopBodyH       float32
+	editPopJustOpened  bool
+	editPopResizeMode  string
+	editPopDragStartW  float32
+	editPopDragStartH  float32
+	editPopDragAccumX  float32
+	editPopDragAccumY  float32
+	editPopLastBodyH   float32
+	editPopDragLockedY float32
 	PopNoteEditingID  string
 	PopNoteEditor     *editor.State
-	popNoteNeedFocus  bool
+	PopNoteNeedFocus  bool
+	PopNotePrefix     string
+	PopNoteSuffix     string
 	Laser          []LaserStroke
 	hoverSel       *PendingSelection
 	selDragPage    int
@@ -152,6 +171,7 @@ type TabState struct {
 
 	// 页面视口位置追踪（用于 JumpToPage 平滑滚动与悬浮条精确跟手）
 	PendingJumpPage int
+	pendingJumpOffset float32
 	pageTops        []float32
 	pageHeights     []float32
 	pageRects       map[string]ui.Rect
@@ -169,8 +189,11 @@ type TabState struct {
 	OnQuoteToMD   func(pdfPath string, pageNum int, quote, note string)
 	OnCopyText    func(text string)
 	OnNotify      func(title, desc, kind string)
-	OnStartEditID func(annID string)
-	OnPaperChange func(filter pdfannot.PaperFilter)
+	OnStartEditID       func(annID string)
+	OnRenderPopoverBody  func(c *ui.Context, target pdfannot.Annotation, fs float32, line, hoverBg, faintText ui.Color)
+	OnPaperChange        func(filter pdfannot.PaperFilter)
+	OnToolbarScaleChange func(scale float32)
+	OnMarkupColorChange  func(color string)
 }
 
 // NewTabState 为已打开（或待展示错误）的 PDF 文档构造独立标签页状态。
@@ -190,8 +213,9 @@ func NewTabState(path string, doc pdfengine.Document, st pdfannot.DocumentState,
 		History:     pdfannot.NewHistory(),
 		Zoom:        zoom,
 		Layout:      layout,
-		PaperFilter: filter,
-		Tool:        ToolSelect,
+		PaperFilter:     filter,
+		Tool:            ToolSelect,
+		TBScale:         1.0,
 		PenPreset:   pdfannot.PenFountain,
 		InkColor:    "#E5484D",
 		InkWidth:    3.0,
@@ -210,7 +234,8 @@ func NewTabState(path string, doc pdfengine.Document, st pdfannot.DocumentState,
 		pageRects:       make(map[string]ui.Rect),
 		OnRequestUI:     onRequestUI,
 	}
-	ts.Cache = NewPageCache(192<<20, onRequestUI)
+	ts.Cache = NewPageCache(64<<20, onRequestUI)
+	ts.ThumbCache = NewPageCache(8<<20, onRequestUI)
 	ts.ensurePageEditsInitialized()
 	return ts
 }
@@ -808,6 +833,8 @@ func (ts *TabState) StartPopoverNoteEdit(annID string) {
 	for _, it := range ts.Annot.Items {
 		if it.ID == annID {
 			buf := editor.NewBuffer(it.Body)
+			ts.PopNotePrefix = ""
+			ts.PopNoteSuffix = ""
 			ts.PopNoteEditingID = annID
 			ts.PopNoteEditor = &editor.State{
 				Buffer:          buf,
@@ -823,13 +850,32 @@ func (ts *TabState) StartPopoverNoteEdit(annID string) {
 				Placeholder:     i18n.T("输入批注内容… (Ctrl+Enter 保存)", "Write a note… (Ctrl+Enter to save)"),
 			}
 			ts.PopNoteEditor.Select(buf.Len(), buf.Len())
-			ts.popNoteNeedFocus = true
+			ts.PopNoteNeedFocus = true
 			if ts.OnRequestUI != nil {
 				ts.OnRequestUI()
 			}
 			return
 		}
 	}
+}
+
+// SyncPopoverNoteDraft 实时将浮层批注编辑草稿同步到内存并触发异步落盘（不退出编辑态）。
+func (ts *TabState) SyncPopoverNoteDraft() {
+	if ts == nil || ts.PopNoteEditingID == "" || ts.PopNoteEditor == nil || ts.PopNoteEditor.Buffer == nil {
+		return
+	}
+	draft := ts.PopNoteEditor.Buffer.String()
+	body := draft
+	if strings.TrimSpace(ts.PopNotePrefix) != "" || strings.TrimSpace(ts.PopNoteSuffix) != "" {
+		var parts []string
+		for _, s := range []string{ts.PopNotePrefix, strings.ReplaceAll(draft, "\r\n", "\n"), ts.PopNoteSuffix} {
+			if t := strings.TrimSpace(s); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		body = strings.Join(parts, "\n\n")
+	}
+	ts.SyncAnnotationBodyLive(ts.PopNoteEditingID, body)
 }
 
 // CommitPopoverNoteEdit 保存并退出页内批注浮层的评论编辑状态。
@@ -840,11 +886,24 @@ func (ts *TabState) CommitPopoverNoteEdit() {
 	id := ts.PopNoteEditingID
 	body := ""
 	if ts.PopNoteEditor != nil && ts.PopNoteEditor.Buffer != nil {
-		body = ts.PopNoteEditor.Buffer.String()
+		draft := ts.PopNoteEditor.Buffer.String()
+		if strings.TrimSpace(ts.PopNotePrefix) != "" || strings.TrimSpace(ts.PopNoteSuffix) != "" {
+			var parts []string
+			for _, s := range []string{ts.PopNotePrefix, strings.ReplaceAll(draft, "\r\n", "\n"), ts.PopNoteSuffix} {
+				if t := strings.TrimSpace(s); t != "" {
+					parts = append(parts, t)
+				}
+			}
+			body = strings.Join(parts, "\n\n")
+		} else {
+			body = draft
+		}
 	}
+	ts.PopNotePrefix = ""
+	ts.PopNoteSuffix = ""
 	ts.PopNoteEditingID = ""
 	ts.PopNoteEditor = nil
-	ts.popNoteNeedFocus = false
+	ts.PopNoteNeedFocus = false
 	ts.UpdateAnnotationBody(id, body)
 }
 
@@ -856,6 +915,9 @@ func (ts *TabState) CloseEditPopover() {
 	ts.CommitPopoverNoteEdit()
 	ts.EditPopAnn = ""
 	ts.editPopJustOpened = false
+	ts.editPopResizeMode = ""
+	ts.editPopDragAccumX = 0
+	ts.editPopDragAccumY = 0
 }
 
 // IsEditingText 返回当前 PDF 画布或页内浮层是否正处于文本输入焦点中（用于屏蔽单键工具热键）。
@@ -996,9 +1058,11 @@ func (ts *TabState) DeleteAnnotation(id string) {
 		ts.freeTextPreEditSt = pdfannot.DocumentState{}
 	}
 	if ts.PopNoteEditingID == id {
+		ts.PopNotePrefix = ""
+		ts.PopNoteSuffix = ""
 		ts.PopNoteEditingID = ""
 		ts.PopNoteEditor = nil
-		ts.popNoteNeedFocus = false
+		ts.PopNoteNeedFocus = false
 	}
 	for i := range ts.Annot.Items {
 		if ts.Annot.Items[i].ID == id {
@@ -1046,6 +1110,21 @@ func (ts *TabState) SetAnnotationStyle(id, style string) {
 			ts.Annot.Items[i].Style = pdfannot.NormalizeStyle(style)
 			ts.Annot.Items[i].UpdatedAt = time.Now()
 			ts.commitChange()
+			return
+		}
+	}
+}
+
+// SyncAnnotationBodyLive 实时同步批注正文并触发防抖落盘（不压入逐字撤销历史）。
+func (ts *TabState) SyncAnnotationBodyLive(id, body string) {
+	for i := range ts.Annot.Items {
+		if ts.Annot.Items[i].ID == id {
+			trimmed := strings.TrimSpace(body)
+			if ts.Annot.Items[i].Body != trimmed {
+				ts.Annot.Items[i].Body = trimmed
+				ts.Annot.Items[i].UpdatedAt = time.Now()
+				ts.commitChange()
+			}
 			return
 		}
 	}
@@ -1140,9 +1219,11 @@ func (ts *TabState) Undo() bool {
 	ts.EditingFreeTextID = ""
 	ts.FreeTextEditor = nil
 	ts.freeTextNeedFocus = false
+	ts.PopNotePrefix = ""
+	ts.PopNoteSuffix = ""
 	ts.PopNoteEditingID = ""
 	ts.PopNoteEditor = nil
-	ts.popNoteNeedFocus = false
+	ts.PopNoteNeedFocus = false
 	ts.Annot = prev
 	ts.EditPopAnn = ""
 	ts.editPopJustOpened = false
@@ -1162,9 +1243,11 @@ func (ts *TabState) Redo() bool {
 	ts.EditingFreeTextID = ""
 	ts.FreeTextEditor = nil
 	ts.freeTextNeedFocus = false
+	ts.PopNotePrefix = ""
+	ts.PopNoteSuffix = ""
 	ts.PopNoteEditingID = ""
 	ts.PopNoteEditor = nil
-	ts.popNoteNeedFocus = false
+	ts.PopNoteNeedFocus = false
 	ts.Annot = next
 	ts.EditPopAnn = ""
 	ts.editPopJustOpened = false
@@ -1174,6 +1257,39 @@ func (ts *TabState) Redo() bool {
 
 // JumpToPage 平滑滚动到指定的 0-based 逻辑页；若文档尚在后台加载中则暂存目标页待首帧布局完成后跳转。
 func (ts *TabState) JumpToPage(pageIdx int) {
+	ts.jumpToPageAt(pageIdx, 0)
+}
+
+// RestorePosition 精确恢复到指定 0-based 页内纵向比例位置（0..1），与缩放倍率无关。
+func (ts *TabState) RestorePosition(pageIdx int, offset float64) {
+	ts.jumpToPageAt(pageIdx, clampF(float32(offset), 0, 1))
+}
+
+// ReadPosition 返回当前视口顶部对应的 0-based 页码、页内纵向比例与整体阅读百分比。
+func (ts *TabState) ReadPosition() (page int, offset float64, pct int, ok bool) {
+	if ts == nil || len(ts.pageTops) == 0 || len(ts.pageTops) != len(ts.pageHeights) || ts.lastViewportH <= 0 {
+		return 0, 0, 0, false
+	}
+	refY := ts.Scroll.Y + ts.topPadding() - 8
+	for i, top := range ts.pageTops {
+		if top <= refY+0.5 {
+			page = i
+			if i > 0 && ts.pageTops[i-1] == top {
+				page = i - 1
+			}
+		}
+	}
+	if h := ts.pageHeights[page]; h > 0 {
+		offset = float64(clampF((refY-ts.pageTops[page])/h, 0, 1))
+	}
+	pct = int(math.Round((float64(page) + offset) / float64(len(ts.pageTops)) * 100))
+	if ts.Scroll.MaxY > 0 && ts.Scroll.Y >= ts.Scroll.MaxY-4 {
+		pct = 100
+	}
+	return page, offset, min(pct, 100), true
+}
+
+func (ts *TabState) jumpToPageAt(pageIdx int, offset float32) {
 	if ts == nil {
 		return
 	}
@@ -1182,6 +1298,7 @@ func (ts *TabState) JumpToPage(pageIdx int) {
 	}
 	if ts.PageCount() == 0 {
 		ts.PendingJumpPage = pageIdx
+		ts.pendingJumpOffset = offset
 		return
 	}
 	if pageIdx >= ts.PageCount() {
@@ -1190,13 +1307,23 @@ func (ts *TabState) JumpToPage(pageIdx int) {
 	ts.ActivePageIdx = pageIdx
 	if pageIdx < len(ts.pageTops) && ts.lastViewportH > 0 {
 		ts.PendingJumpPage = -1
-		ts.Scroll.ScrollTo(ts.Scroll.X, max(0, ts.pageTops[pageIdx]-ts.topPadding()+8), ui.Smooth)
+		ts.pendingJumpOffset = 0
+		ts.Scroll.ScrollTo(ts.Scroll.X, ts.pageScrollTarget(pageIdx, offset), ui.Smooth)
 	} else {
 		ts.PendingJumpPage = pageIdx
+		ts.pendingJumpOffset = offset
 	}
 	if ts.OnRequestUI != nil {
 		ts.OnRequestUI()
 	}
+}
+
+func (ts *TabState) pageScrollTarget(pageIdx int, offset float32) float32 {
+	y := ts.pageTops[pageIdx] - ts.topPadding() + 8
+	if offset > 0 && pageIdx < len(ts.pageHeights) {
+		y += offset * ts.pageHeights[pageIdx]
+	}
+	return max(0, y)
 }
 
 // FlashAnnotation 跳至目标批注并触发 900ms 一次性定位闪烁环（绝不常驻蓝框）。
@@ -1327,11 +1454,27 @@ func (ts *TabState) resetDragState() {
 	ts.eraserDirty = false
 }
 
+// TrimMemory 清空后台隐藏标签页的主页面纹理缓存，保留缩略图、批注与文档句柄。
+func (ts *TabState) TrimMemory() {
+	if ts == nil || ts.isClosed() {
+		return
+	}
+	if ts.Cache != nil {
+		ts.Cache.InvalidateAll()
+	}
+}
+
 // Close 释放引擎句柄与缓存纹理。
 func (ts *TabState) Close() {
 	if ts == nil {
 		return
 	}
+	ts.zoomTimerMu.Lock()
+	if ts.zoomTimer != nil {
+		ts.zoomTimer.Stop()
+		ts.zoomTimer = nil
+	}
+	ts.zoomTimerMu.Unlock()
 	ts.mu.Lock()
 	ts.closed = true
 	doc := ts.Doc
@@ -1345,9 +1488,13 @@ func (ts *TabState) Close() {
 	if ts.Cache != nil {
 		ts.Cache.Close()
 	}
+	if ts.ThumbCache != nil {
+		ts.ThumbCache.Close()
+	}
 	if doc != nil {
 		_ = doc.Close()
 	}
+	debug.FreeOSMemory()
 }
 
 func mapInkHexToColorName(hex string) string {

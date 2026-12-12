@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Liubruh/mdMygo/internal/annotations"
+	"github.com/Liubruh/mdMygo/internal/annotbar"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
@@ -553,102 +554,31 @@ func (w *WindowController) jumpToAnnotationTarget(tab *EditorTab, n annotations.
 
 // pasteImageIntoNoteEditor 将剪贴板截图保存至 assets/ 目录并插入当前批注 Markdown 编辑器。
 func (w *WindowController) pasteImageIntoNoteEditor(silentIfEmpty bool) bool {
-	if w.NoteEditor == nil || w.NoteEditor.Buffer == nil {
-		return false
+	ok := w.pasteImageInto(w.NoteEditor, &w.NoteEditorNeedFocus, func(d []byte) (string, string, error) { return w.saveImageBytesToAssets(d, "note") }, silentIfEmpty)
+	if ok {
+		w.syncNoteEditorDraftLive()
 	}
-	data := mygo.Clipboard.ReadImage()
-	if len(data) == 0 {
-		if !silentIfEmpty {
-			w.notify(i18n.T("剪贴板中无图片", "No Image in Clipboard"), i18n.T("请先截图或复制图片后再粘贴到批注中", "Copy an image or screenshot before pasting into a note"), "warning")
-		}
-		return false
-	}
-	linkPath, name, err := w.saveImageBytesToAssets(data, "note")
-	if err != nil {
-		w.notify(i18n.T("保存批注图片失败", "Failed to Save Note Image"), err.Error(), "error")
-		return false
-	}
-	w.insertTextIntoNoteEditor(fmt.Sprintf("\n![%s](%s)\n", name, linkPath))
-	w.syncNoteEditorDraftLive()
-	w.notify(i18n.T("已粘贴图片到批注", "Image Pasted into Note"), name, "success")
-	return true
+	return ok
 }
 
 func (w *WindowController) insertLocalImageIntoNoteEditor() {
-	if w.NoteEditor == nil || w.NoteEditor.Buffer == nil {
-		return
+	baseDir := ""
+	if w.Host != nil && w.Host.State().Path != "" {
+		baseDir = filepath.Dir(w.Host.State().Path)
 	}
-	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: w.window(),
-			Title:  i18n.T("选择要插入批注的本地图片", "Select Image to Insert into Note"),
-			Filters: []mygo.FileFilter{
-				{Name: i18n.T("图片文件", "Image Files"), Extensions: []string{"png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"}},
-			},
-		})
-		if err != nil || len(paths) == 0 {
-			return
-		}
-		imgPath := paths[0]
-		w.runOnUI(func() {
-			if w.NoteEditor == nil || w.NoteEditor.Buffer == nil {
-				return
-			}
-			linkPath := imgPath
-			if w.Host != nil && w.Host.State().Path != "" {
-				docDir := filepath.Dir(w.Host.State().Path)
-				if rel, e := filepath.Rel(docDir, imgPath); e == nil && !strings.HasPrefix(rel, ".."+string(filepath.Separator)+"..") {
-					linkPath = filepath.ToSlash(rel)
-				}
-			}
-			alt := strings.TrimSuffix(filepath.Base(imgPath), filepath.Ext(imgPath))
-			w.insertTextIntoNoteEditor(fmt.Sprintf("\n![%s](%s)\n", alt, linkPath))
-			w.syncNoteEditorDraftLive()
-		})
-	}()
+	w.pickImageInto(w.NoteEditor, &w.NoteEditorNeedFocus, baseDir, w.syncNoteEditorDraftLive)
 }
 
 func (w *WindowController) saveImageBytesToAssets(data []byte, prefix string) (linkPath, name string, err error) {
-	var saveDir, relPrefix string
-	if w.Host != nil && w.Host.State().Path != "" {
-		saveDir = filepath.Join(filepath.Dir(w.Host.State().Path), "assets")
-		relPrefix = "assets/"
-	} else {
-		saveDir = filepath.Join(os.TempDir(), "mdmygo-images")
-		relPrefix = ""
+	var docPath string
+	if w.Host != nil {
+		docPath = w.Host.State().Path
 	}
-	if err = os.MkdirAll(saveDir, 0o755); err != nil {
-		return "", "", err
-	}
-	if prefix == "" {
-		prefix = "img"
-	}
-	name = fmt.Sprintf("%s-%s.png", prefix, time.Now().Format("20060102-150405.000"))
-	fullPath := filepath.Join(saveDir, name)
-	if err = os.WriteFile(fullPath, data, 0o644); err != nil {
-		return "", "", err
-	}
-	linkPath = fullPath
-	if relPrefix != "" {
-		linkPath = relPrefix + name
-	}
-	return linkPath, name, nil
+	return w.saveImageBytesForPath(docPath, data, prefix)
 }
 
 func (w *WindowController) insertTextIntoNoteEditor(snippet string) {
-	if w.NoteEditor == nil || w.NoteEditor.Buffer == nil {
-		return
-	}
-	b := w.NoteEditor.Buffer
-	sels := w.NoteEditor.Selections()
-	start, end := b.Len(), b.Len()
-	if len(sels) > 0 {
-		start, end = sels[0].Start(), sels[0].End()
-	}
-	b.Edit(editor.Edit{Start: start, End: end, Text: snippet})
-	caret := start + len(snippet)
-	w.NoteEditor.Select(caret, caret)
-	w.NoteEditorNeedFocus = true
+	insertIntoNoteEditor(w.NoteEditor, snippet, &w.NoteEditorNeedFocus)
 }
 
 func (w *WindowController) syncNoteEditorDraftLive() {
@@ -793,6 +723,27 @@ func (w *WindowController) renderMarginAnnotationPillsForTab(c *ui.Context, cfg 
 
 // renderSelectionAnnotationBarForTab 当用户在正文中划选文本时，在选区上方弹出极简悬浮荧光笔与「注释」工具条。
 // 设计与表格浮动工具栏保持同一套极简语言：32px 轻盈圆角矩形（8px 圆角）、12px 柔雅纸感色点、扁平动作按钮，无双层胶囊套娃。
+func (w *WindowController) preferredAnnotationColor() string {
+	return annotations.NormalizeColor(w.currentConfig().AnnotationColor)
+}
+
+func (w *WindowController) setAnnotationColorPreference(colName string) {
+	norm := annotations.NormalizeColor(colName)
+	w.updateConfig(func(c *config.Config) {
+		c.AnnotationColor = norm
+	})
+	for _, pane := range w.Panes {
+		if pane == nil {
+			continue
+		}
+		for _, t := range pane.Tabs {
+			if t != nil && t.IsPDF && t.PDF != nil {
+				t.PDF.MarkupColor = norm
+			}
+		}
+	}
+}
+
 func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg config.Config, tab *EditorTab, viewW, viewH float32) {
 	if !cfg.ShowAnnotations || tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
 		return
@@ -812,121 +763,83 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 	if !ok || cr.H <= 0 {
 		return
 	}
-	const barW = float32(216)
+	estW := annotbar.EstimateWidth(1, 2)
 	const barH = float32(32)
 	px := max(12, cr.X)
 	py := cr.Y - barH - 8
 	if py < 10 {
 		py = cr.Y + cr.H + 8
 	}
-	if viewW > 0 && px+barW > viewW-10 {
-		px = max(10, viewW-barW-10)
+	if viewW > 0 && px+estW > viewW-10 {
+		px = max(10, viewW-estW-10)
 	}
 	if viewH > 0 && py+barH > viewH-8 {
 		py = max(8, viewH-barH-8)
 	}
 
 	t := c.Theme()
-	popBg := t.Background
-	line := t.Border
-	hoverBg := ui.RGBA(15, 23, 42, 0.05)
-	shadowCol := ui.RGBA(15, 23, 42, 0.11)
-	if t.Dark {
-		popBg = t.Surface
-		hoverBg = ui.RGBA(255, 255, 255, 0.065)
-		shadowCol = ui.RGBA(0, 0, 0, 0.48)
-	}
-
 	copied := c.Now().Before(w.SelBarCopiedUntil)
 	if copied {
 		c.AnimationFrame()
 	}
 
-	selBar := ui.Row(c.Key("sel-ann-bar")).Absolute().Left(px).Top(py).Height(barH).Padding(0, 5).Gap(1).
-		AlignItems(ui.Center)
-	if cfg.GlassEffect {
-		liquidglass.ApplyInteractive(c, "sel-ann-bar", selBar, t, liquidglass.KindCapsule, 999)
-	} else {
-		selBar.Radius(8).Background(popBg).Border(1, line).Shadow(0, 6, 20, 0, shadowCol)
+	activeCol := w.preferredAnnotationColor()
+	copyIcon := icons.Copy
+	var copyCol *ui.Color
+	if copied {
+		copyIcon = icons.Check
+		okCol := t.Success
+		copyCol = &okCol
 	}
-	selBar.Children(func() {
-		// 5 颗柔雅纸感荧光色点（22×22 舒适热区 + 居中 12px 圆点）
-		for _, colName := range annotations.AllColors {
-			cn := colName
-			dotCol := livepreview.HighlightAccentColor(cn)
-			tip := annotationColorLabel(cn) + i18n.T("高亮", " Highlight")
-			swBtn := ui.Button(c.Key("sel-hl-"+cn), "").KeepFocus().Label(tip).Tooltip(tip).
-				Size(22, 22).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
-				Border(0, ui.Transparent).Background(ui.Transparent)
-			if swBtn.Hovered() {
-				swBtn.Background(hoverBg)
-			}
-			swBtn.Children(func() {
-				dotSz := float32(12)
-				if swBtn.Hovered() {
-					dotSz = 13.5
-				}
-				ui.Box(c).Size(dotSz, dotSz).Radius(999).Background(dotCol).
-					Border(0.8, ui.RGBA(0, 0, 0, 0.08))
-			})
-			if swBtn.Clicked() {
-				w.AnnotateCurrentSelectionOrParagraph(cn, false)
-				endOff := sels[0].End()
-				tab.Editor.Select(endOff, endOff)
-				c.AnimationFrame()
-			}
-		}
+	maxBarW := float32(0)
+	if viewW > 24 {
+		maxBarW = viewW - 20
+	}
 
-		ui.Box(c).Width(1).Height(14).Margin(0, 4).Background(line).Shrink(0)
-
-		// 扁平轻盈「注释」动作按钮（悬停显现浅底与强调色图标）
-		addBtn := ui.Button(c.Key("sel-add-comment"), "").KeepFocus().
-			Label(i18n.T("高亮并添加批注 (Ctrl+Alt+M)", "Highlight & Annotate (Ctrl+Alt+M)")).Tooltip(i18n.T("高亮并添加批注 (Ctrl+Alt+M)", "Highlight & Annotate (Ctrl+Alt+M)")).
-			Height(24).Padding(0, 8).Radius(5).Border(0, ui.Transparent).Cursor(ui.CursorPointer).
-			Background(ui.Transparent).TextColor(t.Text)
-		addHover := addBtn.Hovered()
-		if addHover {
-			addBtn.Background(hoverBg)
-		}
-		addBtn.Children(func() {
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-				icCol := t.TextMuted
-				if addHover {
-					icCol = t.Accent
-				}
-				ui.Icon(c, icons.Comment).FontSize(13.5).TextColor(icCol)
-				ui.Text(c, i18n.T("注释", "Note")).FontSize(12).TextColor(t.Text)
-			})
-		})
-		if addBtn.Clicked() {
-			w.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, true)
-			c.AnimationFrame()
-		}
-
-		// 复制摘录小图标
-		copyBtn := ui.Button(c.Key("sel-copy-quote"), "").KeepFocus().
-			Label(i18n.T("复制摘录", "Copy Quote")).Tooltip(i18n.T("复制摘录", "Copy Quote")).
-			Size(24, 24).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
-			Border(0, ui.Transparent).Background(ui.Transparent)
-		if copied {
-			copyBtn.TextColor(t.Success)
-		} else if copyBtn.Hovered() {
-			copyBtn.Background(hoverBg).TextColor(t.Text)
-		} else {
-			copyBtn.TextColor(t.TextMuted)
-		}
-		copyBtn.Children(func() {
-			if copied {
-				ui.Icon(c, icons.Check).FontSize(13.5)
-			} else {
-				ui.Icon(c, icons.Copy).FontSize(13.5)
-			}
-		})
-		if copyBtn.Clicked() {
-			c.WriteClipboard(selText)
-			w.SelBarCopiedUntil = c.Now().Add(900 * time.Millisecond)
-			c.AnimationFrame()
-		}
+	annotbar.Render(c, annotbar.Options{
+		Key:           "sel-ann-bar",
+		Left:          px,
+		Top:           py,
+		MaxWidth:      maxBarW,
+		GlassEffect:   cfg.GlassEffect,
+		DarkSurface:   t.Dark,
+		ActiveColor:   activeCol,
+		OnSelectColor: w.setAnnotationColorPreference,
+		StyleActions: []annotbar.Action{
+			{
+				Key:   "sel-hl-apply",
+				Icon:  icons.PDFMarkup,
+				Label: i18n.T("高亮", "Highlight"),
+				OnClick: func() {
+					w.AnnotateCurrentSelectionOrParagraph(activeCol, false)
+					endOff := sels[0].End()
+					tab.Editor.Select(endOff, endOff)
+					c.AnimationFrame()
+				},
+			},
+		},
+		ExtraActions: []annotbar.Action{
+			{
+				Key:   "sel-add-comment",
+				Icon:  icons.Comment,
+				Label: i18n.T("高亮并添加批注 (Ctrl+Alt+M)", "Highlight & Annotate (Ctrl+Alt+M)"),
+				OnClick: func() {
+					w.AnnotateCurrentSelectionOrParagraph(activeCol, true)
+					c.AnimationFrame()
+				},
+			},
+			{
+				Key:   "sel-copy-quote",
+				Icon:  copyIcon,
+				Label: i18n.T("复制摘录", "Copy Quote"),
+				Color: copyCol,
+				OnClick: func() {
+					c.WriteClipboard(selText)
+					w.SelBarCopiedUntil = c.Now().Add(900 * time.Millisecond)
+					c.AnimationFrame()
+				},
+			},
+		},
 	})
 }
 
@@ -974,7 +887,7 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 	}
 	if tab.IsPDF && tab.PDF != nil {
 		w.Guard.RenderUI(c, "pdf", func() {
-			w.renderPDFAnnotationDrawer(c, cfg, tab, drawerW)
+			w.renderPDFAnnotationDrawer(c, cfg, tab, edTheme, drawerW)
 		})
 		return
 	}
@@ -1078,7 +991,7 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 	drawerCol.Children(func() {
 		// 1. 顶部 Segmented 胶囊切换栏（批注 / 反向链接）+ 轻胶囊分类与 5 色圆点快筛
 		ui.Column(c).FillWidth().Padding(10, 12, 8, 12).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(line).Children(func() {
+			BorderWidth(0, 0, 1, 0).BorderColor(line).DragWindow().Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 				ui.Box(c.Key("ann-seg-track")).Grow(1).Radius(8).
 					Background(pillTrackBg).Border(1, line).Children(func() {
@@ -1171,7 +1084,7 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 					}
 					if iconBtn("ann-hdr-add", i18n.T("新建批注 (Ctrl+Alt+M)", "New Annotation (Ctrl+Alt+M)"), icons.Plus, 28, 14, false).Clicked() {
 						w.RightDrawerTab = "notes"
-						w.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, true)
+						w.AnnotateCurrentSelectionOrParagraph(w.preferredAnnotationColor(), true)
 					}
 					if iconBtn("ann-hdr-hide", i18n.T("一键隐藏全部高亮与批注 (Ctrl+Alt+H)", "Hide all highlights & annotations (Ctrl+Alt+H)"), icons.EyeOff, 28, 14, false).Clicked() {
 						w.ToggleShowAnnotations()
@@ -1465,29 +1378,11 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 								},
 							}
 
-							if isEditingNote {
-								w.renderLiveEditingNoteBody(c, tab, n, fs, baseRenderOpts, edTheme, line, hoverBg, faintText)
-							} else {
-								blocks := livepreview.SplitNoteBlocks(n.Body)
-								ui.Column(c.Key("ann-lp-"+n.ID)).FillWidth().Gap(6).Children(func() {
-									for bIdx, blk := range blocks {
-										idx := bIdx
-										bWrap := ui.Box(c.Key(fmt.Sprintf("ann-blk-%s-%d", n.ID, idx))).
-											FillWidth().Padding(2, 4).Radius(5).Cursor(ui.CursorText)
-										if bWrap.Hovered() {
-											bWrap.Background(hoverBg)
-										}
-										bWrap.Children(func() {
-											bOpts := baseRenderOpts
-											bOpts.KeyPrefix = fmt.Sprintf("ann-md-%s-%d", n.ID, idx)
-											livepreview.RenderMarkdownNoteBlock(c, blk, bOpts)
-										})
-										if bWrap.Clicked() {
-											w.beginEditAnnotationBlock(n, idx)
-										}
-									}
-								})
+							edBg := t.Surface
+							if cfg.GlassEffect {
+								edBg = liquidglass.FillSubtle(t.Dark)
 							}
+							w.renderNoteBody(c, w.mdNoteView(tab, n, isEditingNote, baseRenderOpts, edTheme, edBg), fs, line, hoverBg, faintText)
 						})
 					})
 
@@ -1502,170 +1397,29 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 	})
 }
 
-// renderLiveEditingNoteBody 在正在编辑的批注内实现 Typora 块级即时渲染：
-// 当前聚焦的单个语义块就地展开为自适应无滚动条输入框，其上方和下方的其他段落/公式/图片块始终保持实时 GPU 渲染态，
-// 底部仅在编辑态轻柔呈现 3 个无边框插入图标（图片 / 行内公式 / 块级公式）与「自动保存 · Esc 退出」提示。
-func (w *WindowController) renderLiveEditingNoteBody(
-	c *ui.Context,
-	tab *EditorTab,
-	n annotations.Note,
-	fs float32,
-	baseRenderOpts livepreview.MarkdownNoteRenderOpts,
-	edTheme *editor.Theme,
-	line, hoverBg, faintText ui.Color,
-) {
-	t := c.Theme()
-	ui.Column(c.Key("ann-live-ed-"+n.ID)).FillWidth().Gap(6).Children(func() {
-		// 1. 当前编辑块之前的已渲染块（点击可立即切到该块编辑）
-		if strings.TrimSpace(w.NoteEditPrefix) != "" {
-			preBlocks := livepreview.SplitNoteBlocks(w.NoteEditPrefix)
-			for i, blk := range preBlocks {
-				idx := i
-				bWrap := ui.Box(c.Key(fmt.Sprintf("ann-pre-%s-%d", n.ID, idx))).
-					FillWidth().Padding(2, 4).Radius(5).Cursor(ui.CursorText)
-				if bWrap.Hovered() {
-					bWrap.Background(hoverBg)
-				}
-				bWrap.Children(func() {
-					bOpts := baseRenderOpts
-					bOpts.KeyPrefix = fmt.Sprintf("ann-pre-md-%s-%d", n.ID, idx)
-					livepreview.RenderMarkdownNoteBlock(c, blk, bOpts)
-				})
-				if bWrap.Clicked() {
-					w.commitActiveAnnotationEdit()
-					if cur := w.findNoteByID(tab, n.ID); cur != nil {
-						w.beginEditAnnotationBlock(*cur, idx)
-					}
-					return
-				}
+// mdNoteView 组装 Markdown 批注抽屉的共用正文视图（渲染与编辑逻辑见 note_body.go）。
+func (w *WindowController) mdNoteView(tab *EditorTab, n annotations.Note, editing bool, opts livepreview.MarkdownNoteRenderOpts, edTheme *editor.Theme, edBg ui.Color) noteBodyView {
+	return noteBodyView{
+		Key:       n.ID,
+		Body:      n.Body,
+		Editing:   editing && w.EditingAnnotationID == n.ID,
+		Prefix:    w.NoteEditPrefix,
+		Suffix:    w.NoteEditSuffix,
+		Editor:    w.NoteEditor,
+		NeedFocus: &w.NoteEditorNeedFocus,
+		Opts:      opts,
+		EdTheme:   edTheme,
+		EdBg:      edBg,
+		BaseDir:   opts.BaseDir,
+		Begin: func(idx int) {
+			if cur := w.findNoteByID(tab, n.ID); cur != nil {
+				w.beginEditAnnotationBlock(*cur, idx)
 			}
-		}
-
-		// 2. 当前正在编辑的单个块（FitContent + SoftWrap，贴合正文无需独立预览区）
-		if w.NoteEditor != nil && w.NoteEditor.Buffer != nil {
-			noteTheme := *edTheme
-			noteTheme.Background = livepreview.TransparentEditorColor
-			noteTheme.ActiveLine = livepreview.TransparentEditorColor
-			w.NoteEditor.Font = ui.Font{Family: livepreview.MonoFont, Size: max(float32(11.5), fs)}
-			w.NoteEditor.LineHeight = 1.55
-			w.NoteEditor.Theme = &noteTheme
-			w.NoteEditor.SoftWrap = true
-			w.NoteEditor.FitContent = true
-			w.NoteEditor.NoScrollbars = true
-			w.NoteEditor.NoActiveLine = true
-			w.NoteEditor.NoFolding = true
-			w.NoteEditor.NoIndentGuides = true
-			w.NoteEditor.LineNumbers = editor.LineNumbersOff
-			w.NoteEditor.OnInput = func(ev ui.InputEvent) bool {
-				if ev.Kind == ui.InputKeyDown {
-					if ev.Key == ui.KeyEnter && (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 {
-						w.commitActiveAnnotationEdit()
-						return true
-					}
-					if ev.Key == ui.KeyEscape {
-						w.commitActiveAnnotationEdit()
-						return true
-					}
-					if ev.Key == ui.KeyV && (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 {
-						if (ev.Mods & ui.Shift) != 0 {
-							w.pasteImageIntoNoteEditor(false)
-							return true
-						}
-						if strings.TrimSpace(mygo.Clipboard.ReadText()) == "" && len(mygo.Clipboard.ReadImage()) > 0 {
-							w.pasteImageIntoNoteEditor(true)
-							return true
-						}
-					}
-				}
-				return false
-			}
-
-			edBg := t.Surface
-			if w.currentConfig().GlassEffect {
-				edBg = liquidglass.FillSubtle(t.Dark)
-			}
-			edBox := ui.Box(c.Key("ann-ed-box-"+n.ID)).FillWidth().MinHeight(34).Radius(6).
-				Background(edBg).Border(1.5, t.Accent.Alpha(0.58)).Padding(5, 8).Clip()
-			edBox.Children(func() {
-				edEl := editor.View(c.Key("ann-ed-view-"+n.ID), w.NoteEditor).FillWidth().FocusRingColor(ui.Transparent)
-				if w.NoteEditorNeedFocus {
-					edEl.Focus()
-					w.NoteEditorNeedFocus = false
-				}
-			})
-			w.syncNoteEditorDraftLive()
-		}
-
-		// 3. 当前编辑块之后的已渲染块（点击可立即切到该块编辑）
-		if strings.TrimSpace(w.NoteEditSuffix) != "" {
-			sufBlocks := livepreview.SplitNoteBlocks(w.NoteEditSuffix)
-			baseIdx := 1
-			if strings.TrimSpace(w.NoteEditPrefix) != "" {
-				baseIdx += len(livepreview.SplitNoteBlocks(w.NoteEditPrefix))
-			}
-			for i, blk := range sufBlocks {
-				targetIdx := baseIdx + i
-				bWrap := ui.Box(c.Key(fmt.Sprintf("ann-suf-%s-%d", n.ID, i))).
-					FillWidth().Padding(2, 4).Radius(5).Cursor(ui.CursorText)
-				if bWrap.Hovered() {
-					bWrap.Background(hoverBg)
-				}
-				bWrap.Children(func() {
-					bOpts := baseRenderOpts
-					bOpts.KeyPrefix = fmt.Sprintf("ann-suf-md-%s-%d", n.ID, i)
-					livepreview.RenderMarkdownNoteBlock(c, blk, bOpts)
-				})
-				if bWrap.Clicked() {
-					w.commitActiveAnnotationEdit()
-					if cur := w.findNoteByID(tab, n.ID); cur != nil {
-						w.beginEditAnnotationBlock(*cur, targetIdx)
-					}
-					return
-				}
-			}
-		}
-
-		// 4. 极简无边框底部 3 图标插入条（图片 / 行内公式 / 块级公式 + 自动保存提示）
-		ui.Row(c).FillWidth().Padding(6, 0, 0, 0).Gap(2).AlignItems(ui.Center).
-			BorderWidth(1, 0, 0, 0).BorderColor(line.Alpha(0.8)).Children(func() {
-			miniBtn := func(key, tip string, ic *ui.SVG) bool {
-				b := ui.Button(c.Key(key), "").KeepFocus().Label(tip).Tooltip(tip).
-					Size(24, 24).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
-					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-				if b.Hovered() {
-					b.Background(hoverBg).TextColor(t.Text)
-				}
-				b.Children(func() { ui.Icon(c, ic).FontSize(14) })
-				return b.Clicked()
-			}
-			if miniBtn("ann-ins-img-"+n.ID, i18n.T("粘贴截图或插入本地图片 (Ctrl+V)", "Paste screenshot or insert image (Ctrl+V)"), icons.Image) {
-				if !w.pasteImageIntoNoteEditor(true) {
-					w.insertLocalImageIntoNoteEditor()
-				}
-			}
-			if miniBtn("ann-ins-inl-math-"+n.ID, i18n.T("插入行内公式 $...$", "Insert inline math $...$"), icons.MathFormula) {
-				w.insertTextIntoNoteEditor(`$\alpha + \beta$`)
-				w.syncNoteEditorDraftLive()
-			}
-			if miniBtn("ann-ins-blk-math-"+n.ID, i18n.T("新增块级公式 $$...$$", "Insert math block $$...$$"), icons.MathBlock) {
-				w.commitActiveAnnotationEdit()
-				if cur := w.findNoteByID(tab, n.ID); cur != nil {
-					nextBody := strings.TrimSpace(cur.Body)
-					if nextBody != "" {
-						nextBody += "\n\n"
-					}
-					nextBody += "$$\n\\frac{a}{b}\n$$"
-					w.UpdateAnnotationBody(cur.ID, nextBody)
-					if updated := w.findNoteByID(tab, n.ID); updated != nil {
-						blks := livepreview.SplitNoteBlocks(updated.Body)
-						w.beginEditAnnotationBlock(*updated, max(0, len(blks)-1))
-					}
-				}
-			}
-			ui.Spacer(c)
-			ui.Text(c, i18n.T("自动保存 · Esc 退出", "Auto-saved · Esc to exit")).FontSize(fs - 1.5).TextColor(faintText)
-		})
-	})
+		},
+		Commit:  w.commitActiveAnnotationEdit,
+		Changed: w.syncNoteEditorDraftLive,
+		SaveImage: func(data []byte) (string, string, error) { return w.saveImageBytesToAssets(data, "note") },
+	}
 }
 
 func (w *WindowController) findNoteByID(tab *EditorTab, id string) *annotations.Note {

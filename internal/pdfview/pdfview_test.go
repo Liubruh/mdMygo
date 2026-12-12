@@ -251,7 +251,7 @@ func TestEditPopoverClickDeleteWhileEditingDoesNotPanicAndUndoBodyWorks(t *testi
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Box(c).Fill().Children(func() {
-			ts.renderEditPopover(c, 12, 900, 700)
+			ts.renderEditPopover(c, 12, true, 900, 700)
 		})
 	}, 900, 700)
 	tt.Frame()
@@ -261,6 +261,300 @@ func TestEditPopoverClickDeleteWhileEditingDoesNotPanicAndUndoBodyWorks(t *testi
 	tt.Frame()
 	if len(ts.Annot.Items) != 1 || ts.EditPopAnn != "" || ts.PopNoteEditor != nil {
 		t.Fatalf("expected highlight deleted cleanly without panic, items=%d pop=%q", len(ts.Annot.Items), ts.EditPopAnn)
+	}
+}
+
+func TestResolveToolbarPaletteDarkPaperInLightTheme(t *testing.T) {
+	light := ui.Theme{
+		Dark:       false,
+		Accent:     ui.Hex("#2563EB"),
+		Text:       ui.Hex("#111827"),
+		TextMuted:  ui.Hex("#6B7280"),
+		Background: ui.Hex("#FFFFFF"),
+		Surface:    ui.Hex("#F3F4F6"),
+		Border:     ui.Hex("#E5E7EB"),
+	}
+	pal := resolveToolbarPalette(&light, pdfannot.PaperDarkPaper)
+	if !pal.darkSurface {
+		t.Fatalf("expected darkSurface=true for PaperDarkPaper even on light theme")
+	}
+	if pal.idle.R < 190 || pal.fg.R < 220 || pal.line.A < 50 {
+		t.Fatalf("expected high-contrast bright toolbar icons/lines on dark paper, got idle=%+v fg=%+v line=%+v", pal.idle, pal.fg, pal.line)
+	}
+}
+
+func TestClickShowNoteToggle(t *testing.T) {
+	doc := pdfengine.NewMockDocument("/tmp/click.pdf")
+	ts := NewTabState("/tmp/click.pdf", doc, pdfannot.DocumentState{Version: 1}, 1.0, LayoutSingle, pdfannot.PaperOriginal, nil)
+	defer ts.Close()
+
+	uid0 := ts.PageUIDAt(0)
+	hl := ts.AddHighlight(uid0, pdfannot.ColorYellow, pdfannot.StyleHighlight, "Attention", []pdfannot.NormRect{{X: 0.1, Y: 0.1, W: 0.3, H: 0.04}})
+	clickShow := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		ts.View(c, RenderConfig{UIFontSize: 12, ShowAnnotations: true, ClickShowNote: clickShow}, nil)
+	}, 900, 700)
+	tt.Frame()
+
+	rc := ts.pageRects[uid0]
+	cx, cy := rc.X+rc.W*0.25, rc.Y+rc.H*0.12
+	tt.ClickAt(cx, cy)
+	tt.Frame()
+	if ts.EditPopAnn != "" {
+		t.Fatalf("expected popover NOT opened when ClickShowNote=false, got %q", ts.EditPopAnn)
+	}
+	if ts.ActiveAnnID != hl.ID {
+		t.Fatalf("expected ActiveAnnID=%q when clicking annotated text with ClickShowNote=false, got %q", hl.ID, ts.ActiveAnnID)
+	}
+
+	clickShow = true
+	tt.Frame()
+	tt.ClickAt(cx, cy)
+	tt.Frame()
+	if ts.EditPopAnn != hl.ID {
+		t.Fatalf("expected popover opened for %q when ClickShowNote=true, got %q", hl.ID, ts.EditPopAnn)
+	}
+}
+
+func TestEditPopoverResizeAndDoubleClickReset(t *testing.T) {
+	doc := pdfengine.NewMockDocument("/tmp/resize_pop.pdf")
+	ts := NewTabState("/tmp/resize_pop.pdf", doc, pdfannot.DocumentState{Version: 1}, 1.0, LayoutSingle, pdfannot.PaperOriginal, nil)
+	defer ts.Close()
+	ts.OnQuoteToMD = func(string, int, string, string) {}
+
+	uid0 := ts.PageUIDAt(0)
+	hl := ts.AddHighlight(uid0, pdfannot.ColorYellow, pdfannot.StyleHighlight, "ResizeTarget", []pdfannot.NormRect{{X: 0.2, Y: 0.1, W: 0.3, H: 0.02}})
+	ts.UpdateAnnotationBody(hl.ID, "第一行内容\n\n第二行内容")
+	ts.lastViewportW = 900
+	ts.lastViewportH = 700
+	ts.pageRects[uid0] = ui.Rect{X: 100, Y: 40, W: 500, H: 700}
+	ts.OpenEditPopover(hl.ID, uid0, 0.3, 0.1)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Fill().Children(func() {
+			ts.renderEditPopover(c, 12, true, 900, 700)
+		})
+	}, 900, 700)
+	tt.Frame()
+
+	for _, lbl := range []string{"高亮", "下划线", "波浪线", "删除线", "引用到笔记", "删除批注"} {
+		if _, ok := tt.Access(lbl); !ok {
+			t.Fatalf("expected popover icon button %q accessible", lbl)
+		}
+	}
+
+	info, ok := tt.Access("拖动调整批注框大小")
+	if !ok {
+		t.Fatalf("expected resize corner handle accessible")
+	}
+	cx := info.Bounds.X + info.Bounds.W*0.5
+	cy := info.Bounds.Y + info.Bounds.H*0.5
+	tt.Press(cx, cy)
+	tt.Frame()
+	tt.Move(cx+90, cy+75)
+	tt.Frame()
+	tt.Release(cx+90, cy+75)
+	tt.Frame()
+
+	if ts.EditPopAnn != hl.ID {
+		t.Fatalf("expected popover to stay open after resize drag, got %q", ts.EditPopAnn)
+	}
+	if ts.EditPopW <= 360 || ts.EditPopBodyH <= 100 {
+		t.Fatalf("expected popover resized larger, got EditPopW=%v EditPopBodyH=%v", ts.EditPopW, ts.EditPopBodyH)
+	}
+
+	info2, ok := tt.Access("拖动调整批注框大小")
+	if !ok {
+		t.Fatalf("expected resize corner handle accessible after resize")
+	}
+	cx2 := info2.Bounds.X + info2.Bounds.W*0.5
+	cy2 := info2.Bounds.Y + info2.Bounds.H*0.5
+	tt.ClickAt(cx2, cy2)
+	tt.Advance(80 * 1e6)
+	tt.ClickAt(cx2, cy2)
+	tt.Frame()
+
+	if ts.EditPopW != 0 || ts.EditPopBodyH != 0 {
+		t.Fatalf("expected double-click on resize grip to reset size to default, got EditPopW=%v EditPopBodyH=%v", ts.EditPopW, ts.EditPopBodyH)
+	}
+}
+
+func TestPDFToolbarScaleCallbackAndSelectionBarColorMemory(t *testing.T) {
+	doc := pdfengine.NewMockDocument("/tmp/selbar.pdf")
+	ts := NewTabState("/tmp/selbar.pdf", doc, pdfannot.DocumentState{Version: 1}, 1.0, LayoutSingle, pdfannot.PaperOriginal, nil)
+	defer ts.Close()
+
+	var savedScale float32
+	var savedColor string
+	ts.OnToolbarScaleChange = func(s float32) { savedScale = s }
+	ts.OnMarkupColorChange = func(col string) { savedColor = col }
+
+	uid0 := ts.PageUIDAt(0)
+	ts.lastViewportW = 900
+	ts.lastViewportH = 700
+	ts.pageRects[uid0] = ui.Rect{X: 100, Y: 40, W: 500, H: 700}
+	ts.PendingSel = &PendingSelection{
+		PageIdx:     0,
+		PageUID:     uid0,
+		Quote:       "Selected PDF text",
+		Rects:       []pdfannot.NormRect{{X: 0.2, Y: 0.2, W: 0.3, H: 0.03}},
+		AnchorNormX: 0.35,
+		AnchorNormY: 0.2,
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Fill().Children(func() {
+			ts.renderFloatingToolbar(c, 12, true, nil, nil)
+			ts.renderSelectionBar(c, 12, true, 900, 700)
+		})
+	}, 900, 700)
+	tt.Frame()
+
+	// 1. 点击工具条缩放按钮触发持久化回调
+	if err := tt.Click("工具条大小 100%（点击切换，拖动工具条可移动位置）"); err != nil {
+		t.Fatalf("clicking toolbar size button failed: %v", err)
+	}
+	tt.Frame()
+	if ts.TBScale != 1.2 || savedScale != 1.2 {
+		t.Fatalf("expected TBScale=1.2 and callback fired, got ts=%v saved=%v", ts.TBScale, savedScale)
+	}
+
+	// 2. 所有图标动作按钮应完整可见（包含“引用到笔记”无裁切）
+	for _, lbl := range []string{"高亮", "下划线", "波浪线", "删除线", "批注", "复制", "引用到笔记"} {
+		info, ok := tt.Access(lbl)
+		if !ok || info.Bounds.W <= 0 || info.Bounds.X+info.Bounds.W > 900 {
+			t.Fatalf("expected selection bar icon %q fully visible without clipping, got ok=%v bounds=%+v", lbl, ok, info.Bounds)
+		}
+	}
+
+	// 3. 点击颜色点仅更新与记忆颜色，不立即创建高亮，PendingSel 保持打开
+	if err := tt.Click("选择晴空蓝（记忆颜色）"); err != nil {
+		t.Fatalf("clicking blue color dot failed: %v", err)
+	}
+	tt.Frame()
+	if len(ts.Annot.Items) != 0 || ts.PendingSel == nil {
+		t.Fatalf("expected selecting color not to add highlight immediately, items=%d pending=%v", len(ts.Annot.Items), ts.PendingSel != nil)
+	}
+	if ts.MarkupColor != pdfannot.ColorBlue || savedColor != pdfannot.ColorBlue {
+		t.Fatalf("expected MarkupColor=blue and persisted, got ts=%q saved=%q", ts.MarkupColor, savedColor)
+	}
+
+	// 4. 再点击“下划线”图标才使用记忆的蓝色生成下划线批注
+	if err := tt.Click("下划线"); err != nil {
+		t.Fatalf("clicking Underline icon failed: %v", err)
+	}
+	tt.Frame()
+	if len(ts.Annot.Items) != 1 || ts.Annot.Items[0].Color != pdfannot.ColorBlue || ts.Annot.Items[0].Style != pdfannot.StyleUnderline {
+		t.Fatalf("expected 1 blue underline annotation, got %+v", ts.Annot.Items)
+	}
+}
+
+func TestApplyPaperFilterInPlaceMatchesCopy(t *testing.T) {
+	for _, filter := range []pdfannot.PaperFilter{pdfannot.PaperSepia, pdfannot.PaperDarkPaper} {
+		src := image.NewRGBA(image.Rect(0, 0, 4, 4))
+		for y := 0; y < 4; y++ {
+			for x := 0; x < 4; x++ {
+				src.SetRGBA(x, y, color.RGBA{R: uint8(x * 60), G: uint8(y * 70), B: 200, A: 255})
+			}
+		}
+		origPixel := src.RGBAAt(1, 1)
+		copied := ApplyPaperFilter(src, filter)
+		if src.RGBAAt(1, 1) != origPixel {
+			t.Fatalf("ApplyPaperFilter must not mutate source image")
+		}
+		ApplyPaperFilterInPlace(src, filter)
+		for y := 0; y < 4; y++ {
+			for x := 0; x < 4; x++ {
+				if src.RGBAAt(x, y) != copied.RGBAAt(x, y) {
+					t.Fatalf("filter %s mismatch at (%d,%d): inplace=%+v copy=%+v", filter, x, y, src.RGBAAt(x, y), copied.RGBAAt(x, y))
+				}
+			}
+		}
+	}
+}
+
+func TestPageCacheCancelPendingAndLargePageBudget(t *testing.T) {
+	readyCh := make(chan struct{}, 8)
+	pc := NewPageCache(64<<20, func() {
+		select {
+		case readyCh <- struct{}{}:
+		default:
+		}
+	})
+	defer pc.Close()
+
+	// 16 MiB (2000x2000) single page must be accepted by 64 MiB cache
+	bigKey := CacheKey{PageUID: "p0", Width: 2000, Height: 2000, Filter: pdfannot.PaperOriginal}
+	pc.GetOrRequest(bigKey, func() (*image.RGBA, error) {
+		return image.NewRGBA(image.Rect(0, 0, 16, 16)), nil
+	})
+	select {
+	case <-readyCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for large-key render")
+	}
+	if pc.FindAnyForPage("p0", 0, pdfannot.PaperOriginal) == nil {
+		t.Fatalf("expected FindAnyForPage to return cached full page")
+	}
+
+	// Queue a blocking task, then a second queued task, and CancelPending()
+	gate := make(chan struct{})
+	pc.GetOrRequest(CacheKey{PageUID: "p1", Width: 100, Height: 100}, func() (*image.RGBA, error) {
+		<-gate
+		return image.NewRGBA(image.Rect(0, 0, 8, 8)), nil
+	})
+	time.Sleep(10 * time.Millisecond)
+	canceledRan := false
+	pc.GetOrRequest(CacheKey{PageUID: "p2", Width: 100, Height: 100}, func() (*image.RGBA, error) {
+		canceledRan = true
+		return image.NewRGBA(image.Rect(0, 0, 8, 8)), nil
+	})
+	pc.CancelPending()
+	close(gate)
+	time.Sleep(30 * time.Millisecond)
+	if canceledRan {
+		t.Fatalf("expected queued task p2 to be discarded by CancelPending")
+	}
+	if pc.FindAnyForPage("p0", 0, pdfannot.PaperOriginal) == nil {
+		t.Fatalf("expected CancelPending to preserve already cached placeholder p0")
+	}
+}
+
+func TestTabStateTrimMemoryAndThumbCache(t *testing.T) {
+	doc := pdfengine.NewMockDocument("/tmp/trim.pdf")
+	readyCh := make(chan struct{}, 8)
+	ts := NewTabState("/tmp/trim.pdf", doc, pdfannot.DocumentState{Version: 1}, 1.0, LayoutSingle, pdfannot.PaperOriginal, func() {
+		select {
+		case readyCh <- struct{}{}:
+		default:
+		}
+	})
+	defer ts.Close()
+
+	uid0 := ts.PageUIDAt(0)
+	ts.Cache.GetOrRequest(CacheKey{PageUID: uid0, Width: 200, Height: 280, Filter: pdfannot.PaperOriginal}, func() (*image.RGBA, error) {
+		return doc.RenderPage(0, 200, 280, 0)
+	})
+	ts.RenderThumbnailImage(0)
+
+	deadline := time.After(2 * time.Second)
+	for ts.Cache.FindAnyForPage(uid0, 0, pdfannot.PaperOriginal) == nil || ts.RenderThumbnailImage(0) == nil {
+		select {
+		case <-readyCh:
+		case <-deadline:
+			t.Fatalf("timed out waiting for main + thumb cache population")
+		}
+	}
+
+	ts.TrimMemory()
+	if ts.Cache.FindAnyForPage(uid0, 0, pdfannot.PaperOriginal) != nil {
+		t.Fatalf("expected TrimMemory to clear main page cache")
+	}
+	if ts.RenderThumbnailImage(0) == nil {
+		t.Fatalf("expected TrimMemory to preserve ThumbCache")
+	}
+	if ts.Doc == nil || ts.PageCount() != 3 {
+		t.Fatalf("expected TrimMemory to keep document open")
 	}
 }
 

@@ -163,6 +163,18 @@ func (w *WindowController) syncActivePointers() {
 		if prev.IsPDF && prev.PDF != nil {
 			prev.PDF.CommitFreeText()
 			prev.PDF.CloseEditPopover()
+			stillVisible := false
+			if w.SplitMode != SplitNone {
+				otherIdx := 1 - w.ActivePane
+				if otherIdx >= 0 && otherIdx < len(w.Panes) && w.Panes[otherIdx] != nil {
+					if ot := w.Panes[otherIdx].activeTab(); ot != nil && ot.PDF == prev.PDF {
+						stillVisible = true
+					}
+				}
+			}
+			if !stillVisible {
+				prev.PDF.TrimMemory()
+			}
 		}
 		if w.pdfEditingAnnID != "" {
 			w.commitPDFNoteEdit(prev)
@@ -328,6 +340,25 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 	}
 	if tab.Editor.ReadOnly {
 		return false
+	}
+	// 0.5 快捷键 Ctrl+V / Ctrl+Shift+V / 系统粘贴命令：优先识别剪贴板截图并保存插入
+	if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyV && (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 && (ev.Mods&ui.Alt) == 0 {
+		if (ev.Mods & ui.Shift) != 0 {
+			w.pasteClipboardImageIntoTab(tab, false)
+			return true
+		}
+		if strings.TrimSpace(readClipboardText()) == "" {
+			if w.pasteClipboardImageIntoTab(tab, true) {
+				return true
+			}
+		}
+	}
+	if ev.Kind == ui.InputCommand && (ev.Text == "paste" || ev.Text == "pasteAndMatchStyle") {
+		if strings.TrimSpace(readClipboardText()) == "" {
+			if w.pasteClipboardImageIntoTab(tab, true) {
+				return true
+			}
+		}
 	}
 	// 1. 修复代码块输入 ``` 时自动补全为 ```` 的问题：
 	if ev.Kind == ui.InputText && ev.Text == "`" {
@@ -1736,9 +1767,12 @@ func (w *WindowController) renderPaneTabBar(c *ui.Context, cfg config.Config, tb
 			if captionReserve != 0 {
 				tabBarRadius = 0
 			}
-			liquidglass.ApplyInteractive(c, fmt.Sprintf("pane-tabbar-%d", paneIdx), tabBar, t, liquidglass.KindCapsule, tabBarRadius)
+			liquidglass.ApplyInteractiveHoverOnly(c, fmt.Sprintf("pane-tabbar-%d", paneIdx), tabBar, t, liquidglass.KindCapsule, tabBarRadius)
 		} else {
 			tabBar.Background(barBg).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+		}
+		if canDragWindow {
+			tabBar.DragWindow()
 		}
 		tabBar.Children(func() {
 		// 可横向滚动的轻盈悬浮胶囊标签页列表（Floating Pill Tabs）
@@ -1924,12 +1958,13 @@ func (w *WindowController) renderPaneTabBar(c *ui.Context, cfg config.Config, tb
 				if canDragWindow {
 					spacer.DragWindow()
 				}
-				if spacer.Clicked() && w.ActivePane != paneIdx {
-					w.ActivePane = paneIdx
-					w.syncActivePointers()
-					w.syncWindowTitle()
-					c.AnimationFrame()
-				}
+				spacer.ObserveInput(func(ev ui.InputEvent) {
+					if ev.Kind == ui.InputPointerDown && ev.Button == 0 && w.ActivePane != paneIdx {
+						w.ActivePane = paneIdx
+						w.syncActivePointers()
+						w.syncWindowTitle()
+					}
+				})
 			})
 		})
 
@@ -2033,7 +2068,11 @@ func (w *WindowController) renderPaneTabBar(c *ui.Context, cfg config.Config, tb
 		})
 	}
 	if cfg.GlassEffect && captionReserve == 0 {
-		ui.Box(c).FillWidth().Padding(8, 10, 4, 10).Children(renderBar)
+		wrap := ui.Box(c).FillWidth().Padding(8, 10, 4, 10)
+		if canDragWindow {
+			wrap.DragWindow()
+		}
+		wrap.Children(renderBar)
 	} else {
 		renderBar()
 	}
@@ -2504,7 +2543,7 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 
 			headerBar := ui.Row(c.Key(fmt.Sprintf("top-drag-bar-%d", paneIdx))).AlignItems(ui.Center)
 			if cfg.GlassEffect {
-				headerBar.Absolute().Top(10).Left(12).Right(12).Height(38).Gap(8).PassThrough()
+				headerBar.Absolute().Top(0).Left(0).Right(0).Height(48).Padding(10, 12, 0, 12).Gap(8).DragWindow()
 			} else {
 				headerBar.Absolute().Top(0).Left(0).Right(0).Height(headerH).Padding(0, 10, 0, 14).
 					BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.55)).DragWindow()
@@ -2610,7 +2649,7 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 				rightRow := ui.Row(c.Key(fmt.Sprintf("top-glass-right-%d", paneIdx))).Justify(ui.End).AlignItems(ui.Center).Gap(4).Shrink(0)
 				if cfg.GlassEffect {
 					rightRow.Height(38).Padding(0, 6)
-					liquidglass.ApplyInteractive(c, fmt.Sprintf("top-glass-right-%d", paneIdx), rightRow, t, liquidglass.KindCapsule, 999)
+					liquidglass.ApplyInteractiveHoverOnly(c, fmt.Sprintf("top-glass-right-%d", paneIdx), rightRow, t, liquidglass.KindCapsule, 999).DragWindow()
 				}
 				rightRow.Children(func() {
 					if docPath != "" {

@@ -287,11 +287,11 @@ func (d *pdfiumDoc) RenderPage(pageIdx int, widthPx, heightPx int, rotation int)
 	defer d.lib.closePage.Call(pg)
 
 	stride := widthPx * 4
-	buf := make([]byte, stride*heightPx)
+	img := image.NewRGBA(image.Rect(0, 0, widthPx, heightPx))
 	// FPDFBitmap_BGRA = 4
 	bmp, _, _ := d.lib.bitmapCreateEx.Call(
 		uintptr(widthPx), uintptr(heightPx), 4,
-		uintptr(unsafe.Pointer(&buf[0])), uintptr(stride),
+		uintptr(unsafe.Pointer(&img.Pix[0])), uintptr(stride),
 	)
 	if bmp == 0 {
 		return nil, errors.New("FPDFBitmap_CreateEx failed")
@@ -300,15 +300,77 @@ func (d *pdfiumDoc) RenderPage(pageIdx int, widthPx, heightPx int, rotation int)
 
 	_, _, _ = d.lib.bitmapFillRect.Call(bmp, 0, 0, uintptr(widthPx), uintptr(heightPx), 0xFFFFFFFF)
 	rotCode := (pdfannot.NormalizeRotation(rotation) / 90) & 3
-	// FPDF_ANNOT (0x01) | FPDF_LCD_TEXT (0x02)
-	_, _, _ = d.lib.renderPageBitmap.Call(bmp, pg, 0, 0, uintptr(widthPx), uintptr(heightPx), uintptr(rotCode), 0x03)
+	// 仅 FPDF_ANNOT (0x01)：不启用 LCD 子像素文字，避免彩色边缘在暗夜反色后发糊
+	_, _, _ = d.lib.renderPageBitmap.Call(bmp, pg, 0, 0, uintptr(widthPx), uintptr(heightPx), uintptr(rotCode), 0x01)
+	runtime.KeepAlive(img)
 
-	// PDFium 输出为 BGRA（little-endian），转换为 image.RGBA。
-	img := image.NewRGBA(image.Rect(0, 0, widthPx, heightPx))
-	for i := 0; i < len(buf); i += 4 {
-		img.Pix[i+0] = buf[i+2] // R
-		img.Pix[i+1] = buf[i+1] // G
-		img.Pix[i+2] = buf[i+0] // B
+	// PDFium 输出为 BGRA（little-endian），原地转换为 RGBA。
+	for i := 0; i < len(img.Pix); i += 4 {
+		b, r := img.Pix[i+0], img.Pix[i+2]
+		img.Pix[i+0] = r
+		img.Pix[i+2] = b
+		img.Pix[i+3] = 255
+	}
+	return img, nil
+}
+
+func (d *pdfiumDoc) RenderPageRegion(pageIdx int, fullW, fullH int, visNorm pdfannot.NormRect, rotation int) (*image.RGBA, error) {
+	if pageIdx < 0 || pageIdx >= d.cnt {
+		return nil, fmt.Errorf("page index out of range: %d", pageIdx)
+	}
+	vx0 := clamp01(visNorm.X)
+	vy0 := clamp01(visNorm.Y)
+	vx1 := clamp01(visNorm.X + visNorm.W)
+	vy1 := clamp01(visNorm.Y + visNorm.H)
+	if vx1 <= vx0 || vy1 <= vy0 {
+		return nil, errors.New("empty render region")
+	}
+	visTileW := max(1, int(math.Round(float64(fullW)*float64(vx1-vx0))))
+	visTileH := max(1, int(math.Round(float64(fullH)*float64(vy1-vy0))))
+	tileW, tileH := clampRenderSize(visTileW, visTileH)
+	sx := float64(tileW) / float64(visTileW)
+	sy := float64(tileH) / float64(visTileH)
+	offX := int(math.Round(float64(vx0) * float64(fullW) * sx))
+	offY := int(math.Round(float64(vy0) * float64(fullH) * sy))
+	scaledFullW := max(1, int(math.Round(float64(fullW)*sx)))
+	scaledFullH := max(1, int(math.Round(float64(fullH)*sy)))
+
+	pdfiumMu.Lock()
+	defer pdfiumMu.Unlock()
+	if d.doc == 0 {
+		return nil, errors.New("document closed")
+	}
+	pg, _, _ := d.lib.loadPage.Call(d.doc, uintptr(pageIdx))
+	if pg == 0 {
+		return nil, fmt.Errorf("failed to load page %d", pageIdx)
+	}
+	defer d.lib.closePage.Call(pg)
+
+	stride := tileW * 4
+	img := image.NewRGBA(image.Rect(0, 0, tileW, tileH))
+	bmp, _, _ := d.lib.bitmapCreateEx.Call(
+		uintptr(tileW), uintptr(tileH), 4,
+		uintptr(unsafe.Pointer(&img.Pix[0])), uintptr(stride),
+	)
+	if bmp == 0 {
+		return nil, errors.New("FPDFBitmap_CreateEx failed")
+	}
+	defer d.lib.bitmapDestroy.Call(bmp)
+
+	_, _, _ = d.lib.bitmapFillRect.Call(bmp, 0, 0, uintptr(tileW), uintptr(tileH), 0xFFFFFFFF)
+	rotCode := (pdfannot.NormalizeRotation(rotation) / 90) & 3
+	_, _, _ = d.lib.renderPageBitmap.Call(
+		bmp, pg,
+		uintptr(uint32(int32(-offX))), uintptr(uint32(int32(-offY))),
+		uintptr(scaledFullW), uintptr(scaledFullH),
+		uintptr(rotCode), 0x01,
+	)
+	runtime.KeepAlive(img)
+
+	for i := 0; i < len(img.Pix); i += 4 {
+		b, r := img.Pix[i+0], img.Pix[i+2]
+		img.Pix[i+0] = r
+		img.Pix[i+2] = b
 		img.Pix[i+3] = 255
 	}
 	return img, nil

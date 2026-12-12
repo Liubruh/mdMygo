@@ -349,19 +349,100 @@ func (s *State) UpdateShelfMeta(path, title string, modUnix int64) {
 	}
 }
 
-// CollapseAllProjects 一键折叠所有项目与已展开子目录。
-func (s *State) CollapseAllProjects() {
+// AllProjectsCollapsed 判断当前展示的项目是否已全部折叠。
+func (s *State) AllProjectsCollapsed(roots []string) bool {
+	if s == nil || len(roots) == 0 {
+		return false
+	}
+	for _, r := range roots {
+		if !s.CollapsedProjects[normRootKey(r)] {
+			return false
+		}
+	}
+	return true
+}
+
+// CollapseAllProjectsFor 一键折叠指定项目列表及其已展开子目录。
+func (s *State) CollapseAllProjectsFor(roots []string) {
 	if s == nil {
 		return
 	}
 	if s.CollapsedProjects == nil {
 		s.CollapsedProjects = make(map[string]bool)
 	}
-	for _, r := range s.ProjectRoots() {
+	for _, r := range roots {
 		s.CollapsedProjects[normRootKey(r)] = true
 	}
 	s.TreeOutline.Open.Clear()
 	s.TreeOutline.Generation++
+}
+
+// ExpandAllProjectsFor 一键展开指定项目列表。
+func (s *State) ExpandAllProjectsFor(roots []string) {
+	if s == nil || s.CollapsedProjects == nil {
+		return
+	}
+	for _, r := range roots {
+		delete(s.CollapsedProjects, normRootKey(r))
+	}
+}
+
+// ToggleAllProjectsCollapsed 在“全部折叠”与“全部展开”间切换，返回切换后是否全部折叠。
+func (s *State) ToggleAllProjectsCollapsed(roots []string) bool {
+	if s == nil {
+		return false
+	}
+	if s.AllProjectsCollapsed(roots) {
+		s.ExpandAllProjectsFor(roots)
+		return false
+	}
+	s.CollapseAllProjectsFor(roots)
+	return true
+}
+
+// SetCollapsedProjects 从持久化配置恢复已折叠项目集合。
+func (s *State) SetCollapsedProjects(paths []string) {
+	if s == nil {
+		return
+	}
+	s.CollapsedProjects = make(map[string]bool, len(paths))
+	for _, p := range paths {
+		if k := normRootKey(p); k != "" {
+			s.CollapsedProjects[k] = true
+		}
+	}
+}
+
+// CollapsedProjectPaths 返回当前处于折叠状态的项目路径列表（用于配置持久化）。
+func (s *State) CollapsedProjectPaths(roots []string) []string {
+	if s == nil || len(s.CollapsedProjects) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool, len(s.CollapsedProjects))
+	for _, r := range roots {
+		rk := normRootKey(r)
+		if s.CollapsedProjects[rk] && !seen[rk] {
+			seen[rk] = true
+			out = append(out, filepath.Clean(r))
+		}
+	}
+	for rk, collapsed := range s.CollapsedProjects {
+		if collapsed && !seen[rk] {
+			seen[rk] = true
+			out = append(out, rk)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// CollapseAllProjects 一键折叠所有项目与已展开子目录。
+func (s *State) CollapseAllProjects() {
+	if s == nil {
+		return
+	}
+	s.CollapseAllProjectsFor(s.ProjectRoots())
 }
 
 // InvalidateCaches 清空缓存的文件树与 README 索引（用于强制刷新全部项目）。
@@ -429,19 +510,31 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 						liquidglass.ApplyGlassInput(ftFilterIn, t.Dark, 7)
 					}
 					if len(roots) > 0 {
-						collapseBtn := ui.Button(c.Key("ft-collapse-all"), "").Label(i18n.T("全部折叠", "Collapse All")).Size(26, 26).Padding(0).Radius(6).Center().
+						allCollapsed := s.AllProjectsCollapsed(roots)
+						togIcon := icons.CollapseAll
+						togLabel := i18n.T("全部折叠", "Collapse All")
+						if allCollapsed {
+							togIcon = icons.ExpandAll
+							togLabel = i18n.T("全部展开", "Expand All")
+						}
+						collapseBtn := ui.Button(c.Key("ft-collapse-all"), "").Label(togLabel).Tooltip(togLabel).
+							Size(26, 26).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
 							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Transition(uianim.MicroFade()).Children(func() {
-							ui.Icon(c, icons.CollapseAll).FontSize(fs + 0.5)
+							ui.Icon(c, togIcon).FontSize(fs + 0.5)
 						})
 						if collapseBtn.Hovered() {
 							collapseBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
 						}
 						if collapseBtn.Clicked() {
-							s.CollapseAllProjects()
+							s.ToggleAllProjectsCollapsed(roots)
+							if p.OnCollapsedProjectsChange != nil {
+								p.OnCollapsedProjectsChange(s.CollapsedProjectPaths(roots))
+							}
 							c.AnimationFrame()
 						}
 
-						refBtn := ui.Button(c.Key("ft-refresh-dir"), "").Label(i18n.T("刷新全部项目", "Refresh All Projects")).Size(26, 26).Padding(0).Radius(6).Center().
+						refBtn := ui.Button(c.Key("ft-refresh-dir"), "").Label(i18n.T("刷新全部项目", "Refresh All Projects")).Tooltip(i18n.T("刷新全部项目", "Refresh All Projects")).
+							Size(26, 26).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
 							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Transition(uianim.MicroFade()).Children(func() {
 							ui.Icon(c, icons.Refresh).FontSize(fs)
 						})
@@ -530,22 +623,44 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 			return
 		}
 
-		// 2. 统一滚动区域：阅读架（置顶） + 多项目列表 / README 视图（右侧预留 12px 滚动条安全槽，避免覆盖百分比与计数）
-		ui.Scroll(c.Key("files-main-scroll")).Grow(1).FillWidth().Padding(4, 12, 14, 0).Children(func() {
+		// 2. 统一滚动区域：阅读架（置顶） + 多项目列表 / README 视图（左右对称 10px 内边距，与顶栏/胶囊宽度精准对齐）
+		ui.Scroll(c.Key("files-main-scroll")).Grow(1).FillWidth().Padding(4, 10, 14, 10).Children(func() {
 			ui.Column(c).FillWidth().Gap(2).Children(func() {
 				// 2a. 阅读架区块（支持折叠、在读/参考双分组、拖拽排序与从文件树拖入）
 				s.renderReadingShelfSection(c, p, fs, roots)
 
 				// 2b. 项目区块标题
-				ui.Row(c.Key("sb-projects-hdr")).FillWidth().Padding(8, 10, 4, 10).Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Row(c.Key("sb-projects-hdr")).FillWidth().Padding(8, 2, 4, 2).Gap(4).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, i18n.T("项目", "PROJECTS")).FontSize(fs - 1.8).Bold().TextColor(t.TextMuted).Grow(1)
 					if len(roots) > 0 {
 						ui.Text(c, fmt.Sprintf("%d", len(roots))).FontSize(fs - 2).TextColor(t.TextMuted).
 							Padding(0.5, 5.5).Radius(8).Background(t.Border.Alpha(0.35))
+						allCollapsed := s.AllProjectsCollapsed(roots)
+						togIcon := icons.CollapseAll
+						togLabel := i18n.T("全部折叠项目", "Collapse All Projects")
+						if allCollapsed {
+							togIcon = icons.ExpandAll
+							togLabel = i18n.T("全部展开项目", "Expand All Projects")
+						}
+						togBtn := ui.Button(c.Key("sb-proj-toggle-all"), "").Label(togLabel).Tooltip(togLabel).
+							Size(20, 20).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
+							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
+							ui.Icon(c, togIcon).FontSize(fs - 0.5)
+						})
+						if togBtn.Hovered() {
+							togBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+						}
+						if togBtn.Clicked() {
+							s.ToggleAllProjectsCollapsed(roots)
+							if p.OnCollapsedProjectsChange != nil {
+								p.OnCollapsedProjectsChange(s.CollapsedProjectPaths(roots))
+							}
+							c.AnimationFrame()
+						}
 					}
 					if p.OnAddProjectFolder != nil {
-						addBtn := ui.Button(c.Key("sb-proj-add-inline"), "").Label(i18n.T("添加项目文件夹", "Add Project Folder")).
-							Size(20, 20).Padding(0).Radius(5).Center().
+						addBtn := ui.Button(c.Key("sb-proj-add-inline"), "").Label(i18n.T("添加项目文件夹", "Add Project Folder")).Tooltip(i18n.T("添加项目文件夹", "Add Project Folder")).
+							Size(20, 20).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
 							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
 							ui.Icon(c, icons.Plus).FontSize(fs - 0.5)
 						})
@@ -575,9 +690,9 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 				// 2c. 逐项目渲染（支持多项目色标、README 平铺视图与懒加载目录树）
 				filterTerms := strings.Fields(strings.ToLower(strings.TrimSpace(s.FileFilter)))
 				totalShown := 0
-				ui.Column(c).FillWidth().Padding(0, 6).Children(func() {
+				ui.Column(c).FillWidth().Padding(0, 0).Children(func() {
 					for idx, root := range roots {
-						shown := s.renderProjectBlock(c, p, fs, idx, root, viewMode, filterTerms, shelfMap, len(roots) > 1)
+						shown := s.renderProjectBlock(c, p, fs, idx, root, roots, viewMode, filterTerms, shelfMap, len(roots) > 1)
 						totalShown += shown
 					}
 				})
@@ -655,7 +770,7 @@ func (s *State) renderReadingShelfSection(c *ui.Context, p Props, fs float32, ro
 	greenBar := ui.RGB(22, 163, 74)
 
 	// 区块头（可折叠）
-	hdr := ui.Row(c.Key("sb-shelf-hdr")).FillWidth().Padding(6, 10, 4, 8).Gap(5).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+	hdr := ui.Row(c.Key("sb-shelf-hdr")).FillWidth().Padding(6, 2, 4, 2).Gap(5).AlignItems(ui.Center).Cursor(ui.CursorPointer)
 	if hdr.Hovered() {
 		hdr.Background(t.Border.Alpha(0.22))
 	}
@@ -672,6 +787,9 @@ func (s *State) renderReadingShelfSection(c *ui.Context, p Props, fs float32, ro
 	})
 	if hdr.Clicked() {
 		s.ShelfCollapsed = !s.ShelfCollapsed
+		if p.OnShelfCollapsedChange != nil {
+			p.OnShelfCollapsedChange(s.ShelfCollapsed)
+		}
 		c.AnimationFrame()
 	}
 
@@ -682,7 +800,7 @@ func (s *State) renderReadingShelfSection(c *ui.Context, p Props, fs float32, ro
 	ui.Column(c.Key("shelf-body")).FillWidth().Clip().Transition(uianim.Collapse()).Children(func() {
 		// 空阅读架：支持直接从文件树拖入文件
 		if len(p.ReadingShelf) == 0 {
-			ui.Box(c).FillWidth().Padding(2, 10, 6, 10).Children(func() {
+			ui.Box(c).FillWidth().Padding(2, 0, 6, 0).Children(func() {
 				dropBox := ui.Column(c.Key("shelf-empty-drop")).FillWidth().Padding(10, 8).Radius(8).
 					Border(1, t.Border.Alpha(0.85)).Center()
 				_, overFile := ui.DragOver[DraggedFile](dropBox)
@@ -714,7 +832,7 @@ func (s *State) renderReadingShelfSection(c *ui.Context, p Props, fs float32, ro
 		}
 
 		renderShelfGroups := func() {
-			shelfWrap := ui.Column(c).FillWidth().Padding(0, 0, 6, 0).Gap(2)
+			shelfWrap := ui.Column(c.Key("shelf-wrap")).FillWidth().Padding(0, 0, 6, 0).Gap(2)
 			if p.GlassMode {
 				shelfWrap.Padding(4, 0, 6, 0).Radius(11).
 					Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
@@ -735,14 +853,14 @@ func (s *State) renderReadingShelfSection(c *ui.Context, p Props, fs float32, ro
 						}
 					}
 
-					groupZone := ui.Column(c.Key("shelf-group-"+string(grp.id))).FillWidth().Gap(2).Padding(1, 6, 3, 6)
+					groupZone := ui.Column(c.Key("shelf-group-"+string(grp.id))).FillWidth().Gap(2).Padding(2, 6, 4, 6)
 					_, overGroupDrop := ui.DragOver[shelfDragPayload](groupZone)
 					if overGroupDrop {
 						groupZone.Background(t.Accent.Alpha(0.06)).Radius(6)
 					}
 
 					groupZone.Children(func() {
-						ui.Row(c).FillWidth().Padding(3, 6, 2, 10).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).FillWidth().Padding(3, 6, 2, 6).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, fmt.Sprintf("%s · %d", grp.label, len(items))).
 								FontSize(fs - 2).TextColor(t.TextMuted)
 						})
@@ -785,7 +903,7 @@ func (s *State) renderReadingShelfSection(c *ui.Context, p Props, fs float32, ro
 		}
 
 		if p.GlassMode {
-			ui.Box(c).FillWidth().Padding(2, 6, 6, 6).Children(renderShelfGroups)
+			ui.Box(c).FillWidth().Padding(2, 0, 6, 0).Children(renderShelfGroups)
 		} else {
 			renderShelfGroups()
 		}
@@ -810,8 +928,8 @@ func (s *State) renderShelfCard(
 		}
 	}
 
-	card := ui.Column(c.Key("shelf-item-"+it.Path)).FillWidth().Margin(1, 0).Padding(6, 9, 6, 10).
-		Gap(4).Radius(7).Cursor(ui.CursorPointer).Tooltip(it.Path)
+	card := ui.Column(c.Key("shelf-item-"+it.Path)).FillWidth().Margin(1, 0).Padding(6, 9, 6, 9).
+		Gap(4).Radius(7).Cursor(ui.CursorPointer).Tooltip(title + "\n" + it.Path)
 	card.Drag(DraggedShelfItem{Path: it.Path})
 
 	_, overCardDrop := ui.DragOver[shelfDragPayload](card)
@@ -831,7 +949,7 @@ func (s *State) renderShelfCard(
 	card.Children(func() {
 		// Row 1：标题 + 更新蓝点 + 右侧进度百分比（悬停显示移出 ×）
 		ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-			titleTxt := ui.Text(c, title).FontSize(fs - 0.3).Bold().SingleLine().Grow(1).MinWidth(0)
+			titleTxt := ui.Text(c, title).FontSize(fs - 0.3).Bold().SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
 			if isActive {
 				titleTxt.TextColor(t.Accent)
 			} else {
@@ -842,8 +960,8 @@ func (s *State) renderShelfCard(
 			}
 
 			if hovered && p.OnToggleShelf != nil {
-				rmBtn := ui.Button(c.Key("shelf-rm-"+it.Path), "").Label(i18n.T("移出阅读架", "Remove from Shelf")).
-					Size(20, 20).Padding(0).Radius(5).Center().
+				rmBtn := ui.Button(c.Key("shelf-rm-"+it.Path), "").Label(i18n.T("移出阅读架", "Remove from Shelf")).Tooltip(i18n.T("移出阅读架", "Remove from Shelf")).
+					Size(20, 20).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
 					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
 					ui.Icon(c, icons.Close).FontSize(fs - 1.5)
 				})
@@ -1026,7 +1144,7 @@ func (s *State) shelfLocationLabel(roots []string, path, projName string, hasPro
 
 func (s *State) renderProjectBlock(
 	c *ui.Context, p Props, fs float32,
-	projIdx int, root string, viewMode config.FileViewMode,
+	projIdx int, root string, roots []string, viewMode config.FileViewMode,
 	filterTerms []string, shelfMap map[string]config.ReadingShelfItem, multiRoot bool,
 ) int {
 	t := c.Theme()
@@ -1055,7 +1173,7 @@ func (s *State) renderProjectBlock(
 		} else if s.LoadingReadmes[rk] {
 			countLabel = "…"
 		}
-		s.renderProjectHeader(c, p, fs, root, projName, projCol, collapsed, countLabel, multiRoot)
+		s.renderProjectHeader(c, p, fs, root, roots, projName, projCol, collapsed, countLabel, multiRoot)
 		if collapsed {
 			return len(matched)
 		}
@@ -1093,7 +1211,7 @@ func (s *State) renderProjectBlock(
 		}
 	}
 
-	s.renderProjectHeader(c, p, fs, root, projName, projCol, collapsed, countLabel, multiRoot)
+	s.renderProjectHeader(c, p, fs, root, roots, projName, projCol, collapsed, countLabel, multiRoot)
 	if collapsed && !creatingHere {
 		return 0
 	}
@@ -1124,7 +1242,7 @@ func (s *State) renderProjectBlock(
 
 func (s *State) renderProjectHeader(
 	c *ui.Context, p Props, fs float32,
-	root, projName string, projCol ui.Color,
+	root string, roots []string, projName string, projCol ui.Color,
 	collapsed bool, countLabel string, multiRoot bool,
 ) {
 	t := c.Theme()
@@ -1149,10 +1267,16 @@ func (s *State) renderProjectHeader(
 	row.ContextMenu(func(m *ui.Menu) {
 		if m.Item(i18n.T("在此项目新建 Markdown 文件…", "New Markdown File in Project…")).Chosen() {
 			s.CollapsedProjects[rk] = false
+			if p.OnCollapsedProjectsChange != nil {
+				p.OnCollapsedProjectsChange(s.CollapsedProjectPaths(roots))
+			}
 			s.BeginNewFile(root)
 		}
 		if m.Item(i18n.T("在此项目新建文件夹…", "New Folder in Project…")).Chosen() {
 			s.CollapsedProjects[rk] = false
+			if p.OnCollapsedProjectsChange != nil {
+				p.OnCollapsedProjectsChange(s.CollapsedProjectPaths(roots))
+			}
 			s.BeginNewFolder(root)
 		}
 		m.Separator()
@@ -1176,6 +1300,9 @@ func (s *State) renderProjectHeader(
 	})
 	if row.Clicked() {
 		s.CollapsedProjects[rk] = !collapsed
+		if p.OnCollapsedProjectsChange != nil {
+			p.OnCollapsedProjectsChange(s.CollapsedProjectPaths(roots))
+		}
 		c.AnimationFrame()
 	}
 }

@@ -129,7 +129,8 @@ func (ts *TabState) View(c *ui.Context, cfg RenderConfig, onSavePDF func()) {
 			targetIdx := min(ts.PendingJumpPage, len(ts.pageTops)-1)
 			ts.PendingJumpPage = -1
 			ts.ActivePageIdx = targetIdx
-			ts.Scroll.ScrollTo(ts.Scroll.X, max(0, ts.pageTops[targetIdx]-ts.topPadding()+8), ui.Smooth)
+			ts.Scroll.ScrollTo(ts.Scroll.X, ts.pageScrollTarget(targetIdx, ts.pendingJumpOffset), ui.Smooth)
+			ts.pendingJumpOffset = 0
 		} else {
 			ts.updateActivePageFromScroll()
 		}
@@ -139,8 +140,8 @@ func (ts *TabState) View(c *ui.Context, cfg RenderConfig, onSavePDF func()) {
 
 		// 划选悬浮条与已有批注轻浮层
 		if cfg.ShowAnnotations {
-			ts.renderSelectionBar(c, fs, ts.lastViewportW, ts.lastViewportH)
-			ts.renderEditPopover(c, fs, ts.lastViewportW, ts.lastViewportH)
+			ts.renderSelectionBar(c, fs, cfg.GlassEffect, ts.lastViewportW, ts.lastViewportH)
+			ts.renderEditPopover(c, fs, cfg.GlassEffect, ts.lastViewportW, ts.lastViewportH)
 		}
 	})
 }
@@ -182,8 +183,8 @@ func (ts *TabState) renderPagesContainer(c *ui.Context, cfg RenderConfig, fs flo
 	}
 
 	viewH := max(float32(720), ts.lastViewportH)
-	visTop := ts.Scroll.Y - viewH
-	visBot := ts.Scroll.Y + viewH*2
+	visTop := ts.Scroll.Y - viewH*0.35
+	visBot := ts.Scroll.Y + viewH*1.35
 
 	// 使用 MinWidth(lastViewportW) 而非 FillWidth()，确保在 ui.ScrollBoth 下页面始终居于视口中央
 	ui.Column(c.Key("pdf-pages-col")).MinWidth(max(0, ts.lastViewportW)).Padding(topPad, 24, 56, 24).Gap(colGap).AlignItems(ui.Center).Children(func() {
@@ -199,12 +200,12 @@ func (ts *TabState) renderPagesContainer(c *ui.Context, cfg RenderConfig, fs flo
 				inWin := (curY+estH >= visTop && curY <= visBot) || absInt(idxA-ts.ActivePageIdx) <= 1 || absInt(idxB-ts.ActivePageIdx) <= 1
 				var rowH float32
 				ui.Row(c.Key(fmt.Sprintf("pdf-spread-%d", i))).Gap(colGap).AlignItems(ui.Start).Children(func() {
-					hA := ts.renderSinglePage(c, cfg, fs, idxA, inWin, rootBounds)
+					hA := ts.renderSinglePage(c, cfg, fs, idxA, inWin, curY, rootBounds)
 					ts.pageTops[idxA] = curY
 					ts.pageHeights[idxA] = hA
 					rowH = hA
 					if idxB < n {
-						hB := ts.renderSinglePage(c, cfg, fs, idxB, inWin, rootBounds)
+						hB := ts.renderSinglePage(c, cfg, fs, idxB, inWin, curY, rootBounds)
 						ts.pageTops[idxB] = curY
 						ts.pageHeights[idxB] = hB
 						if hB > rowH {
@@ -219,7 +220,7 @@ func (ts *TabState) renderPagesContainer(c *ui.Context, cfg RenderConfig, fs flo
 				estH := ts.estimatePageHeight(i)
 				inWin := (curY+estH >= visTop && curY <= visBot) || absInt(i-ts.ActivePageIdx) <= 1
 				ts.pageTops[i] = curY
-				h := ts.renderSinglePage(c, cfg, fs, i, inWin, rootBounds)
+				h := ts.renderSinglePage(c, cfg, fs, i, inWin, curY, rootBounds)
 				ts.pageHeights[i] = h
 				curY += h + colGap
 			}
@@ -246,7 +247,13 @@ func (ts *TabState) estimatePageHeight(pageIdx int) float32 {
 	return h
 }
 
-func (ts *TabState) renderSinglePage(c *ui.Context, cfg RenderConfig, fs float32, pageIdx int, inWindow bool, rootBounds ui.Rect) float32 {
+type readyPageTile struct {
+	tx  int
+	ty  int
+	bmp *ui.Bitmap
+}
+
+func (ts *TabState) renderSinglePage(c *ui.Context, cfg RenderConfig, fs float32, pageIdx int, inWindow bool, pageTopY float32, rootBounds ui.Rect) float32 {
 	t := c.Theme()
 	op := ts.Annot.PageEdits[pageIdx]
 	pageW, pageH := ts.estimatePageSize(pageIdx)
@@ -261,32 +268,104 @@ func (ts *TabState) renderSinglePage(c *ui.Context, cfg RenderConfig, fs float32
 	}
 
 	var pageBmp *ui.Bitmap
-	if op.SourcePage >= 0 && ts.Doc != nil && inWindow && ts.lastScale > 0 {
+	var readyTiles []readyPageTile
+	var tileCols, tileRows int
+	zoomSettling := !ts.lastZoomAt.IsZero() && time.Since(ts.lastZoomAt) < 140*time.Millisecond
+	if op.SourcePage >= 0 && ts.Doc != nil && inWindow && ts.lastScale > 0 && !zoomSettling {
 		scale := ts.lastScale
-		reqW, reqH := clampPDFViewRenderSize(int(pageW*scale), int(pageH*scale))
-		key := CacheKey{
-			PageUID: op.PageUID,
-			Width:   reqW,
-			Height:  reqH,
-			Rot:     op.Rotation,
-			Filter:  ts.PaperFilter,
-		}
-		if bmp, ok := ts.Cache.GetOrRequest(key, func() (*image.RGBA, error) {
-			ts.mu.Lock()
-			doc := ts.Doc
-			closed := ts.closed
-			ts.mu.Unlock()
-			if closed || doc == nil {
-				return nil, errors.New("pdf document closed")
-			}
-			return doc.RenderPage(op.SourcePage, reqW, reqH, op.Rotation)
-		}); ok {
-			pageBmp = bmp
-		} else {
+		rawW := max(1, int(math.Round(float64(pageW*scale))))
+		rawH := max(1, int(math.Round(float64(pageH*scale))))
+		if _, hasRegion := ts.Doc.(pdfengine.RegionRenderer); hasRegion && (rawW > 2560 || rawH > 2560 || int64(rawW)*int64(rawH) > 4_000_000) {
 			pageBmp = ts.Cache.FindAnyForPage(op.PageUID, op.Rotation, ts.PaperFilter)
+			fullW, fullH := clampMaxDim(rawW, rawH, 6144)
+			const tileTargetPx = 1024
+			tileCols = max(1, (fullW+tileTargetPx-1)/tileTargetPx)
+			tileRows = max(1, (fullH+tileTargetPx-1)/tileTargetPx)
+
+			viewH := max(float32(720), ts.lastViewportH)
+			vy0 := clamp01((ts.Scroll.Y - viewH*0.15 - pageTopY) / max(1, pageH))
+			vy1 := clamp01((ts.Scroll.Y + viewH*1.15 - pageTopY) / max(1, pageH))
+			vx0, vx1 := float32(0), float32(1)
+			if pb, ok := ts.pageRects[op.PageUID]; ok && pb.W > 0 && ts.lastViewportW > 0 {
+				x0 := clamp01((-pb.X - 64) / pb.W)
+				x1 := clamp01((ts.lastViewportW - pb.X + 64) / pb.W)
+				if x1 > x0 {
+					vx0, vx1 = x0, x1
+				}
+			}
+
+			for ty := 0; ty < tileRows; ty++ {
+				ny0 := float32(ty) / float32(tileRows)
+				ny1 := float32(ty+1) / float32(tileRows)
+				if ny1 <= vy0 || ny0 >= vy1 {
+					continue
+				}
+				for tx := 0; tx < tileCols; tx++ {
+					nx0 := float32(tx) / float32(tileCols)
+					nx1 := float32(tx+1) / float32(tileCols)
+					if nx1 <= vx0 || nx0 >= vx1 {
+						continue
+					}
+					visNorm := pdfannot.NormRect{X: nx0, Y: ny0, W: nx1 - nx0, H: ny1 - ny0}
+					key := CacheKey{
+						PageUID:  op.PageUID,
+						Width:    fullW,
+						Height:   fullH,
+						Rot:      op.Rotation,
+						Filter:   ts.PaperFilter,
+						TileCols: tileCols,
+						TileRows: tileRows,
+						TileX:    tx,
+						TileY:    ty,
+					}
+					srcPage, rot := op.SourcePage, op.Rotation
+					if bmp, ok := ts.Cache.GetOrRequest(key, func() (*image.RGBA, error) {
+						ts.mu.Lock()
+						doc := ts.Doc
+						closed := ts.closed
+						ts.mu.Unlock()
+						if closed || doc == nil {
+							return nil, errors.New("pdf document closed")
+						}
+						reg, ok := doc.(pdfengine.RegionRenderer)
+						if !ok {
+							return nil, errors.New("pdf region renderer unavailable")
+						}
+						return reg.RenderPageRegion(srcPage, fullW, fullH, visNorm, rot)
+					}); ok && bmp != nil {
+						readyTiles = append(readyTiles, readyPageTile{tx: tx, ty: ty, bmp: bmp})
+					}
+				}
+			}
+		} else {
+			reqW, reqH := clampPDFViewRenderSize(rawW, rawH)
+			key := CacheKey{
+				PageUID: op.PageUID,
+				Width:   reqW,
+				Height:  reqH,
+				Rot:     op.Rotation,
+				Filter:  ts.PaperFilter,
+			}
+			if bmp, ok := ts.Cache.GetOrRequest(key, func() (*image.RGBA, error) {
+				ts.mu.Lock()
+				doc := ts.Doc
+				closed := ts.closed
+				ts.mu.Unlock()
+				if closed || doc == nil {
+					return nil, errors.New("pdf document closed")
+				}
+				return doc.RenderPage(op.SourcePage, reqW, reqH, op.Rotation)
+			}); ok {
+				pageBmp = bmp
+			} else {
+				pageBmp = ts.Cache.FindAnyForPage(op.PageUID, op.Rotation, ts.PaperFilter)
+			}
 		}
 	} else if op.SourcePage >= 0 && ts.Doc != nil && inWindow {
 		pageBmp = ts.Cache.FindAnyForPage(op.PageUID, op.Rotation, ts.PaperFilter)
+		if ts.lastScale <= 0 {
+			c.AnimationFrame()
+		}
 	}
 
 	paperRGBA, _, lineRGBA := PaperColors(ts.PaperFilter)
@@ -326,7 +405,7 @@ func (ts *TabState) renderSinglePage(c *ui.Context, cfg RenderConfig, fs float32
 
 		// ToolPan 下不注册 pageBox.HandleInput，使按住拖拽直接透传给父级 scroll 平移画布
 		if ts.Tool != ToolPan {
-			ts.bindPageInput(pageBox, pageIdx, op, pageW, pageH, cfg.ShowAnnotations)
+			ts.bindPageInput(pageBox, pageIdx, op, pageW, pageH, cfg.ShowAnnotations, cfg.ClickShowNote)
 		}
 
 		// Layer 1 + Layer 2 + Layer 3 绘制（单次 Draw 回调内纯 GPU 合批绘制）
@@ -355,8 +434,19 @@ func (ts *TabState) renderSinglePage(c *ui.Context, cfg RenderConfig, fs float32
 				}
 			}
 			p.Text(r.X+36*ts.Zoom, r.Y+20*ts.Zoom, i18n.T("空白手写演算页（可用手写 P 或文字 T 直接记录）", "Scratchpad Note Page"), 11*ts.Zoom, t.TextMuted)
-		} else if pageBmp != nil {
-			p.Image(pageBmp, r, ui.Contain)
+		} else if pageBmp != nil || len(readyTiles) > 0 {
+			if pageBmp != nil {
+				p.Image(pageBmp, r, ui.Contain)
+			}
+			for _, tl := range readyTiles {
+				tileRect := ui.Rect{
+					X: r.X + float32(tl.tx)/float32(tileCols)*r.W,
+					Y: r.Y + float32(tl.ty)/float32(tileRows)*r.H,
+					W: r.W / float32(tileCols),
+					H: r.H / float32(tileRows),
+				}
+				p.Image(tl.bmp, tileRect, ui.FillBox)
+			}
 		} else {
 			p.Text(r.X+24, r.Y+24, fmt.Sprintf("Page %d…", pageIdx+1), 12, t.TextMuted)
 		}
@@ -652,7 +742,7 @@ func (ts *TabState) renderSinglePage(c *ui.Context, cfg RenderConfig, fs float32
 	return pageH
 }
 
-func (ts *TabState) bindPageInput(pageBox ui.Element, pageIdx int, op pdfannot.PageEditOp, pageW, pageH float32, showAnnotations bool) {
+func (ts *TabState) bindPageInput(pageBox ui.Element, pageIdx int, op pdfannot.PageEditOp, pageW, pageH float32, showAnnotations, clickShowNote bool) {
 	pageBox.HandleInput(func(ev ui.InputEvent) bool {
 		vnx := clamp01(ev.X / max(1, pageW))
 		vny := clamp01(ev.Y / max(1, pageH))
@@ -665,8 +755,8 @@ func (ts *TabState) bindPageInput(pageBox ui.Element, pageIdx int, op pdfannot.P
 				if ev.Button != 0 {
 					return false
 				}
-				// 先检查是否点击了已存在的文本标记或区域框选（仅当批注可见时响应）
-				if showAnnotations {
+				// 先检查是否点击了已存在的文本标记或区域框选（仅当批注可见且允许点击弹出时响应）
+				if showAnnotations && clickShowNote {
 					if hitID := ts.hitTestMarkupOrArea(op.PageUID, nx, ny); hitID != "" && !ev.Repeat {
 						ts.OpenEditPopover(hitID, op.PageUID, nx, ny)
 						return true
@@ -678,17 +768,22 @@ func (ts *TabState) bindPageInput(pageBox ui.Element, pageIdx int, op pdfannot.P
 					ts.CommitFreeText()
 				}
 				chars, _ := ts.GetCachedPageText(pageIdx)
-				if len(chars) == 0 {
-					return false
+				if len(chars) > 0 {
+					if idx := nearestCharIndex(chars, nx, ny); idx >= 0 {
+						ts.selDragPage = pageIdx
+						ts.selStartIdx = idx
+						ts.selStartX = ev.X
+						ts.selStartY = ev.Y
+						ts.selActive = true
+						ts.hoverSel = nil
+						return true
+					}
 				}
-				if idx := nearestCharIndex(chars, nx, ny); idx >= 0 {
-					ts.selDragPage = pageIdx
-					ts.selStartIdx = idx
-					ts.selStartX = ev.X
-					ts.selStartY = ev.Y
-					ts.selActive = true
-					ts.hoverSel = nil
-					return true
+				if showAnnotations && !clickShowNote {
+					if hitID := ts.hitTestMarkupOrArea(op.PageUID, nx, ny); hitID != "" {
+						ts.ActiveAnnID = hitID
+						return true
+					}
 				}
 
 			case ui.InputPointerMove:
@@ -719,6 +814,10 @@ func (ts *TabState) bindPageInput(pageBox ui.Element, pageIdx int, op pdfannot.P
 								} else {
 									ts.PendingSel = sel
 								}
+							}
+						} else if showAnnotations && !clickShowNote {
+							if hitID := ts.hitTestMarkupOrArea(op.PageUID, nx, ny); hitID != "" {
+								ts.ActiveAnnID = hitID
 							}
 						}
 						ts.hoverSel = nil
@@ -1082,11 +1181,7 @@ func nearestCharIndex(chars []pdfengine.TextChar, nx, ny float32) int {
 	return best
 }
 
-func clampPDFViewRenderSize(w, h int) (int, int) {
-	const (
-		maxDim    = 4096
-		maxPixels = 12_000_000
-	)
+func clampMaxDim(w, h, maxDim int) (int, int) {
 	if w < 1 {
 		w = 1
 	}
@@ -1094,13 +1189,22 @@ func clampPDFViewRenderSize(w, h int) (int, int) {
 		h = 1
 	}
 	if w > maxDim {
-		h = int(int64(h) * int64(maxDim) / int64(w))
+		h = max(1, int(int64(h)*int64(maxDim)/int64(w)))
 		w = maxDim
 	}
 	if h > maxDim {
-		w = int(int64(w) * int64(maxDim) / int64(h))
+		w = max(1, int(int64(w)*int64(maxDim)/int64(h)))
 		h = maxDim
 	}
+	return w, h
+}
+
+func clampPDFViewRenderSize(w, h int) (int, int) {
+	const (
+		maxDim    = 2560
+		maxPixels = 4_000_000
+	)
+	w, h = clampMaxDim(w, h, maxDim)
 	if px := int64(w) * int64(h); px > maxPixels {
 		sc := math.Sqrt(float64(maxPixels) / float64(px))
 		w = max(1, int(float64(w)*sc))
@@ -1392,7 +1496,11 @@ func (ts *TabState) RenderThumbnailImage(pageIdx int) ui.ImageSource {
 		Filter:  ts.PaperFilter,
 		Thumb:   true,
 	}
-	if bmp, ok := ts.Cache.GetOrRequest(key, func() (*image.RGBA, error) {
+	cache := ts.ThumbCache
+	if cache == nil {
+		cache = ts.Cache
+	}
+	if bmp, ok := cache.GetOrRequest(key, func() (*image.RGBA, error) {
 		ts.mu.Lock()
 		doc := ts.Doc
 		closed := ts.closed

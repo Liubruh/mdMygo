@@ -101,7 +101,7 @@ https://github.com/user-attachments/assets/REPLACE_WITH_YOUR_VIDEO_ASSET_ID
 
 ### 4. 多项目工作区、README 阅读架 & 开放生态
 - **多项目工作区 & 三档视图**：同一工作区挂载多个项目并配固定色标，一键切换「全部 / 文档 / README」三档视图（平铺全部子项目 README 并提取 H1 消歧），支持左右/上下分屏与多标签页。
-- **跨工作区阅读架 & 极速快搜**：`Ctrl+Alt+D` 收藏至「在读 / 参考」阅读架并自动记忆阅读进度；`Ctrl+P` 跨项目快搜（支持 `@项目名` 与仅 README 过滤）、`Ctrl+Shift+F` 工作区并发全文检索、`[[WikiLink]]` 双链与反向链接。
+- **跨工作区阅读架 & 极速快搜**：`Ctrl+Alt+D` 收藏至「在读 / 参考」阅读架并自动记忆阅读进度（PDF 精确到页与页内位置）；`Ctrl+P` 跨项目快搜（支持 `@项目名` 与仅 README 过滤）、`Ctrl+Shift+F` 工作区并发全文检索、`[[WikiLink]]` 双链与反向链接。
 - **离线导出、VS Code 主题 & 跨语言插件**：`Ctrl+Shift+E` 导出自包含单文件 HTML（MathML Core + 内联 Mermaid SVG + TOC + Base64 图）、`Ctrl+Shift+D` 无头导出 PDF；支持导入 VS Code 配色与图标主题、JSON-over-stdio 跨语言社区插件（内置 Zotero 引用与 Markdown 翻译）、Hot Exit 崩溃草稿恢复及 `safeguard` 模块级故障隔离。
 
 <!--

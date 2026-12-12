@@ -536,9 +536,32 @@ func ApplyInteractive(c *ui.Context, key string, el ui.Element, t *ui.Theme, kin
 }
 
 // ApplyInteractiveHoverOnly attaches cursor-tracking specular caustics and hover glow
-// without press squish, suited for draggable window-caption chrome.
+// without press squish or flagTrackPointer, suited for draggable window-caption chrome.
 func ApplyInteractiveHoverOnly(c *ui.Context, key string, el ui.Element, t *ui.Theme, kind Kind, radius float32) ui.Element {
-	return applyInteractive(c, key, el, t, kind, radius, false)
+	skey := scopedPointerKey(c, key)
+	hovered := el.Hovered()
+	el.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputPointerMove {
+			updatePointerPos(skey, ev.X, ev.Y)
+			return true
+		}
+		return false
+	})
+
+	snapX, snapY, hasSnap, _ := pointerSnapshot(skey)
+	hoverTarget := float32(0)
+	if hovered {
+		hoverTarget = 1
+	}
+
+	surf := NewSurface(t, kind, radius)
+	surf.Hover = el.Animate(lgHoverKey{}, hoverTarget, 140*time.Millisecond)
+	if hasSnap {
+		surf.PointerX = snapX
+		surf.PointerY = snapY
+		surf.HasPointer = true
+	}
+	return applySurfaceChrome(el, t, surf, radius)
 }
 
 func applyInteractive(c *ui.Context, key string, el ui.Element, t *ui.Theme, kind Kind, radius float32, allowPress bool) ui.Element {

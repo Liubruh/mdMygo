@@ -188,6 +188,9 @@ var (
 	// CollapseAll 全部折叠项目/目录图标
 	CollapseAll = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 9.8 3.5-3.4 3.5 3.4"/><path d="M3.2 13h9.6"/></svg>`))
 
+	// ExpandAll 全部展开项目/目录图标
+	ExpandAll = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.2 3.5 3.4 3.5-3.4"/><path d="M3.2 3h9.6"/></svg>`))
+
 	// Update 软件更新图标
 	Update = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10.5V2.8"/><path d="m4.8 6 3.2-3.2L11.2 6"/><path d="M2.8 11.2v1.3A1.3 1.3 0 0 0 4.1 13.8h7.8a1.3 1.3 0 0 0 1.3-1.3v-1.3"/></svg>`))
 
@@ -221,6 +224,23 @@ var (
 	// PDFRotate 顺时针旋转页面图标
 	PDFRotate = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7L13.4 6"/><path d="M13.4 2.8V6h-3.2"/></svg>`))
 
+	// PDFZoomOut / PDFZoomIn / PDFFitWidth 缩放与适配宽度图标（Lucide 线性风格）
+	PDFZoomOut  = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h9"/></svg>`))
+	PDFZoomIn   = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h9M8 3.5v9"/></svg>`))
+	PDFFitWidth = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8h11M5 5.5 2.5 8 5 10.5M11 5.5l2.5 2.5-2.5 2.5"/></svg>`))
+
+	// PDFLayoutSingle / PDFLayoutSpread 单页 / 双页布局图标
+	PDFLayoutSingle = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4.2" y="2.5" width="7.6" height="11" rx="1.3"/></svg>`))
+	PDFLayoutSpread = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.8" width="11" height="10.4" rx="1.4"/><path d="M8 2.8v10.4"/></svg>`))
+
+	// PDFPaperOriginal / PDFPaperSepia / PDFPaperDark 原纸 / 护眼 / 暗夜纸面图标
+	PDFPaperOriginal = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.7"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M3.6 12.4l1-1M11.4 4.6l1-1"/></svg>`))
+	PDFPaperSepia    = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4.2C6.8 3.2 5 2.9 2.5 3v8.6c2.5-.1 4.3.2 5.5 1.2 1.2-1 3-1.3 5.5-1.2V3C11 2.9 9.2 3.2 8 4.2ZM8 4.2v8.6"/></svg>`))
+	PDFPaperDark     = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 9.3A5.2 5.2 0 0 1 6.7 3a5.2 5.2 0 1 0 6.3 6.3Z"/></svg>`))
+
+	// PDFToolbarSize 调整工具条大小图标
+	PDFToolbarSize = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5h3.5V6M6 13.5H2.5V10M13.5 2.5 9.5 6.5M2.5 13.5l4-4"/></svg>`))
+
 	// PDFUndo 撤销图标
 	PDFUndo = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 9.2 2.8 6.5l2.7-2.7"/><path d="M2.8 6.5h6.7a3.5 3.5 0 1 1 0 7H7.2"/></svg>`))
 
@@ -229,4 +249,13 @@ var (
 
 	// PDFSave 导出/保存 PDF 图标
 	PDFSave = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 10.2v2.1a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2v-2.1"/><path d="M8 2.6v7.4"/><path d="m5.2 7.3 2.8 2.8 2.8-2.8"/></svg>`))
+
+	// ResizeCorner 右下角拖拽调整大小手柄图标
+	ResizeCorner = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"><path d="M13.2 7.2 7.2 13.2M13.2 11.2 11.2 13.2"/></svg>`))
+
+	// TextUnderline / TextWavy / TextStrike / QuoteToNote 划选批注提示条线性图标
+	TextUnderline = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 3v4.5a3.5 3.5 0 0 0 7 0V3"/><path d="M3 13.2h10"/></svg>`))
+	TextWavy      = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.8v4.2a3.5 3.5 0 0 0 7 0V2.8"/><path d="M2.5 12.6c1-.9 1.9-.9 2.8 0s1.8.9 2.7 0 1.8-.9 2.7 0 1.8.9 2.8 0"/></svg>`))
+	TextStrike    = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.8c-.4-1.1-1.5-1.8-3-1.8-1.7 0-2.9.9-2.9 2.2 0 .9.5 1.5 1.4 1.9"/><path d="M5 11.2c.4 1.1 1.6 1.8 3.1 1.8 1.8 0 3-.9 3-2.3 0-.8-.4-1.4-1.1-1.8"/><path d="M2.5 8h11"/></svg>`))
+	QuoteToNote   = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.5v9"/><path d="M5.8 4.8h6.7M5.8 8h4.4M5.8 11.2h2.8"/><path d="m11.5 9.2 2.2 2.2-2.2 2.2"/><path d="M10 11.4h3.7"/></svg>`))
 )

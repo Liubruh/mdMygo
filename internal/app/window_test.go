@@ -4,12 +4,16 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
+	"github.com/Liubruh/mdMygo/internal/pdfannot"
+	"github.com/Liubruh/mdMygo/internal/pdfview"
 	"github.com/Liubruh/mdMygo/internal/plugins"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
 	"github.com/Liubruh/mdMygo/internal/settingsview"
@@ -1396,5 +1400,198 @@ func TestZenModeSafetyShortcutsAndSidebarsRestore(t *testing.T) {
 	ctrl.ToggleAnnotationPanel()
 	if store.Get().ZenMode || !ctrl.AnnotationPanelOpen {
 		t.Fatalf("expected ToggleAnnotationPanel to exit Zen Mode and open right drawer, got zen=%v open=%v", store.Get().ZenMode, ctrl.AnnotationPanelOpen)
+	}
+}
+
+func TestWindowTopChromeDragRegions(t *testing.T) {
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsDir := t.TempDir()
+	alphaPath := filepath.Join(wsDir, "alpha.md")
+	if err := os.WriteFile(alphaPath, []byte("# Alpha\n\nBody"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc := docstore.New("", "Untitled.md")
+	if _, err := doc.OpenFile(alphaPath); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewWindowController(doc, store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	titleDoubles := func() int64 {
+		return reflect.ValueOf(tester).Elem().FieldByName("h").Elem().FieldByName("titleDoubles").Int()
+	}
+	doubleClickAt := func(x, y float32) {
+		tester.Advance(time.Second)
+		tester.ClickAt(x, y)
+		tester.ClickAt(x, y)
+	}
+	findFirst := func(labels ...string) (ui.Rect, bool) {
+		for _, lbl := range labels {
+			if r, ok := tester.Find(lbl); ok {
+				return r, true
+			}
+		}
+		return ui.Rect{}, false
+	}
+
+	// 1. 单文档态（GlassEffect=true）：顶部 8px 呼吸边距条、左侧玻璃胶囊标题、左右胶囊之间空白区均应可拖拽窗口
+	before := titleDoubles()
+	doubleClickAt(570, 4)
+	if got := titleDoubles(); got != before+1 {
+		t.Fatalf("expected top 8px glass drag strip to trigger window drag, got %d -> %d", before, got)
+	}
+
+	titleRect, ok := tester.Find("alpha.md")
+	if !ok {
+		t.Fatalf("expected alpha.md title in single-doc top glass capsule")
+	}
+	before = titleDoubles()
+	doubleClickAt(titleRect.X+titleRect.W*0.5, titleRect.Y+titleRect.H*0.5)
+	if got := titleDoubles(); got != before+1 {
+		t.Fatalf("expected left glass capsule title to trigger window drag, got %d -> %d", before, got)
+	}
+
+	addRect, ok := findFirst("新建标签页 (Ctrl+T)", "New Tab (Ctrl+T)")
+	if !ok {
+		t.Fatalf("expected single-doc add tab button")
+	}
+	findBtnRect, ok := findFirst("文档内查找 (Ctrl+F)", "Find in Document (Ctrl+F)")
+	if !ok {
+		t.Fatalf("expected single-doc find button")
+	}
+	gapX := (addRect.X + addRect.W + findBtnRect.X) * 0.5
+	gapY := addRect.Y + addRect.H*0.5
+	before = titleDoubles()
+	doubleClickAt(gapX, gapY)
+	if got := titleDoubles(); got != before+1 {
+		t.Fatalf("expected gap between single-doc glass capsules (%v,%v) to trigger window drag, got %d -> %d", gapX, gapY, before, got)
+	}
+
+	// 点击 "+" 新建标签按钮应新增标签而非触发窗口拖拽
+	before = titleDoubles()
+	tester.Advance(time.Second)
+	tester.ClickAt(addRect.X+addRect.W*0.5, addRect.Y+addRect.H*0.5)
+	if len(ctrl.Panes[0].Tabs) != 2 {
+		t.Fatalf("expected clicking single-doc '+' button to create 2nd tab, got %d", len(ctrl.Panes[0].Tabs))
+	}
+	if got := titleDoubles(); got != before {
+		t.Fatalf("expected clicking '+' button NOT to trigger window drag, got %d -> %d", before, got)
+	}
+
+	// 2. 多标签态：GlassEffect=true 与 GlassEffect=false 下标签栏右侧空白处均应可拖拽，点击标签仍正常切换
+	for _, glass := range []bool{true, false} {
+		_ = store.Update(func(c *config.Config) {
+			c.GlassEffect = glass
+		})
+		ctrl.SwitchTab(0, 1)
+		tester.Frame()
+
+		tabAddRect, ok := findFirst("新建标签页 (Ctrl+T)", "New Tab (Ctrl+T)")
+		if !ok {
+			t.Fatalf("glass=%v: expected tab bar add button", glass)
+		}
+		splitBtnRect, ok := findFirst("水平分屏（左右对照 · Ctrl+\\）", "Split Right (Ctrl+\\)")
+		if !ok {
+			t.Fatalf("glass=%v: expected tab bar split button", glass)
+		}
+		tabGapX := (tabAddRect.X + tabAddRect.W + splitBtnRect.X) * 0.5
+		tabGapY := tabAddRect.Y + tabAddRect.H*0.5
+		before = titleDoubles()
+		doubleClickAt(tabGapX, tabGapY)
+		if got := titleDoubles(); got != before+1 {
+			t.Fatalf("glass=%v: expected tab bar blank area (%v,%v) to trigger window drag, got %d -> %d", glass, tabGapX, tabGapY, before, got)
+		}
+
+		alphaTabRect, ok := tester.Find("alpha.md")
+		if !ok {
+			t.Fatalf("glass=%v: expected alpha.md tab", glass)
+		}
+		before = titleDoubles()
+		tester.Advance(time.Second)
+		tester.ClickAt(alphaTabRect.X+alphaTabRect.W*0.5, alphaTabRect.Y+alphaTabRect.H*0.5)
+		if ctrl.Panes[0].ActiveIdx != 0 {
+			t.Fatalf("glass=%v: expected clicking alpha.md tab to switch to idx 0, got %d", glass, ctrl.Panes[0].ActiveIdx)
+		}
+		if got := titleDoubles(); got != before {
+			t.Fatalf("glass=%v: expected clicking tab NOT to trigger window drag, got %d -> %d", glass, before, got)
+		}
+	}
+
+	// 3. 分屏态：SplitHorizontal 右侧顶部窗格空白处可拖拽并切焦点；SplitVertical 下方窗格 spacer 切焦点且不拖拽窗口
+	_ = store.Update(func(c *config.Config) {
+		c.GlassEffect = true
+	})
+	ctrl.ToggleSplitMode(SplitHorizontal)
+	ctrl.ActivePane = 0
+	ctrl.syncActivePointers()
+	tester.Frame()
+
+	tabAddRect, ok := findFirst("新建标签页 (Ctrl+T)", "New Tab (Ctrl+T)")
+	if !ok {
+		t.Fatalf("expected pane 0 tab bar add button")
+	}
+	pane1Y := tabAddRect.Y + tabAddRect.H*0.5
+	pane1X := float32(930)
+	before = titleDoubles()
+	doubleClickAt(pane1X, pane1Y)
+	if got := titleDoubles(); got != before+1 {
+		t.Fatalf("expected SplitHorizontal pane 1 top tab bar (%v,%v) to trigger window drag, got %d -> %d", pane1X, pane1Y, before, got)
+	}
+	if ctrl.ActivePane != 1 {
+		t.Fatalf("expected clicking SplitHorizontal pane 1 tab bar spacer to activate pane 1, got %d", ctrl.ActivePane)
+	}
+
+	ctrl.ToggleSplitMode(SplitVertical)
+	ctrl.ActivePane = 0
+	ctrl.syncActivePointers()
+	tester.Frame()
+
+	bottomSpacerX, bottomSpacerY := float32(435), float32(408)
+	before = titleDoubles()
+	doubleClickAt(bottomSpacerX, bottomSpacerY)
+	if got := titleDoubles(); got != before {
+		t.Fatalf("expected SplitVertical bottom pane tab bar NOT to trigger window drag, got %d -> %d", before, got)
+	}
+	if ctrl.ActivePane != 1 {
+		t.Fatalf("expected clicking SplitVertical bottom pane spacer (%v,%v) to activate pane 1, got %d", bottomSpacerX, bottomSpacerY, ctrl.ActivePane)
+	}
+
+	// 4. PDF 标签页态：顶部标签栏空白处可拖拽窗口
+	ctrl.ToggleSplitMode(SplitVertical)
+	tester.Frame()
+	pdfPath := filepath.Join(t.TempDir(), "paper.pdf")
+	pdfTab := &EditorTab{
+		ID:             9999,
+		IsPDF:          true,
+		Host:           newPDFDocHost(pdfPath),
+		Editor:         &editor.State{Buffer: editor.NewBuffer(""), ReadOnly: true},
+		PDF:            pdfview.NewTabState(pdfPath, nil, pdfannot.DocumentState{Version: 1}, 1.0, pdfview.LayoutSingle, pdfannot.PaperOriginal, nil),
+		complexMounted: true,
+	}
+	ctrl.Panes[0].Tabs = []*EditorTab{pdfTab}
+	ctrl.Panes[0].ActiveIdx = 0
+	ctrl.syncActivePointers()
+	tester.Frame()
+
+	pdfAddRect, ok := findFirst("新建标签页 (Ctrl+T)", "New Tab (Ctrl+T)")
+	if !ok {
+		t.Fatalf("expected PDF tab bar add button")
+	}
+	pdfSplitRect, ok := findFirst("水平分屏（左右对照 · Ctrl+\\）", "Split Right (Ctrl+\\)")
+	if !ok {
+		t.Fatalf("expected PDF tab bar split button")
+	}
+	pdfGapX := (pdfAddRect.X + pdfAddRect.W + pdfSplitRect.X) * 0.5
+	pdfGapY := pdfAddRect.Y + pdfAddRect.H*0.5
+	before = titleDoubles()
+	doubleClickAt(pdfGapX, pdfGapY)
+	if got := titleDoubles(); got != before+1 {
+		t.Fatalf("expected PDF tab bar blank area (%v,%v) to trigger window drag, got %d -> %d", pdfGapX, pdfGapY, before, got)
 	}
 }

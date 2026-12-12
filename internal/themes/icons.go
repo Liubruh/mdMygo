@@ -5,10 +5,12 @@ import (
 	"encoding/gob"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -186,8 +188,16 @@ func LoadVSCodeIconTheme(jsonPath string) (*IconPack, error) {
 		absPath = jsonPath
 	}
 
+	st, serr := os.Stat(absPath)
+	if serr != nil && errors.Is(serr, os.ErrNotExist) {
+		if relocated := resolveUpdatedVSCodeIconThemePath(absPath); relocated != "" {
+			absPath = relocated
+			st, serr = os.Stat(absPath)
+		}
+	}
+
 	var srcSize, srcMod int64
-	if st, serr := os.Stat(absPath); serr == nil {
+	if serr == nil {
 		srcSize = st.Size()
 		srcMod = st.ModTime().UnixNano()
 		if cached, ok := loadIconPackCache(absPath, srcSize, srcMod); ok {
@@ -282,6 +292,85 @@ func LoadVSCodeIconTheme(jsonPath string) (*IconPack, error) {
 		saveIconPackCache(absPath, srcSize, srcMod, pack)
 	}
 	return pack, nil
+}
+
+func resolveUpdatedVSCodeIconThemePath(absPath string) string {
+	curDir := filepath.Dir(absPath)
+	for {
+		base := filepath.Base(curDir)
+		if idx := strings.LastIndexByte(base, '-'); idx > 0 && idx+1 < len(base) && base[idx+1] >= '0' && base[idx+1] <= '9' {
+			extPrefix := base[:idx+1]
+			parentDir := filepath.Dir(curDir)
+			if relSub, err := filepath.Rel(curDir, absPath); err == nil && relSub != "" && relSub != "." {
+				if entries, rerr := os.ReadDir(parentDir); rerr == nil {
+					bestVer := ""
+					bestPath := ""
+					for _, ent := range entries {
+						if !ent.IsDir() {
+							continue
+						}
+						name := ent.Name()
+						if len(name) <= len(extPrefix) || !strings.EqualFold(name[:len(extPrefix)], extPrefix) {
+							continue
+						}
+						ver := name[len(extPrefix):]
+						if ver[0] < '0' || ver[0] > '9' {
+							continue
+						}
+						cand := filepath.Join(parentDir, name, relSub)
+						if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
+							if bestPath == "" || compareVersionSuffix(ver, bestVer) > 0 {
+								bestVer = ver
+								bestPath = cand
+							}
+						}
+					}
+					if bestPath != "" {
+						return bestPath
+					}
+				}
+			}
+		}
+		parent := filepath.Dir(curDir)
+		if parent == curDir {
+			break
+		}
+		curDir = parent
+	}
+	return ""
+}
+
+func compareVersionSuffix(a, b string) int {
+	split := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return r == '.' || r == '-' })
+	}
+	pa, pb := split(a), split(b)
+	n := max(len(pa), len(pb))
+	for i := 0; i < n; i++ {
+		var sa, sb string
+		if i < len(pa) {
+			sa = pa[i]
+		}
+		if i < len(pb) {
+			sb = pb[i]
+		}
+		if sa == sb {
+			continue
+		}
+		na, ea := strconv.Atoi(sa)
+		nb, eb := strconv.Atoi(sb)
+		if ea == nil && eb == nil {
+			if na < nb {
+				return -1
+			}
+			return 1
+		}
+		if sa < sb {
+			return -1
+		}
+		return 1
+	}
+	return 0
 }
 
 // DiscoveredVSCodeIconTheme 表示从本机 ~/.vscode/extensions 扫描到的 VS Code 文件图标包。

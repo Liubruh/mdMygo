@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -138,6 +139,8 @@ type WindowController struct {
 	resumeBannerPct       int
 	resumeBannerScrollY   float64
 	resumeBannerUpdated   bool
+	resumeBannerPage      int
+	resumeBannerOffset    float64
 	shelfMetaLoadedAt     time.Time
 	shelfMetaLoading      bool
 	lastTrackedScrollPath string
@@ -202,6 +205,9 @@ type WindowController struct {
 	pdfEditingAnnID     string
 	pdfNoteEditor       *editor.State
 	pdfNoteNeedFocus    bool
+	pdfNotePrefix       string
+	pdfNoteSuffix       string
+	themeSpec           themes.Spec
 	sidebarHasFocus     bool
 	rightDrawerHasFocus bool
 	lastActiveTab       *EditorTab
@@ -350,6 +356,8 @@ func NewWindowController(host DocumentHost, store *config.Store, guard *safeguar
 	if store != nil {
 		cfgInit := store.Get()
 		initRoots = cfgInit.ActiveWorkspaceRoots()
+		ctrl.Sidebar.SetCollapsedProjects(cfgInit.CollapsedProjects)
+		ctrl.Sidebar.ShelfCollapsed = cfgInit.ShelfCollapsed
 	}
 	if initPath != "" {
 		inExisting := false
@@ -802,6 +810,7 @@ func (w *WindowController) View(c *ui.Context) {
 
 	w.ensureAssetsLoaded(cfg)
 	theme, spec := ApplyTheme(c, cfg)
+	w.themeSpec = spec
 	wantVibrant := cfg.GlassEffect && !c.Preferences().ReduceTransparency
 	if w.Win != nil && (!w.lastVibrancySet || w.lastVibrancyOn != wantVibrant) {
 		w.lastVibrancySet = true
@@ -890,6 +899,9 @@ func (w *WindowController) View(c *ui.Context) {
 		mainRowW := mainRow.LayoutBounds().W
 		var usedSidebarW float32
 		mainRow.Children(func() {
+			if cfg.GlassEffect {
+				ui.Box(c.Key("window-top-drag-strip")).Absolute().Top(0).Left(0).Right(0).Height(8).DragWindow()
+			}
 			w.sidebarHasFocus = false
 			if showSidebar {
 				sidebarW := cfg.SidebarWidth
@@ -1200,21 +1212,57 @@ func (w *WindowController) ensureAssetsLoaded(cfg config.Config) {
 			themes.ClearCustomIconTheme()
 			return
 		}
-		if w.Win == nil {
-			_ = w.Guard.RunWithError("themes", func() error {
-				_, err := themes.LoadVSCodeIconTheme(iconPath)
-				return err
+		applyResult := func(reqPath string, pack *themes.IconPack, missing bool) {
+			if w.lastIconTheme != reqPath {
+				return
+			}
+			if missing {
+				themes.ClearCustomIconTheme()
+				w.lastIconTheme = "builtin"
+				w.updateConfig(func(c *config.Config) {
+					if c.IconTheme == reqPath {
+						c.IconTheme = "builtin"
+					}
+				})
+				return
+			}
+			if pack != nil && pack.Path != "" && !strings.EqualFold(filepath.Clean(pack.Path), filepath.Clean(reqPath)) {
+				w.lastIconTheme = pack.Path
+				w.updateConfig(func(c *config.Config) {
+					if c.IconTheme == reqPath {
+						c.IconTheme = pack.Path
+					}
+				})
+			}
+		}
+		loadIcon := func(p string) (*themes.IconPack, bool, error) {
+			var pack *themes.IconPack
+			var missing bool
+			err := w.Guard.RunWithError("themes", func() error {
+				var e error
+				pack, e = themes.LoadVSCodeIconTheme(p)
+				if errors.Is(e, os.ErrNotExist) {
+					missing = true
+					return nil
+				}
+				return e
 			})
+			return pack, missing, err
+		}
+		if w.Win == nil {
+			pack, missing, err := loadIcon(iconPath)
+			if err == nil {
+				applyResult(iconPath, pack, missing)
+			}
 			return
 		}
 		// VS Code 图标包在后台协程加载（支持二进制缓存快速命中），加载完毕后刷新 UI 图标
 		go func(p string) {
-			err := w.Guard.RunWithError("themes", func() error {
-				_, e := themes.LoadVSCodeIconTheme(p)
-				return e
-			})
+			pack, missing, err := loadIcon(p)
 			if err == nil {
-				w.runOnUI(func() {})
+				w.runOnUI(func() {
+					applyResult(p, pack, missing)
+				})
 			}
 		}(iconPath)
 	}
@@ -1257,7 +1305,7 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 	}
 	// Ctrl+Alt+M 对当前选中段落/公式/代码块添加高亮与富文本 Markdown 批注（仅 Markdown 标签）
 	if !isPDFTab && (c.Shortcut(ui.Cmd|ui.Alt, ui.KeyM) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Alt, ui.KeyM))) {
-		w.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, true)
+		w.AnnotateCurrentSelectionOrParagraph(w.preferredAnnotationColor(), true)
 		return
 	}
 
@@ -1355,6 +1403,8 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyS) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyS)) {
 		if isPDFTab {
+			w.commitPDFNoteEdit(activeTab)
+			activeTab.PDF.CommitPopoverNoteEdit()
 			w.savePDFSidecarAsync(activeTab.PDF.Path, activeTab.PDF.Annot, true)
 			return
 		}
@@ -1376,6 +1426,14 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 		})
 		return
 	}
+	inNonDocInput := w.EditingAnnotationID != "" ||
+		w.rightDrawerHasFocus ||
+		w.sidebarHasFocus ||
+		w.Palette.Open ||
+		w.Settings.Open ||
+		w.QuickFinderOpen ||
+		w.Finding ||
+		w.Sidebar.InlineMode != sidebar.InlineNone
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyE) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyE)) {
 		w.ExportHTMLDialog()
 	}
@@ -1385,7 +1443,7 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyI) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyI)) {
 		w.InsertLocalImageDialog()
 	}
-	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyV) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyV)) {
+	if !inNonDocInput && (c.Shortcut(ui.Cmd|ui.Shift, ui.KeyV) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyV))) {
 		w.PasteClipboardImage()
 	}
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyM) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyM)) {
@@ -1758,6 +1816,16 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 		OnSetShelfGroup:       w.SetReadingShelfGroup,
 		OnMoveShelfItem:       w.MoveReadingShelfItem,
 		OnResetShelfProgress:  w.ResetReadingProgress,
+		OnCollapsedProjectsChange: func(collapsed []string) {
+			w.updateConfig(func(c *config.Config) {
+				c.CollapsedProjects = collapsed
+			})
+		},
+		OnShelfCollapsedChange: func(collapsed bool) {
+			w.updateConfig(func(c *config.Config) {
+				c.ShelfCollapsed = collapsed
+			})
+		},
 		OnCopyPath:            w.copyTextToClipboard,
 		OnOpenQuickFinder:     w.OpenQuickOpenPalette,
 		OnOpenInNewTab: func(path string) {
@@ -2811,7 +2879,7 @@ func (w *WindowController) paletteItems() []palette.Item {
 			ID: "add-annotation", Category: i18n.T("批注", "Notes"), Title: i18n.T("为当前段落 / 选区 / 公式添加高亮与批注", "Highlight & Annotate Selection"), Shortcut: "Ctrl+Alt+M",
 			Desc:     i18n.T("支持荧光笔高亮、完整 Markdown 格式、LaTeX 数学公式与 Ctrl+V 粘贴截图", "Highlight text and attach Markdown / LaTeX / image annotations"),
 			Keywords: "annotate comment highlight note paper 批注 注释 高亮 论文 评论",
-			Run:      func() bool { w.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, true); return false },
+			Run:      func() bool { w.AnnotateCurrentSelectionOrParagraph(w.preferredAnnotationColor(), true); return false },
 		},
 		{
 			ID: "toggle-annotation-panel", Category: i18n.T("批注", "Notes"), Title: i18n.T("打开 / 收起论文批注与高亮侧边栏", "Toggle Annotations Side Panel"),
@@ -3051,6 +3119,16 @@ func (w *WindowController) paletteItems() []palette.Item {
 				ID: "pdf-cycle-paper", Category: "PDF", Title: i18n.T("切换 PDF 纸面护眼滤镜（原纸 / 护眼 / 暗夜纸）", "Cycle PDF Paper Filter (Original / Sepia / Dark)"),
 				Keywords: "pdf paper sepia dark filter 纸面 护眼 暗夜",
 				Run:      func() bool { w.CyclePDFPaperFilter(pdfTab); return false },
+			},
+			{
+				ID: "pdf-toggle-click-show-note", Category: "PDF", Title: i18n.T("切换点击 PDF 评注文本时就地显示评注", "Toggle Show Note Popover on Annotated PDF Text"),
+				Keywords: "pdf click note popover 评注 批注 浮层 开关",
+				Run: func() bool {
+					w.updateConfig(func(c *config.Config) {
+						c.PDFClickShowNote = !c.PDFClickShowNote
+					})
+					return false
+				},
 			},
 			{
 				ID: "pdf-toggle-spread", Category: "PDF", Title: i18n.T("切换 PDF 单页 / 双页视图", "Toggle PDF Single / Spread Layout"),
@@ -3619,9 +3697,13 @@ func (w *WindowController) applyVSCodeIconTheme(path string) {
 		w.notify(i18n.T("导入文件图标主题失败", "Failed to Import Icon Theme"), err.Error(), "error")
 		return
 	}
-	w.lastIconTheme = path
+	resolvedPath := path
+	if pack != nil && pack.Path != "" {
+		resolvedPath = pack.Path
+	}
+	w.lastIconTheme = resolvedPath
 	w.updateConfig(func(c *config.Config) {
-		c.IconTheme = path
+		c.IconTheme = resolvedPath
 	})
 	name := filepath.Base(path)
 	if pack != nil {
@@ -3668,35 +3750,7 @@ func (w *WindowController) InsertLocalImageDialog() {
 }
 
 func (w *WindowController) PasteClipboardImage() {
-	data := mygo.Clipboard.ReadImage()
-	if len(data) == 0 {
-		w.notify(i18n.T("剪贴板中无图片", "No Image in Clipboard"), i18n.T("请先截图或复制一张图片后再按 Ctrl+Shift+V", "Copy an image or take a screenshot before pressing Ctrl+Shift+V"), "warning")
-		return
-	}
-	var saveDir, relPrefix string
-	if w.Host != nil && w.Host.State().Path != "" {
-		saveDir = filepath.Join(filepath.Dir(w.Host.State().Path), "assets")
-		relPrefix = "assets/"
-	} else {
-		saveDir = filepath.Join(os.TempDir(), "mdmygo-images")
-		relPrefix = ""
-	}
-	if err := os.MkdirAll(saveDir, 0o755); err != nil {
-		w.notify(i18n.T("保存剪贴板图片失败", "Failed to Save Clipboard Image"), err.Error(), "error")
-		return
-	}
-	name := fmt.Sprintf("img-%s.png", time.Now().Format("20060102-150405"))
-	fullPath := filepath.Join(saveDir, name)
-	if err := os.WriteFile(fullPath, data, 0o644); err != nil {
-		w.notify(i18n.T("写入剪贴板图片失败", "Failed to Write Clipboard Image"), err.Error(), "error")
-		return
-	}
-	linkPath := fullPath
-	if relPrefix != "" {
-		linkPath = relPrefix + name
-	}
-	w.insertBlockSnippet(fmt.Sprintf("![%s](%s)", name, linkPath), -1)
-	w.notify(i18n.T("已粘贴剪贴板图片", "Clipboard Image Pasted"), name, "success")
+	w.pasteClipboardImageIntoTab(w.activeTab(), false)
 }
 
 func (w *WindowController) JumpToLine(line int) {

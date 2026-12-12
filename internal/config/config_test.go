@@ -390,3 +390,63 @@ func TestPaperAndIconToneDefaultsAndNormalize(t *testing.T) {
 		t.Fatalf("expected fallback auto, got paper=%q icon=%q", got.PaperTone, got.IconTone)
 	}
 }
+
+func TestAnnotationColorAndPDFToolbarScalePersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Get().AnnotationColor != "yellow" || s.Get().PDFToolbarScale != 1.0 {
+		t.Fatalf("unexpected defaults: color=%q scale=%v", s.Get().AnnotationColor, s.Get().PDFToolbarScale)
+	}
+	if err := s.Update(func(c *Config) {
+		c.AnnotationColor = " BLUE "
+		c.PDFToolbarScale = 1.4
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Get(); got.AnnotationColor != "blue" || got.PDFToolbarScale != 1.4 {
+		t.Fatalf("unexpected reloaded values: color=%q scale=%v", got.AnnotationColor, got.PDFToolbarScale)
+	}
+	if err := reloaded.Update(func(c *Config) {
+		c.AnnotationColor = "invalid"
+		c.PDFToolbarScale = 5.0
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Get(); got.AnnotationColor != "yellow" || got.PDFToolbarScale != 1.6 {
+		t.Fatalf("expected clamped fallback values, got color=%q scale=%v", got.AnnotationColor, got.PDFToolbarScale)
+	}
+}
+
+func TestCollapsedProjectsAndShelfCollapsedPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Get().CollapsedProjects) != 0 || s.Get().ShelfCollapsed {
+		t.Fatalf("expected empty CollapsedProjects and ShelfCollapsed=false by default")
+	}
+	if err := s.Update(func(c *Config) {
+		c.CollapsedProjects = []string{"  D:/projA ", "D:/projA", "D:/projB"}
+		c.ShelfCollapsed = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reloaded.Get()
+	if !got.ShelfCollapsed || len(got.CollapsedProjects) != 2 || got.CollapsedProjects[0] != "D:/projA" || got.CollapsedProjects[1] != "D:/projB" {
+		t.Fatalf("unexpected persisted sidebar collapse state: %+v", got)
+	}
+}

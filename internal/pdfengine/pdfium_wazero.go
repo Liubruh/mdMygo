@@ -26,14 +26,31 @@ import (
 	"github.com/klippa-app/go-pdfium/structs"
 	"github.com/klippa-app/go-pdfium/webassembly"
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
+)
+
+const (
+	wasmMemoryLimitPages   = uint32(4096)     // 256 MiB 上限，防止 WASM 线性内存无限膨胀
+	wasmRecycleRenderBytes = int64(256 << 20) // 单文档累计渲染 256 MiB 像素后自动重建 WASM 实例回收线性内存
 )
 
 var (
-	wasmInitMu sync.Mutex
-	wasmPool   pdfium.Pool
-	wasmInst   pdfium.Pdfium
-	wasmMu     sync.Mutex
+	wasmInitMu        sync.Mutex
+	wasmPool          pdfium.Pool
+	wasmInst          pdfium.Pdfium
+	wasmCompCache     wazero.CompilationCache
+	wasmMu            sync.Mutex
+	wasmOpenDocs      int
+	wasmRenderedBytes int64
 )
+
+// WasmInstanceActive 报告当前是否持有活跃的 WASM PDFium 运行时实例（供测试验证关闭释放）。
+func WasmInstanceActive() bool {
+	wasmInitMu.Lock()
+	defer wasmInitMu.Unlock()
+	return wasmInst != nil
+}
 
 func getWasmInstance() (pdfium.Pdfium, error) {
 	wasmInitMu.Lock()
@@ -41,12 +58,27 @@ func getWasmInstance() (pdfium.Pdfium, error) {
 	if wasmInst != nil {
 		return wasmInst, nil
 	}
+	rtCfg := wazero.NewRuntimeConfig().
+		WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling).
+		WithDebugInfoEnabled(false).
+		WithMemoryLimitPages(wasmMemoryLimitPages)
+	var cc wazero.CompilationCache
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		dir := filepath.Join(cacheDir, "mdmygo", "wazero-cache")
+		if mkErr := os.MkdirAll(dir, 0o755); mkErr == nil {
+			if c, cErr := wazero.NewCompilationCacheWithDir(dir); cErr == nil {
+				cc = c
+				rtCfg = rtCfg.WithCompilationCache(cc)
+			}
+		}
+	}
 	pool, err := webassembly.Init(webassembly.Config{
-		Context:      context.Background(),
-		MinIdle:      1,
-		MaxIdle:      1,
-		MaxTotal:     1,
-		ReuseWorkers: true,
+		Context:       context.Background(),
+		MinIdle:       1,
+		MaxIdle:       1,
+		MaxTotal:      1,
+		ReuseWorkers:  true,
+		RuntimeConfig: rtCfg,
 		// 在 Windows GUI (-H=windowsgui) 无控制台进程中 os.Stdout/Stderr 句柄无效，
 		// 必须重定向至 io.Discard 且清空 WASI FSConfig，否则 wazero 实例化必定失败。
 		Stdout:   io.Discard,
@@ -54,21 +86,28 @@ func getWasmInstance() (pdfium.Pdfium, error) {
 		FSConfig: wazero.NewFSConfig(),
 	})
 	if err != nil {
+		if cc != nil {
+			_ = cc.Close(context.Background())
+		}
 		return nil, err
 	}
 	inst, err := pool.GetInstance(30 * time.Second)
 	if err != nil {
 		_ = pool.Close()
+		if cc != nil {
+			_ = cc.Close(context.Background())
+		}
 		return nil, err
 	}
 	wasmPool = pool
 	wasmInst = inst
+	wasmCompCache = cc
+	debug.FreeOSMemory()
 	return wasmInst, nil
 }
 
 func resetWasmInstanceLocked() {
 	wasmInitMu.Lock()
-	defer wasmInitMu.Unlock()
 	if wasmInst != nil {
 		_ = wasmInst.Close()
 		wasmInst = nil
@@ -77,6 +116,13 @@ func resetWasmInstanceLocked() {
 		_ = wasmPool.Close()
 		wasmPool = nil
 	}
+	if wasmCompCache != nil {
+		_ = wasmCompCache.Close(context.Background())
+		wasmCompCache = nil
+	}
+	wasmInitMu.Unlock()
+	wasmRenderedBytes = 0
+	debug.FreeOSMemory()
 }
 
 func isFatalWasmErr(err error) bool {
@@ -90,7 +136,8 @@ func isFatalWasmErr(err error) bool {
 type wasmPDFiumDoc struct {
 	inst      pdfium.Pdfium
 	path      string
-	raw       []byte
+	file      *os.File
+	fileSize  int64
 	doc       references.FPDF_DOCUMENT
 	cnt       int
 	pageSizes [][2]float32
@@ -100,30 +147,51 @@ func openWasmPDFium(path string) (Document, error) {
 	if err := checkPDFFileSize(path); err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	if !bytes.HasPrefix(raw, []byte("%PDF-")) {
-		// Allow leading whitespace/BOM before %PDF- if any, otherwise let PDFium verify.
-		if idx := bytes.Index(raw[:min(len(raw), 1024)], []byte("%PDF-")); idx < 0 {
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if st.Size() <= 0 || st.Size() > maxPDFFileBytes {
+		_ = f.Close()
+		return nil, fmt.Errorf("invalid pdf file size: %d", st.Size())
+	}
+	hdr, err := io.ReadAll(io.LimitReader(f, 1024))
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !bytes.HasPrefix(hdr, []byte("%PDF-")) {
+		if idx := bytes.Index(hdr, []byte("%PDF-")); idx < 0 {
+			_ = f.Close()
 			return nil, errors.New("invalid PDF file: missing %PDF- header")
 		}
 	}
-
-	inst, err := getWasmInstance()
-	if err != nil {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
 		return nil, err
 	}
 
 	wasmMu.Lock()
 	defer wasmMu.Unlock()
 
+	inst, err := getWasmInstance()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+
 	opened, err := inst.OpenDocument(&requests.OpenDocument{
-		File: &raw,
+		FileReader:     f,
+		FileReaderSize: st.Size(),
 	})
 	if err != nil {
-		if isFatalWasmErr(err) {
+		_ = f.Close()
+		if isFatalWasmErr(err) || wasmOpenDocs == 0 {
 			resetWasmInstanceLocked()
 		}
 		return nil, err
@@ -134,24 +202,24 @@ func openWasmPDFium(path string) (Document, error) {
 	})
 	if err != nil || cntResp.PageCount <= 0 || cntResp.PageCount > maxPDFPages {
 		_, _ = inst.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: opened.Document})
+		_ = f.Close()
 		if err != nil {
-			if isFatalWasmErr(err) {
+			if isFatalWasmErr(err) || wasmOpenDocs == 0 {
 				resetWasmInstanceLocked()
 			}
 			return nil, err
+		}
+		if wasmOpenDocs == 0 {
+			resetWasmInstanceLocked()
 		}
 		return nil, fmt.Errorf("invalid pdf page count: %d", cntResp.PageCount)
 	}
 
 	sizes := make([][2]float32, cntResp.PageCount)
 	for i := 0; i < cntResp.PageCount; i++ {
-		sz, err := inst.GetPageSize(&requests.GetPageSize{
-			Page: requests.Page{
-				ByIndex: &requests.PageByIndex{
-					Document: opened.Document,
-					Index:    i,
-				},
-			},
+		sz, err := inst.FPDF_GetPageSizeByIndex(&requests.FPDF_GetPageSizeByIndex{
+			Document: opened.Document,
+			Index:    i,
 		})
 		if err == nil && sz.Width > 1 && sz.Height > 1 {
 			sizes[i] = [2]float32{float32(sz.Width), float32(sz.Height)}
@@ -159,11 +227,13 @@ func openWasmPDFium(path string) (Document, error) {
 			sizes[i] = [2]float32{595, 842}
 		}
 	}
+	wasmOpenDocs++
 
 	return &wasmPDFiumDoc{
 		inst:      inst,
 		path:      path,
-		raw:       raw,
+		file:      f,
+		fileSize:  st.Size(),
 		doc:       opened.Document,
 		cnt:       cntResp.PageCount,
 		pageSizes: sizes,
@@ -184,6 +254,68 @@ func (d *wasmPDFiumDoc) PageSize(pageIdx int) (float32, float32, error) {
 	return 595, 842, nil
 }
 
+func copyRenderedToOpaqueRGBA(rendered image.Image) *image.RGBA {
+	b := rendered.Bounds()
+	w, h := b.Dx(), b.Dy()
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	if src, ok := rendered.(*image.RGBA); ok {
+		rowBytes := w * 4
+		for y := 0; y < h; y++ {
+			srcOff := src.PixOffset(b.Min.X, b.Min.Y+y)
+			dstOff := y * out.Stride
+			row := out.Pix[dstOff : dstOff+rowBytes]
+			copy(row, src.Pix[srcOff:srcOff+rowBytes])
+			for i := 0; i < rowBytes; i += 4 {
+				a := uint32(row[i+3])
+				if a == 255 {
+					continue
+				}
+				if a == 0 {
+					row[i+0], row[i+1], row[i+2], row[i+3] = 255, 255, 255, 255
+					continue
+				}
+				inv := 255 - a
+				row[i+0] = uint8((uint32(row[i+0])*a + 255*inv + 127) / 255)
+				row[i+1] = uint8((uint32(row[i+1])*a + 255*inv + 127) / 255)
+				row[i+2] = uint8((uint32(row[i+2])*a + 255*inv + 127) / 255)
+				row[i+3] = 255
+			}
+		}
+		return out
+	}
+	draw.Draw(out, out.Bounds(), &image.Uniform{C: color.RGBA{255, 255, 255, 255}}, image.Point{}, draw.Src)
+	draw.Draw(out, out.Bounds(), rendered, b.Min, draw.Over)
+	return out
+}
+
+func (d *wasmPDFiumDoc) maybeRecycleWasmLocked() {
+	if wasmOpenDocs != 1 || wasmRenderedBytes < wasmRecycleRenderBytes || d.file == nil || d.doc == "" || d.inst == nil {
+		return
+	}
+	_, _ = d.inst.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: d.doc})
+	d.doc = ""
+	d.inst = nil
+	resetWasmInstanceLocked()
+	newInst, err := getWasmInstance()
+	if err != nil {
+		return
+	}
+	if _, err := d.file.Seek(0, io.SeekStart); err != nil {
+		resetWasmInstanceLocked()
+		return
+	}
+	opened, err := newInst.OpenDocument(&requests.OpenDocument{
+		FileReader:     d.file,
+		FileReaderSize: d.fileSize,
+	})
+	if err != nil {
+		resetWasmInstanceLocked()
+		return
+	}
+	d.inst = newInst
+	d.doc = opened.Document
+}
+
 func (d *wasmPDFiumDoc) RenderPage(pageIdx int, widthPx, heightPx int, rotation int) (*image.RGBA, error) {
 	if pageIdx < 0 || pageIdx >= d.cnt {
 		return nil, fmt.Errorf("page index out of range: %d", pageIdx)
@@ -194,6 +326,99 @@ func (d *wasmPDFiumDoc) RenderPage(pageIdx int, widthPx, heightPx int, rotation 
 	if rot%180 != 0 {
 		reqW, reqH = heightPx, widthPx
 	}
+
+	wasmMu.Lock()
+	defer wasmMu.Unlock()
+	if d.doc == "" || d.inst == nil {
+		return nil, errors.New("document closed")
+	}
+
+	resp, err := d.inst.RenderPageInPixels(&requests.RenderPageInPixels{
+		Page: requests.Page{
+			ByIndex: &requests.PageByIndex{
+				Document: d.doc,
+				Index:    pageIdx,
+			},
+		},
+		Width:       reqW,
+		Height:      reqH,
+		RenderFlags: enums.FPDF_RENDER_FLAG_ANNOT,
+		RenderForm:  false,
+		Document:    &d.doc,
+	})
+	if err != nil {
+		if isFatalWasmErr(err) {
+			d.doc = ""
+			d.inst = nil
+			resetWasmInstanceLocked()
+		}
+		return nil, err
+	}
+
+	rendered := resp.Result.RenderedImage
+	if rendered == nil {
+		resp.Cleanup()
+		return nil, errors.New("pdfium-wasm rendered empty image")
+	}
+
+	// 必须将 WASM 线性内存中的像素拷贝至独立 Go *image.RGBA 后再释放位图，
+	// 同时在纯白纸底上做合成（避免含透明通道的 PDF 图表呈现黑底）。
+	out := copyRenderedToOpaqueRGBA(rendered)
+	resp.Cleanup()
+
+	if rot != 0 {
+		out = rotateRGBA(out, rot)
+	}
+	wasmRenderedBytes += int64(out.Bounds().Dx()) * int64(out.Bounds().Dy()) * 4
+	d.maybeRecycleWasmLocked()
+	return out, nil
+}
+
+func (d *wasmPDFiumDoc) RenderPageRegion(pageIdx int, fullW, fullH int, visNorm pdfannot.NormRect, rotation int) (*image.RGBA, error) {
+	if pageIdx < 0 || pageIdx >= d.cnt {
+		return nil, fmt.Errorf("page index out of range: %d", pageIdx)
+	}
+	vx0 := clamp01(visNorm.X)
+	vy0 := clamp01(visNorm.Y)
+	vx1 := clamp01(visNorm.X + visNorm.W)
+	vy1 := clamp01(visNorm.Y + visNorm.H)
+	if vx1 <= vx0 || vy1 <= vy0 {
+		return nil, errors.New("empty render region")
+	}
+	rot := pdfannot.NormalizeRotation(rotation)
+
+	mapInv := func(vx, vy float32) (float32, float32) {
+		switch rot {
+		case 90:
+			return vy, 1 - vx
+		case 180:
+			return 1 - vx, 1 - vy
+		case 270:
+			return 1 - vy, vx
+		default:
+			return vx, vy
+		}
+	}
+	ax0, ay0 := mapInv(vx0, vy0)
+	ax1, ay1 := mapInv(vx1, vy1)
+	nx0, nx1 := clamp01(min(ax0, ax1)), clamp01(max(ax0, ax1))
+	ny0, ny1 := clamp01(min(ay0, ay1)), clamp01(max(ay0, ay1))
+	if nx1 <= nx0 || ny1 <= ny0 {
+		return nil, errors.New("empty unrotated render region")
+	}
+
+	pw, ph := float64(595), float64(842)
+	if pageIdx < len(d.pageSizes) && d.pageSizes[pageIdx][0] > 1 && d.pageSizes[pageIdx][1] > 1 {
+		pw, ph = float64(d.pageSizes[pageIdx][0]), float64(d.pageSizes[pageIdx][1])
+	}
+
+	visTileW := max(1, int(math.Round(float64(fullW)*float64(vx1-vx0))))
+	visTileH := max(1, int(math.Round(float64(fullH)*float64(vy1-vy0))))
+	reqW, reqH := visTileW, visTileH
+	if rot%180 != 0 {
+		reqW, reqH = visTileH, visTileW
+	}
+	reqW, reqH = clampRenderSize(reqW, reqH)
 
 	wasmMu.Lock()
 	defer wasmMu.Unlock()
@@ -211,33 +436,38 @@ func (d *wasmPDFiumDoc) RenderPage(pageIdx int, widthPx, heightPx int, rotation 
 		Width:       reqW,
 		Height:      reqH,
 		RenderFlags: enums.FPDF_RENDER_FLAG_ANNOT,
-		RenderForm:  true,
+		RenderForm:  false,
 		Document:    &d.doc,
+		Crop: &requests.RenderPageCrop{
+			X:      float64(nx0) * pw,
+			Y:      float64(ny0) * ph,
+			Width:  float64(nx1-nx0) * pw,
+			Height: float64(ny1-ny0) * ph,
+		},
 	})
 	if err != nil {
 		if isFatalWasmErr(err) {
+			d.doc = ""
+			d.inst = nil
 			resetWasmInstanceLocked()
-			_ = debug.SetMemoryLimit(-1)
 		}
 		return nil, err
 	}
-	defer resp.Cleanup()
 
 	rendered := resp.Result.RenderedImage
 	if rendered == nil {
-		return nil, errors.New("pdfium-wasm rendered empty image")
+		resp.Cleanup()
+		return nil, errors.New("pdfium-wasm rendered empty region image")
 	}
 
-	// 必须将 WASM 线性内存中的像素拷贝至独立 Go *image.RGBA 后才调用 Cleanup()，
-	// 同时在纯白纸底上做 Over 合成（避免含透明通道的 PDF 图表呈现黑底）。
-	b := rendered.Bounds()
-	out := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	draw.Draw(out, out.Bounds(), &image.Uniform{C: color.RGBA{255, 255, 255, 255}}, image.Point{}, draw.Src)
-	draw.Draw(out, out.Bounds(), rendered, b.Min, draw.Over)
+	out := copyRenderedToOpaqueRGBA(rendered)
+	resp.Cleanup()
 
 	if rot != 0 {
-		return rotateRGBA(out, rot), nil
+		out = rotateRGBA(out, rot)
 	}
+	wasmRenderedBytes += int64(out.Bounds().Dx()) * int64(out.Bounds().Dy()) * 4
+	d.maybeRecycleWasmLocked()
 	return out, nil
 }
 
@@ -415,26 +645,47 @@ func (d *wasmPDFiumDoc) SaveWithAnnotations(dstPath string, edits []pdfannot.Pag
 func (d *wasmPDFiumDoc) buildSavedBytes(edits []pdfannot.PageEditOp, items []pdfannot.Annotation) ([]byte, error) {
 	wasmMu.Lock()
 	defer wasmMu.Unlock()
-	if len(d.raw) == 0 {
+	if d.path == "" || d.doc == "" || d.inst == nil {
 		return nil, errors.New("pdfium-wasm document source unavailable")
 	}
 
+	srcFile, err := os.Open(d.path)
+	if err != nil {
+		return nil, err
+	}
+	defer srcFile.Close()
+	st, err := srcFile.Stat()
+	if err != nil {
+		return nil, err
+	}
+
+	fatal := false
 	opened, err := d.inst.OpenDocument(&requests.OpenDocument{
-		File: &d.raw,
+		FileReader:     srcFile,
+		FileReaderSize: st.Size(),
 	})
 	if err != nil {
 		if isFatalWasmErr(err) {
+			fatal = true
+			d.doc = ""
+			d.inst = nil
 			resetWasmInstanceLocked()
 		}
 		return nil, err
 	}
 	copyDoc := opened.Document
 	defer func() {
+		if fatal || d.inst == nil {
+			return
+		}
 		_, _ = d.inst.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: copyDoc})
 	}()
 
 	var newPages []references.FPDF_PAGE
 	defer func() {
+		if fatal || d.inst == nil {
+			return
+		}
 		for _, pgRef := range newPages {
 			_, _ = d.inst.FPDF_ClosePage(&requests.FPDF_ClosePage{Page: pgRef})
 		}
@@ -504,6 +755,9 @@ func (d *wasmPDFiumDoc) buildSavedBytes(edits []pdfannot.PageEditOp, items []pdf
 	if err != nil || out.Len() == 0 {
 		if err != nil {
 			if isFatalWasmErr(err) {
+				fatal = true
+				d.doc = ""
+				d.inst = nil
 				resetWasmInstanceLocked()
 			}
 			return nil, err
@@ -639,13 +893,26 @@ func (d *wasmPDFiumDoc) writeAnnotWasm(doc references.FPDF_DOCUMENT, pageIdx int
 func (d *wasmPDFiumDoc) Close() error {
 	wasmMu.Lock()
 	defer wasmMu.Unlock()
-	if d.doc != "" {
-		_, err := d.inst.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: d.doc})
+	var err error
+	wasOpen := d.doc != "" || d.file != nil
+	if d.doc != "" && d.inst != nil {
+		_, err = d.inst.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: d.doc})
 		d.doc = ""
-		d.raw = nil
-		return err
 	}
-	return nil
+	d.inst = nil
+	if d.file != nil {
+		_ = d.file.Close()
+		d.file = nil
+	}
+	if wasOpen {
+		if wasmOpenDocs > 0 {
+			wasmOpenDocs--
+		}
+		if wasmOpenDocs == 0 {
+			resetWasmInstanceLocked()
+		}
+	}
+	return err
 }
 
 func clamp01(v float32) float32 {

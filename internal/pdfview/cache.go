@@ -9,14 +9,18 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// CacheKey 唯一标识一帧缓存的 PDF 页面光栅位图。
+// CacheKey 唯一标识一帧缓存的 PDF 页面或切片光栅位图。
 type CacheKey struct {
-	PageUID string
-	Width   int
-	Height  int
-	Rot     int
-	Filter  pdfannot.PaperFilter
-	Thumb   bool
+	PageUID  string
+	Width    int
+	Height   int
+	Rot      int
+	Filter   pdfannot.PaperFilter
+	Thumb    bool
+	TileCols int
+	TileRows int
+	TileX    int
+	TileY    int
 }
 
 type cacheEntry struct {
@@ -27,18 +31,20 @@ type cacheEntry struct {
 }
 
 type renderTask struct {
-	gen uint64
-	key CacheKey
-	fn  func() (*image.RGBA, error)
+	gen     uint64
+	taskGen uint64
+	key     CacheKey
+	fn      func() (*image.RGBA, error)
 }
 
-// PageCache 为 PDF 主页面与缩略图提供后台异步光栅化协程池与有界 LRU GPU 位图缓存。
+// PageCache 为 PDF 主页面与缩略图提供后台异步光栅化协程与有界 LRU GPU 位图缓存。
 // 主 UI 线程仅查缓存或入队任务，绝不执行阻塞光栅化 I/O。
 type PageCache struct {
 	mu        sync.Mutex
 	maxBytes  int64
 	curBytes  int64
 	gen       uint64
+	taskGen   uint64
 	entries   map[CacheKey]*cacheEntry
 	lru       *list.List
 	inflight  map[CacheKey]bool
@@ -50,10 +56,10 @@ type PageCache struct {
 	closeOnce sync.Once
 }
 
-// NewPageCache 创建 PDF 页面异步缓存（默认上限 192 MiB，2 个后台渲染工作协程）。
+// NewPageCache 创建 PDF 页面异步缓存（默认上限 64 MiB，单后台渲染工作协程串行匹配 PDFium 锁）。
 func NewPageCache(maxBytes int64, onReady func()) *PageCache {
 	if maxBytes <= 0 {
-		maxBytes = 192 << 20
+		maxBytes = 64 << 20
 	}
 	pc := &PageCache{
 		maxBytes: maxBytes,
@@ -61,14 +67,22 @@ func NewPageCache(maxBytes int64, onReady func()) *PageCache {
 		lru:      list.New(),
 		inflight: make(map[CacheKey]bool),
 		failed:   make(map[CacheKey]int),
-		queue:    make(chan renderTask, 64),
+		queue:    make(chan renderTask, 24),
 		done:     make(chan struct{}),
 		onReady:  onReady,
 	}
-	for i := 0; i < 2; i++ {
-		go pc.worker()
-	}
+	go pc.worker()
 	return pc
+}
+
+func (pc *PageCache) drainQueueLocked() {
+	for {
+		select {
+		case <-pc.queue:
+		default:
+			return
+		}
+	}
 }
 
 func (pc *PageCache) worker() {
@@ -80,15 +94,15 @@ func (pc *PageCache) worker() {
 		case task = <-pc.queue:
 		}
 		pc.mu.Lock()
-		closed := pc.closed
-		curGen := pc.gen
-		pc.mu.Unlock()
-		if closed || task.gen != curGen {
-			pc.mu.Lock()
-			delete(pc.inflight, task.key)
+		stale := pc.closed || task.gen != pc.gen || task.taskGen != pc.taskGen
+		if stale {
+			if task.gen == pc.gen && task.taskGen == pc.taskGen {
+				delete(pc.inflight, task.key)
+			}
 			pc.mu.Unlock()
 			continue
 		}
+		pc.mu.Unlock()
 
 		var img *image.RGBA
 		var err error
@@ -103,31 +117,36 @@ func (pc *PageCache) worker() {
 		}()
 		if panicked || err != nil || img == nil {
 			pc.mu.Lock()
-			delete(pc.inflight, task.key)
-			if !pc.closed {
-				pc.failed[task.key]++
+			if task.gen == pc.gen && task.taskGen == pc.taskGen {
+				delete(pc.inflight, task.key)
+				if !pc.closed {
+					pc.failed[task.key]++
+				}
 			}
 			pc.mu.Unlock()
 			continue
 		}
-		filtered := ApplyPaperFilter(img, task.key.Filter)
+		filtered := ApplyPaperFilterInPlace(img, task.key.Filter)
 		bmp := ui.NewBitmap(filtered)
 		sz := int64(filtered.Bounds().Dx()) * int64(filtered.Bounds().Dy()) * 4
 
 		pc.mu.Lock()
-		delete(pc.inflight, task.key)
 		var cb func()
-		if !pc.closed && task.gen == pc.gen {
-			if old, ok := pc.entries[task.key]; ok {
-				pc.curBytes -= old.bytes
-				pc.lru.Remove(old.elem)
+		if task.gen == pc.gen && task.taskGen == pc.taskGen {
+			delete(pc.inflight, task.key)
+			if !pc.closed {
+				if old, ok := pc.entries[task.key]; ok {
+					pc.curBytes -= old.bytes
+					pc.lru.Remove(old.elem)
+					old.bmp = nil
+				}
+				ent := &cacheEntry{key: task.key, bmp: bmp, bytes: sz}
+				ent.elem = pc.lru.PushFront(ent)
+				pc.entries[task.key] = ent
+				pc.curBytes += sz
+				pc.evictLocked()
+				cb = pc.onReady
 			}
-			ent := &cacheEntry{key: task.key, bmp: bmp, bytes: sz}
-			ent.elem = pc.lru.PushFront(ent)
-			pc.entries[task.key] = ent
-			pc.curBytes += sz
-			pc.evictLocked()
-			cb = pc.onReady
 		}
 		pc.mu.Unlock()
 
@@ -147,6 +166,7 @@ func (pc *PageCache) evictLocked() {
 		pc.lru.Remove(back)
 		delete(pc.entries, ent.key)
 		pc.curBytes -= ent.bytes
+		ent.bmp = nil
 	}
 }
 
@@ -155,7 +175,14 @@ func (pc *PageCache) GetOrRequest(key CacheKey, fn func() (*image.RGBA, error)) 
 	if pc == nil {
 		return nil, false
 	}
-	if pc.maxBytes >= 4<<20 && int64(key.Width)*int64(key.Height)*4 > pc.maxBytes/4 {
+	estW, estH := key.Width, key.Height
+	if key.TileCols > 0 {
+		estW = key.Width/max(1, key.TileCols) + 1
+	}
+	if key.TileRows > 0 {
+		estH = key.Height/max(1, key.TileRows) + 1
+	}
+	if pc.maxBytes >= 4<<20 && int64(estW)*int64(estH)*4 > pc.maxBytes/2 {
 		return nil, false
 	}
 	pc.mu.Lock()
@@ -174,24 +201,29 @@ func (pc *PageCache) GetOrRequest(key CacheKey, fn func() (*image.RGBA, error)) 
 		return nil, false
 	}
 	pc.inflight[key] = true
-	taskGen := pc.gen
+	gen := pc.gen
+	taskGen := pc.taskGen
 	pc.mu.Unlock()
 
 	select {
 	case <-pc.done:
 		pc.mu.Lock()
-		delete(pc.inflight, key)
+		if gen == pc.gen && taskGen == pc.taskGen {
+			delete(pc.inflight, key)
+		}
 		pc.mu.Unlock()
-	case pc.queue <- renderTask{gen: taskGen, key: key, fn: fn}:
+	case pc.queue <- renderTask{gen: gen, taskGen: taskGen, key: key, fn: fn}:
 	default:
 		pc.mu.Lock()
-		delete(pc.inflight, key)
+		if gen == pc.gen && taskGen == pc.taskGen {
+			delete(pc.inflight, key)
+		}
 		pc.mu.Unlock()
 	}
 	return nil, false
 }
 
-// FindAnyForPage 返回同一页任意已缓存分辨率的位图（供缩放拖拽期间平滑拉伸占位，避免闪烁黑屏）。
+// FindAnyForPage 返回同一页任意已缓存分辨率的整页位图（供缩放拖拽期间平滑拉伸占位，避免闪烁黑屏）。
 func (pc *PageCache) FindAnyForPage(pageUID string, rot int, filter pdfannot.PaperFilter) *ui.Bitmap {
 	if pc == nil {
 		return nil
@@ -200,14 +232,26 @@ func (pc *PageCache) FindAnyForPage(pageUID string, rot int, filter pdfannot.Pap
 	defer pc.mu.Unlock()
 	for el := pc.lru.Front(); el != nil; el = el.Next() {
 		ent := el.Value.(*cacheEntry)
-		if ent.key.PageUID == pageUID && ent.key.Rot == rot && ent.key.Filter == filter && !ent.key.Thumb {
+		if ent.key.PageUID == pageUID && ent.key.Rot == rot && ent.key.Filter == filter && !ent.key.Thumb && ent.key.TileCols == 0 {
 			return ent.bmp
 		}
 	}
 	return nil
 }
 
-// InvalidateAll 清空所有缓存位图（例如切换主题或全局刷新时），并递增代际计数防止在途过期帧回填。
+// CancelPending 取消队列中尚未完成的渲染任务（保留已缓存位图用于缩放占位）。
+func (pc *PageCache) CancelPending() {
+	if pc == nil {
+		return
+	}
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	pc.taskGen++
+	pc.inflight = make(map[CacheKey]bool)
+	pc.drainQueueLocked()
+}
+
+// InvalidateAll 清空所有缓存位图（例如切换纸面滤镜或标签页失活释放时），并递增代际计数防止在途过期帧回填。
 func (pc *PageCache) InvalidateAll() {
 	if pc == nil {
 		return
@@ -215,10 +259,16 @@ func (pc *PageCache) InvalidateAll() {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 	pc.gen++
+	pc.taskGen++
+	for _, ent := range pc.entries {
+		ent.bmp = nil
+	}
 	pc.entries = make(map[CacheKey]*cacheEntry)
+	pc.inflight = make(map[CacheKey]bool)
 	pc.lru.Init()
 	pc.failed = make(map[CacheKey]int)
 	pc.curBytes = 0
+	pc.drainQueueLocked()
 }
 
 // Close 关闭缓存工作协程并释放资源。
@@ -230,11 +280,16 @@ func (pc *PageCache) Close() {
 		pc.mu.Lock()
 		pc.closed = true
 		pc.gen++
+		pc.taskGen++
+		for _, ent := range pc.entries {
+			ent.bmp = nil
+		}
 		pc.entries = make(map[CacheKey]*cacheEntry)
 		pc.inflight = make(map[CacheKey]bool)
 		pc.failed = make(map[CacheKey]int)
 		pc.lru.Init()
 		pc.curBytes = 0
+		pc.drainQueueLocked()
 		pc.mu.Unlock()
 		close(pc.done)
 	})

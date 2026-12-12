@@ -1059,6 +1059,14 @@ func (s *State) renderEditor(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 			updateCfg(p, func(x *config.Config) { x.ShowAnnotations = v })
 		}
 	})
+
+	clickNote := cfg.PDFClickShowNote
+	settingRow(c, l.T("点击 PDF 评注文本时就地显示评注", "Show Note Popover on Annotated PDF Text"), l.T("开启后点击已评注的文字会在原位弹出评注内容并可直接编辑；关闭则仅在右侧批注栏中定位", "Click annotated text to see and edit its note in place; when off, it only locates the note in the side panel"), fs, func() {
+		if ui.Switch(c.Key("sv-sw-pdf-click-note"), &clickNote).Changed() {
+			v := clickNote
+			updateCfg(p, func(x *config.Config) { x.PDFClickShowNote = v })
+		}
+	})
 }
 
 func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {

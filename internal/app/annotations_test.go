@@ -311,11 +311,40 @@ func TestRedesignedAnnotationSelectionBarAndLivePreviewPanel(t *testing.T) {
 	tester.Frame()
 	tester.Frame()
 
-	if !tester.HasText("注释") || !tester.HasText("批注") || !tester.HasText("自动保存 · Esc 退出") {
+	if _, ok := tester.Access("高亮"); !ok {
+		t.Fatalf("expected floating selection bar Highlight icon button")
+	}
+	if _, ok := tester.Access("高亮并添加批注 (Ctrl+Alt+M)"); !ok {
+		t.Fatalf("expected floating selection bar Note icon button")
+	}
+	if !tester.HasText("批注") || !tester.HasText("自动保存 · Esc 退出") {
 		t.Fatalf("expected redesigned floating selection bar and live-preview annotation panel to render")
 	}
 	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
 		savePNG(t, filepath.Join(snapDir, "annotations-redesign.png"), tester)
+	}
+
+	// 点击颜色点仅记忆颜色，不直接生成高亮；再点击高亮按钮后使用该记忆色生成高亮
+	beforeCount := len(ctrl.activeTab().Notes)
+	if err := tester.Click("选择薄荷绿（记忆颜色）"); err != nil {
+		t.Fatalf("clicking color dot failed: %v", err)
+	}
+	tester.Frame()
+	if len(ctrl.activeTab().Notes) != beforeCount {
+		t.Fatalf("expected clicking color dot NOT to immediately create annotation, got %d -> %d", beforeCount, len(ctrl.activeTab().Notes))
+	}
+	if got := ctrl.currentConfig().AnnotationColor; got != annotations.ColorGreen {
+		t.Fatalf("expected persisted AnnotationColor=green, got %q", got)
+	}
+	if err := tester.Click("高亮"); err != nil {
+		t.Fatalf("clicking Highlight button failed: %v", err)
+	}
+	tester.Frame()
+	if len(ctrl.activeTab().Notes) != beforeCount+1 {
+		t.Fatalf("expected Highlight click to create 1 annotation, got %d -> %d", beforeCount, len(ctrl.activeTab().Notes))
+	}
+	if got := ctrl.activeTab().Notes[len(ctrl.activeTab().Notes)-1].Color; got != annotations.ColorGreen {
+		t.Fatalf("expected created annotation to use memorized green color, got %q", got)
 	}
 
 	// 按 Esc 提交退出编辑，确认整条批注正文中段落与公式块均完好保留

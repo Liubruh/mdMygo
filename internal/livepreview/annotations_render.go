@@ -193,7 +193,9 @@ func SplitNoteBlocks(body string) []NoteBlock {
 		raw := lines[i]
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
-			flushPara()
+			if len(paraBuf) > 0 {
+				paraBuf = append(paraBuf, "")
+			}
 			continue
 		}
 		// 1. 围栏代码块 ``` / ~~~
@@ -358,11 +360,17 @@ func RenderMarkdownNoteBlock(c *ui.Context, blk NoteBlock, opts MarkdownNoteRend
 	// 普通段落 / 标题 / 引用 / 列表（支持行内 Markdown 与 $...$ 公式）
 	lines := strings.Split(raw, "\n")
 	ui.Column(c).FillWidth().Gap(4).Children(func() {
+		prevBlank := false
 		for idx, ln := range lines {
 			trimmed := strings.TrimSpace(ln)
 			if trimmed == "" {
+				if !prevBlank {
+					ui.Box(c).Height(5)
+					prevBlank = true
+				}
 				continue
 			}
+			prevBlank = false
 			if m := reHeading.FindStringSubmatchIndex(trimmed); m != nil {
 				lvl := m[3] - m[2]
 				hText := strings.TrimSpace(trimmed[m[1]:])
@@ -412,7 +420,7 @@ func RenderMarkdownNoteBlock(c *ui.Context, blk NoteBlock, opts MarkdownNoteRend
 			row.Children(func() {
 				_, linkTarget = renderInlineMarkdownText(c, ln, inlineOpts)
 			})
-			if row.Clicked() && linkTarget != "" && opts.OnOpenLink != nil && len(parseInlineMarkdownSegs(ln)) == 1 {
+			if linkTarget != "" && opts.OnOpenLink != nil && len(parseInlineMarkdownSegs(ln)) == 1 && row.Clicked() {
 				opts.OnOpenLink(linkTarget)
 			}
 		}
@@ -450,7 +458,7 @@ func renderNoteImage(c *ui.Context, key string, spec imageSpec, opts MarkdownNot
 	imgWrap := ui.Column(c.Key(key)).FillWidth().AlignItems(ui.Center).Gap(3)
 	imgWrap.Children(func() {
 		imgEl := ui.Image(c.Key(key+"-bmp"), entry.src).Size(w, h).Radius(7).Border(1, t.Border.Alpha(0.65))
-		if imgEl.Clicked() && opts.UIState != nil {
+		if opts.UIState != nil && imgEl.Clicked() {
 			title := spec.Alt
 			if title == "" {
 				title = filepath.Base(spec.Src)

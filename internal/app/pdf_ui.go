@@ -8,7 +8,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Liubruh/mdMygo/internal/annotbar"
 	"github.com/Liubruh/mdMygo/internal/config"
+	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
@@ -183,9 +185,33 @@ func (w *WindowController) newPDFTab(absPath string) (*EditorTab, error) {
 	if !asyncOpen && openErr != nil {
 		ts.DocErr = openErr.Error()
 	}
+	if cfg.PDFToolbarScale >= 0.7 && cfg.PDFToolbarScale <= 1.6 {
+		ts.TBScale = cfg.PDFToolbarScale
+	}
+	ts.MarkupColor = pdfannot.NormalizeColor(cfg.AnnotationColor)
 
 	ts.OnSaveSidecar = func(p string, docSt pdfannot.DocumentState) {
 		w.savePDFSidecarAsync(p, docSt, false)
+	}
+	ts.OnToolbarScaleChange = func(scale float32) {
+		if w.Store != nil {
+			_ = w.Store.Update(func(c *config.Config) {
+				c.PDFToolbarScale = scale
+			})
+		}
+		for _, pane := range w.Panes {
+			if pane == nil {
+				continue
+			}
+			for _, t := range pane.Tabs {
+				if t != nil && t.IsPDF && t.PDF != nil {
+					t.PDF.TBScale = scale
+				}
+			}
+		}
+	}
+	ts.OnMarkupColorChange = func(color string) {
+		w.setAnnotationColorPreference(color)
 	}
 	ts.OnQuoteToMD = func(pdfPath string, pageNum int, quote, note string) {
 		w.QuotePDFToMarkdown(pdfPath, pageNum, quote, note)
@@ -195,6 +221,71 @@ func (w *WindowController) newPDFTab(absPath string) (*EditorTab, error) {
 	}
 	ts.OnCopyText = w.copyTextToClipboard
 	ts.OnNotify = w.notify
+	ts.OnRenderPopoverBody = func(c *ui.Context, target pdfannot.Annotation, fs float32, line, hoverBg, faintText ui.Color) {
+		cfg := w.currentConfig()
+		t := c.Theme()
+		edBg := t.Surface
+		if cfg.GlassEffect {
+			edBg = liquidglass.FillSubtle(t.Dark)
+		}
+		editing := ts.PopNoteEditingID == target.ID && ts.PopNoteEditor != nil
+		begin := func(blockIdx int) {
+			for _, cur := range ts.Annot.Items {
+				if cur.ID != target.ID {
+					continue
+				}
+				blocks := livepreview.SplitNoteBlocks(cur.Body)
+				blockIdx = min(max(blockIdx, 0), len(blocks)-1)
+				ts.PopNotePrefix = livepreview.JoinNoteBlocks(blocks[:blockIdx])
+				ts.PopNoteSuffix = livepreview.JoinNoteBlocks(blocks[blockIdx+1:])
+				ts.PopNoteEditingID = target.ID
+				ts.PopNoteEditor = newNoteEditorState(blocks[blockIdx].Raw, i18n.T("写下想法，支持 Markdown / $公式$ / Ctrl+V 贴图…", "Write a note (supports Markdown / $math$ / Ctrl+V image)…"))
+				ts.PopNoteNeedFocus = true
+				if ts.OnRequestUI != nil {
+					ts.OnRequestUI()
+				}
+				return
+			}
+		}
+		if !editing && strings.TrimSpace(target.Body) != "" {
+			hdr := ui.Row(c.Key("pdf-ep-note-hdr-" + target.ID)).FillWidth().Padding(2, 4).Radius(4).Cursor(ui.CursorPointer)
+			if hdr.Hovered() {
+				hdr.Background(hoverBg)
+			}
+			hdr.Children(func() {
+				ui.Text(c, i18n.T("批注 · 点击编辑", "Note · Click to edit")).FontSize(fs - 2).Bold().TextColor(pdfview.HighlightAccentColor(target.Color))
+			})
+			if hdr.Clicked() {
+				begin(0)
+				return
+			}
+		}
+		opts := w.pdfNoteRenderOpts(cfg, absPath, fs)
+		var edMinH float32
+		if ts.EditPopBodyH > 0 && strings.TrimSpace(ts.PopNotePrefix) == "" && strings.TrimSpace(ts.PopNoteSuffix) == "" {
+			edMinH = max(float32(34), ts.EditPopBodyH-36)
+		}
+		v := noteBodyView{
+			Key:        "pop-" + target.ID,
+			Body:       target.Body,
+			Editing:    editing,
+			Prefix:     ts.PopNotePrefix,
+			Suffix:     ts.PopNoteSuffix,
+			Editor:     ts.PopNoteEditor,
+			NeedFocus:  &ts.PopNoteNeedFocus,
+			Opts:       opts,
+			EdTheme:    EditorTheme(w.themeSpec, t),
+			EdBg:       edBg,
+			EditorMinH: edMinH,
+			BaseDir:    opts.BaseDir,
+			Empty:      i18n.T("+ 点击此处添加文字批注…", "+ Click to add a note…"),
+			Begin:      begin,
+			Commit:     ts.CommitPopoverNoteEdit,
+			Changed:    ts.SyncPopoverNoteDraft,
+			SaveImage:  func(data []byte) (string, string, error) { return w.savePDFNoteImage(ts.Path, data) },
+		}
+		w.renderNoteBody(c, v, fs, line, hoverBg, faintText)
+	}
 
 	if asyncOpen {
 		go func(path, hint string, targetTS *pdfview.TabState) {
@@ -251,6 +342,7 @@ func (w *WindowController) renderPDFPaneForTab(c *ui.Context, cfg config.Config,
 			tab.PDF.View(c, pdfview.RenderConfig{
 				UIFontSize:      float32(cfg.UIFontSize),
 				ShowAnnotations: cfg.ShowAnnotations,
+				ClickShowNote:   cfg.PDFClickShowNote,
 				GlassEffect:     cfg.GlassEffect,
 				PaperFilter:     pdfannot.NormalizePaperFilter(cfg.PDFPaperFilter),
 				OnCyclePaper:    func() { w.CyclePDFPaperFilter(tab) },
@@ -260,6 +352,10 @@ func (w *WindowController) renderPDFPaneForTab(c *ui.Context, cfg config.Config,
 		})
 		if cfg.ShowBacklinks && w.ActivePane == paneIdx {
 			w.refreshBacklinksIfNeeded(cfg, tab)
+		}
+		if w.ActivePane == paneIdx {
+			w.trackActivePDFReadingProgress(cfg, tab)
+			w.renderResumeReadingBanner(c, cfg, tab, 56)
 		}
 		if w.ActivePane == paneIdx && !w.Guard.IsHealthy("pdf") {
 			ui.Text(c, i18n.T("PDF 视图模块已局部降级", "PDF view degraded")).
@@ -383,6 +479,12 @@ func (w *WindowController) CyclePDFPaperFilter(tab *EditorTab) {
 	})
 	if tab != nil && tab.PDF != nil {
 		tab.PDF.PaperFilter = next
+		if tab.PDF.Cache != nil {
+			tab.PDF.Cache.InvalidateAll()
+		}
+		if tab.PDF.ThumbCache != nil {
+			tab.PDF.ThumbCache.InvalidateAll()
+		}
 	}
 	w.notify(i18n.T("已切换 PDF 纸面滤镜", "PDF Paper Filter Updated"), label, "info")
 }
@@ -437,7 +539,11 @@ func (w *WindowController) SavePDFWithAnnotations(tab *EditorTab) {
 }
 
 func (w *WindowController) startPDFDrawerNoteEdit(annID string) {
-	if w.pdfEditingAnnID != "" && w.pdfEditingAnnID != annID {
+	w.startPDFDrawerNoteEditBlock(annID, 0)
+}
+
+func (w *WindowController) startPDFDrawerNoteEditBlock(annID string, blockIdx int) {
+	if w.pdfEditingAnnID != "" {
 		w.commitPDFNoteEdit(w.activeTab())
 	}
 	if curCfg := w.currentConfig(); curCfg.ZenMode || !curCfg.ShowAnnotations {
@@ -471,27 +577,25 @@ func (w *WindowController) startPDFDrawerNoteEdit(annID string) {
 						w.pdfFilterKind = ""
 					}
 				}
-				buf := editor.NewBuffer(it.Body)
-				w.pdfNoteEditor = &editor.State{
-					Buffer:          buf,
-					SoftWrap:        true,
-					FitContent:      true,
-					NoScrollbars:    true,
-					LineNumbers:     editor.LineNumbersOff,
-					NoIndentGuides:  true,
-					NoFolding:       true,
-					NoActiveLine:    true,
-					NoScrollPastEnd: true,
-					LineHeight:      1.55,
-					Placeholder:     i18n.T("输入批注内容… (Ctrl+Enter 保存)", "Write a note… (Ctrl+Enter to save)"),
-				}
-				w.pdfNoteEditor.Select(buf.Len(), buf.Len())
+				blocks := livepreview.SplitNoteBlocks(it.Body)
+				blockIdx = min(max(blockIdx, 0), len(blocks)-1)
+				w.pdfNotePrefix = livepreview.JoinNoteBlocks(blocks[:blockIdx])
+				w.pdfNoteSuffix = livepreview.JoinNoteBlocks(blocks[blockIdx+1:])
+				w.pdfNoteEditor = newNoteEditorState(blocks[blockIdx].Raw, i18n.T("写下想法，支持 Markdown / $公式$ / Ctrl+V 贴图…", "Write a note (supports Markdown / $math$ / Ctrl+V image)…"))
 				w.pdfNoteNeedFocus = true
 				break
 			}
 		}
 	}
 	w.runOnUI(func() {})
+}
+
+func (w *WindowController) syncPDFNoteDraftLive(tab *EditorTab) {
+	if w.pdfEditingAnnID == "" || w.pdfNoteEditor == nil || w.pdfNoteEditor.Buffer == nil || tab == nil || tab.PDF == nil {
+		return
+	}
+	body := w.assemblePDFNoteBody(w.pdfNoteEditor.Buffer.String())
+	tab.PDF.SyncAnnotationBodyLive(w.pdfEditingAnnID, body)
 }
 
 func (w *WindowController) commitPDFNoteEdit(tab *EditorTab) {
@@ -501,8 +605,9 @@ func (w *WindowController) commitPDFNoteEdit(tab *EditorTab) {
 	id := w.pdfEditingAnnID
 	body := ""
 	if w.pdfNoteEditor != nil && w.pdfNoteEditor.Buffer != nil {
-		body = w.pdfNoteEditor.Buffer.String()
+		body = w.assemblePDFNoteBody(w.pdfNoteEditor.Buffer.String())
 	}
+	w.pdfNotePrefix, w.pdfNoteSuffix = "", ""
 	w.pdfEditingAnnID = ""
 	w.pdfNoteEditor = nil
 	w.pdfNoteNeedFocus = false
@@ -511,7 +616,7 @@ func (w *WindowController) commitPDFNoteEdit(tab *EditorTab) {
 	}
 }
 
-func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.Config, tab *EditorTab, drawerW float32) {
+func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.Config, tab *EditorTab, edTheme *editor.Theme, drawerW float32) {
 	if tab == nil || tab.PDF == nil {
 		return
 	}
@@ -553,7 +658,7 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 	w.rightDrawerHasFocus = drawerCol.FocusWithin()
 	drawerCol.Children(func() {
 		// 1. 顶部 Segmented 胶囊切换栏（批注 | 反向链接）
-		ui.Column(c).FillWidth().Padding(10, 12, 8, 12).Gap(8).BorderWidth(0, 0, 1, 0).BorderColor(line).Children(func() {
+		ui.Column(c).FillWidth().Padding(10, 12, 8, 12).Gap(8).BorderWidth(0, 0, 1, 0).BorderColor(line).DragWindow().Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 				ui.Box(c.Key("pdf-ann-seg-track")).Grow(1).Radius(8).
 					Background(pillTrackBg).Border(1, line).Children(func() {
@@ -642,16 +747,36 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 					if !isBacklinks && len(ts.Annot.Items) > 0 {
 						expBtn := ui.Button(c.Key("pdf-ann-export"), "").KeepFocus().
 							Label(i18n.T("导出批注为 Markdown 读书笔记", "Export Annotations to Markdown")).
-							Size(28, 28).Padding(0).Radius(6).Center().Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+							Tooltip(i18n.T("导出批注为 Markdown 读书笔记", "Export Annotations to Markdown")).
+							Size(28, 28).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
+							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
 						if expBtn.Hovered() {
 							expBtn.Background(hoverBg).TextColor(t.Text)
 						}
 						expBtn.Children(func() { ui.Icon(c, icons.Copy).FontSize(13.5) })
 						if expBtn.Clicked() {
+							w.commitPDFNoteEdit(tab)
+							ts.CommitPopoverNoteEdit()
 							w.ExportPDFAnnotationsMarkdown(tab)
 						}
 					}
-					closeBtn := ui.Button(c.Key("pdf-ann-close"), "").KeepFocus().Size(28, 28).Padding(0).Radius(6).Center().
+					hideBtn := ui.Button(c.Key("pdf-ann-hide"), "").KeepFocus().
+						Label(i18n.T("一键隐藏全部高亮与批注 (Ctrl+Alt+H)", "Hide all highlights & annotations (Ctrl+Alt+H)")).
+						Tooltip(i18n.T("一键隐藏全部高亮与批注 (Ctrl+Alt+H)", "Hide all highlights & annotations (Ctrl+Alt+H)")).
+						Size(28, 28).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
+						Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+					if hideBtn.Hovered() {
+						hideBtn.Background(hoverBg).TextColor(t.Text)
+					}
+					hideBtn.Children(func() { ui.Icon(c, icons.EyeOff).FontSize(14) })
+					if hideBtn.Clicked() {
+						w.commitPDFNoteEdit(tab)
+						ts.CommitPopoverNoteEdit()
+						w.ToggleShowAnnotations()
+					}
+					closeBtn := ui.Button(c.Key("pdf-ann-close"), "").KeepFocus().
+						Label(i18n.T("收起批注栏", "Close Panel")).Tooltip(i18n.T("收起批注栏", "Close Panel")).
+						Size(28, 28).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
 						Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
 					if closeBtn.Hovered() {
 						closeBtn.Background(hoverBg).TextColor(t.Text)
@@ -675,8 +800,8 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 					for _, fl := range filters {
 						f := fl
 						active := w.pdfFilterKind == f.id
-						b := ui.Button(c.Key("pdf-flt-"+f.id), f.lbl).KeepFocus().FontSize(fs - 0.5).Padding(3, 8).Radius(6).
-							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+						b := ui.Button(c.Key("pdf-flt-"+f.id), f.lbl).KeepFocus().FontSize(fs - 0.5).Padding(3, 7).Radius(6).
+							Cursor(ui.CursorPointer).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
 						if active {
 							b.Background(t.Accent.Alpha(0.13)).TextColor(t.Accent).Bold()
 						} else if b.Hovered() {
@@ -690,17 +815,23 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 					for _, cn := range pdfannot.AllColors {
 						colName := cn
 						active := w.NoteFilterColor == colName
-						cb := ui.Button(c.Key("pdf-cflt-"+colName), "").KeepFocus().Size(20, 20).Padding(0).Radius(999).Center().
+						cLbl := annotbar.ColorLabel(colName)
+						cb := ui.Button(c.Key("pdf-cflt-"+colName), "").KeepFocus().
+							Label(i18n.Tf("按%s筛选", "Filter by %s", cLbl)).Tooltip(i18n.Tf("按%s筛选", "Filter by %s", cLbl)).
+							Size(20, 20).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
 							Border(0, ui.Transparent).Background(ui.Transparent)
 						cb.Children(func() {
 							sz := float32(10)
+							bdrW := float32(0)
+							bdrCol := ui.Transparent
 							if active {
 								sz = 12
+								bdrW = 1.5
+								bdrCol = t.Text
+							} else if cb.Hovered() {
+								sz = 11.5
 							}
-							dot := ui.Box(c).Size(sz, sz).Radius(999).Background(pdfview.HighlightAccentColor(colName))
-							if active {
-								dot.Border(1.5, t.Text)
-							}
+							ui.Box(c).Size(sz, sz).Radius(999).Background(pdfview.HighlightAccentColor(colName)).Border(bdrW, bdrCol)
 						})
 						if cb.Clicked() {
 							if w.NoteFilterColor == colName {
@@ -828,9 +959,11 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 
 						ui.Column(c).Grow(1).MinWidth(0).Padding(11, 13, 11, 12).Gap(5).Children(func() {
 							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-								dotBtn := ui.Button(c.Key("pdf-dot-"+it.ID), "").KeepFocus().Size(14, 14).Padding(0).Radius(999).Center().
+								dotBtn := ui.Button(c.Key("pdf-dot-"+it.ID), "").KeepFocus().
+									Label(i18n.T("切换批注颜色", "Cycle Annotation Color")).Tooltip(i18n.T("点击切换高亮颜色", "Click to cycle color")).
+									Size(16, 16).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
 									Border(0, ui.Transparent).Background(ui.Transparent)
-								dotBtn.Children(func() { ui.Box(c).Size(8, 8).Radius(999).Background(accent) })
+								dotBtn.Children(func() { ui.Box(c).Size(8.5, 8.5).Radius(999).Background(accent) })
 								if dotBtn.Clicked() {
 									nextColor := pdfannot.AllColors[0]
 									for idx, cn := range pdfannot.AllColors {
@@ -852,20 +985,34 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 								ui.Spacer(c)
 
 								qBtn := ui.Button(c.Key("pdf-card-q-"+it.ID), "").KeepFocus().
-									Label(i18n.T("引用到笔记", "Quote to Notes")).Size(20, 20).Padding(0).Radius(4).Center().
+									Label(i18n.T("引用到笔记", "Quote to Notes")).Tooltip(i18n.T("引用到笔记", "Quote to Notes")).
+									Size(22, 22).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
 									Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-								qBtn.Children(func() { ui.Icon(c, icons.Link).FontSize(12) })
+								if qBtn.Hovered() {
+									qBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
+								}
+								qBtn.Children(func() { ui.Icon(c, icons.QuoteToNote).FontSize(13) })
 								if qBtn.Clicked() {
-									w.QuotePDFToMarkdown(ts.Path, pgNum, it.Quote, it.Body)
+									w.commitPDFNoteEdit(tab)
+									ts.CommitPopoverNoteEdit()
+									body := it.Body
+									for _, cur := range ts.Annot.Items {
+										if cur.ID == it.ID {
+											body = cur.Body
+											break
+										}
+									}
+									w.QuotePDFToMarkdown(ts.Path, pgNum, it.Quote, body)
 								}
 
 								dBtn := ui.Button(c.Key("pdf-card-d-"+it.ID), "").KeepFocus().
-									Label(i18n.T("删除", "Delete")).Size(20, 20).Padding(0).Radius(4).Center().
+									Label(i18n.T("删除", "Delete")).Tooltip(i18n.T("删除批注", "Delete")).
+									Size(22, 22).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
 									Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
 								if dBtn.Hovered() {
-									dBtn.TextColor(t.Danger)
+									dBtn.Background(t.Danger.Alpha(0.14)).TextColor(t.Danger)
 								}
-								dBtn.Children(func() { ui.Icon(c, icons.Trash).FontSize(12) })
+								dBtn.Children(func() { ui.Icon(c, icons.Trash).FontSize(13) })
 								if dBtn.Clicked() {
 									if w.pdfEditingAnnID == it.ID {
 										w.pdfEditingAnnID = ""
@@ -875,85 +1022,20 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 								}
 							})
 
-							if strings.TrimSpace(it.Quote) != "" {
+							if q := strings.Join(strings.Fields(it.Quote), " "); q != "" {
+								if r := []rune(q); len(r) > 160 {
+									q = string(r[:160]) + "…"
+								}
 								ui.Row(c).FillWidth().Padding(2, 0, 2, 8).BorderWidth(0, 0, 0, 2).BorderColor(accent).Children(func() {
-									ui.Text(c, it.Quote).FontSize(fs - 0.8).TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0)
+									ui.Text(c, q).FontSize(fs - 0.8).TextColor(t.TextMuted).LineHeight(1.45).Grow(1).MinWidth(0)
 								})
 							}
 
-							if editing && w.pdfNoteEditor != nil {
-								noteTheme := *editor.DefaultTheme(t)
-								noteTheme.Background = livepreview.TransparentEditorColor
-								noteTheme.ActiveLine = livepreview.TransparentEditorColor
-								w.pdfNoteEditor.Theme = &noteTheme
-								w.pdfNoteEditor.Font = ui.Font{Family: livepreview.MonoFont, Size: max(float32(12), fs)}
-								w.pdfNoteEditor.LineHeight = 1.55
-								w.pdfNoteEditor.SoftWrap = true
-								w.pdfNoteEditor.FitContent = true
-								w.pdfNoteEditor.NoScrollbars = true
-								w.pdfNoteEditor.OnInput = func(ev ui.InputEvent) bool {
-									if ev.Kind == ui.InputKeyDown {
-										if ev.Key == ui.KeyEscape || (ev.Key == ui.KeyEnter && (ev.Mods&(ui.Cmd|ui.Ctrl)) != 0) {
-											w.commitPDFNoteEdit(tab)
-											return true
-										}
-									}
-									return false
-								}
-								edBg := t.Surface
-								if cfg.GlassEffect {
-									edBg = liquidglass.FillSubtle(t.Dark)
-								}
-								edBox := ui.Box(c.Key("pdf-ed-box-"+it.ID)).FillWidth().MinHeight(46).Padding(6, 8).Radius(6).
-									Background(edBg).Border(1.5, t.Accent.Alpha(0.75)).Clip()
-								edBox.Children(func() {
-									edEl := editor.View(c.Key("pdf-note-ed-"+it.ID), w.pdfNoteEditor).FillWidth().FocusRingColor(ui.Transparent)
-									if w.pdfNoteNeedFocus {
-										w.pdfNoteNeedFocus = false
-										edEl.Focus(ui.FocusOptions{PreventScroll: true})
-									}
-								})
-								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, i18n.T("Ctrl+Enter 保存 · Esc 退出", "Ctrl+Enter to save · Esc")).
-										FontSize(fs - 1.8).TextColor(faintText)
-									ui.Spacer(c)
-									cancelBtn := ui.Button(c.Key("pdf-note-cancel-"+it.ID), i18n.T("取消", "Cancel")).KeepFocus().
-										FontSize(fs - 1.4).Padding(2, 8).Radius(5).Border(1, t.Border).Background(ui.Transparent).TextColor(t.TextMuted)
-									if cancelBtn.Clicked() {
-										w.pdfEditingAnnID = ""
-										w.pdfNoteEditor = nil
-										w.pdfNoteNeedFocus = false
-									}
-									saveBtn := ui.Button(c.Key("pdf-note-save-"+it.ID), i18n.T("保存", "Save")).KeepFocus().
-										FontSize(fs - 1.4).Padding(2, 9).Radius(5).Border(0, ui.Transparent).Background(t.Accent).TextColor(ui.Hex("#FFFFFF"))
-									if saveBtn.Clicked() {
-										w.commitPDFNoteEdit(tab)
-									}
-								})
-							} else {
-								txt := strings.TrimSpace(it.Body)
-								col := t.Text
-								if txt == "" {
-									txt = i18n.T("点击此处添加评注…", "Click to add comment…")
-									col = faintText
-								}
-								bodyBox := ui.Box(c.Key("pdf-note-body-"+it.ID)).FillWidth().
-									Padding(4, 6).Radius(5).Cursor(ui.CursorPointer)
-								if bodyBox.Hovered() {
-									if cfg.GlassEffect {
-										bodyBox.Background(liquidglass.FillSubtle(t.Dark))
-									} else {
-										bodyBox.Background(t.Surface)
-									}
-								}
-								bodyBox.Children(func() {
-									ui.Text(c, txt).FontSize(fs - 0.2).TextColor(col).FillWidth()
-								})
-								if bodyBox.Clicked() {
-									ts.FlashAnnotation(it.ID)
-									w.startPDFDrawerNoteEdit(it.ID)
-								}
+							edBg := t.Surface
+							if cfg.GlassEffect {
+								edBg = liquidglass.FillSubtle(t.Dark)
 							}
+							w.renderNoteBody(c, w.pdfNoteView(tab, it, editing, w.pdfNoteRenderOpts(cfg, ts.Path, fs+0.5), edTheme, edBg), fs, line, hoverBg, faintText)
 						})
 					})
 					if card.Clicked() && !editing && w.pdfEditingAnnID != it.ID {
@@ -1039,4 +1121,55 @@ func (w *WindowController) jumpToPDFPageInPane(absPDFPath string, pageIdx int) b
 		}
 	}
 	return false
+}
+
+func (w *WindowController) assemblePDFNoteBody(draft string) string {
+	var parts []string
+	for _, s := range []string{w.pdfNotePrefix, strings.ReplaceAll(draft, "\r\n", "\n"), w.pdfNoteSuffix} {
+		if t := strings.TrimSpace(s); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func (w *WindowController) pdfNoteRenderOpts(cfg config.Config, pdfPath string, size float32) livepreview.MarkdownNoteRenderOpts {
+	return livepreview.MarkdownNoteRenderOpts{
+		FontFamily:    fonts.BuildFontStack(cfg.FontFamily, cfg.FontFallbacks, livepreview.ProseFont),
+		FontSize:      size,
+		BaseDir:       filepath.Dir(pdfPath),
+		ThemeSpec:     w.themeSpec,
+		OnOpenLink:    w.OpenMarkdownLink,
+		OnAssetLoaded: func() { w.runOnUI(func() { w.assetEpoch++ }) },
+	}
+}
+
+func (w *WindowController) savePDFNoteImage(pdfPath string, data []byte) (string, string, error) {
+	return w.saveImageBytesForPath(strings.TrimSpace(pdfPath), data, "note")
+}
+
+// pdfNoteView 组装 PDF 批注抽屉的共用正文视图（渲染与编辑逻辑见 note_body.go）。
+func (w *WindowController) pdfNoteView(tab *EditorTab, it pdfannot.Annotation, editing bool, opts livepreview.MarkdownNoteRenderOpts, edTheme *editor.Theme, edBg ui.Color) noteBodyView {
+	ts := tab.PDF
+	return noteBodyView{
+		Key:       "pdf-" + it.ID,
+		Body:      it.Body,
+		Editing:   editing,
+		Prefix:    w.pdfNotePrefix,
+		Suffix:    w.pdfNoteSuffix,
+		Editor:    w.pdfNoteEditor,
+		NeedFocus: &w.pdfNoteNeedFocus,
+		Opts:      opts,
+		EdTheme:   edTheme,
+		EdBg:      edBg,
+		BaseDir:   opts.BaseDir,
+		Empty:     i18n.T("点击此处添加评注…", "Click to add comment…"),
+		Begin: func(idx int) {
+			ts.FlashAnnotation(it.ID)
+			w.startPDFDrawerNoteEditBlock(it.ID, idx)
+		},
+		Commit:    func() { w.commitPDFNoteEdit(tab) },
+		Changed:   func() { w.syncPDFNoteDraftLive(tab) },
+		SaveImage: func(data []byte) (string, string, error) { return w.savePDFNoteImage(ts.Path, data) },
+	}
 }
