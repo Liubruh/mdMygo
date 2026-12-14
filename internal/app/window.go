@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Liubruh/mdMygo/internal/annotations"
+	"github.com/Liubruh/mdMygo/internal/annotstore"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
 	"github.com/Liubruh/mdMygo/internal/fonts"
@@ -24,7 +25,6 @@ import (
 	"github.com/Liubruh/mdMygo/internal/outline"
 	"github.com/Liubruh/mdMygo/internal/palette"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
-	"github.com/Liubruh/mdMygo/internal/pdfengine"
 	"github.com/Liubruh/mdMygo/internal/pdfview"
 	"github.com/Liubruh/mdMygo/internal/plugins"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
@@ -100,6 +100,8 @@ type WindowController struct {
 	findCacheCase     bool
 	findCacheWord     bool
 	findCacheRegex    bool
+	lastPDFSearchRev  uint64
+	lastPDFSearchTab  *EditorTab
 	// 查找/搜索跳转后的多帧布局收敛状态（待目标附近块高度与软折行实测完成后二次校准居中位置）
 	findScrollConverge    int
 	findScrollTargetStart int
@@ -213,12 +215,13 @@ type WindowController struct {
 	lastActiveTab       *EditorTab
 
 	// 界面过渡动效与侧边栏拖拽调宽状态
-	sidebarDragActive  bool
-	sidebarDragStartW  float32
-	sidebarDragAccum   float32
-	sidebarWidthLive   float32
-	lastRightDrawerTab string
-	rightDrawerDir     float32
+	sidebarDragActive      bool
+	sidebarDragStartW      float32
+	sidebarDragAccum       float32
+	sidebarWidthLive       float32
+	lastRightDrawerTab     string
+	rightDrawerDir         float32
+	topHeaderLeftCollapsed [2]bool
 
 	// 缓冲区编辑版本号追踪（用于可靠触发 ``` / $$ 回车建块与同步宿主，弥补 editor.View 不设置 Changed 标志的问题）
 	lastObservedEditVer uint64
@@ -353,13 +356,20 @@ func NewWindowController(host DocumentHost, store *config.Store, guard *safeguar
 
 	// 仅记录初始工作区根目录（零磁盘扫描），待窗口首帧后且侧边栏位于「文件」页签时再浅扫第 1 层
 	var initRoots []string
+	var libRoot string
 	if store != nil {
 		cfgInit := store.Get()
+		libRoot = cfgInit.ActiveLibraryRoot()
+		annotstore.SetLibraryRoot(libRoot)
 		initRoots = cfgInit.ActiveWorkspaceRoots()
 		ctrl.Sidebar.SetCollapsedProjects(cfgInit.CollapsedProjects)
 		ctrl.Sidebar.ShelfCollapsed = cfgInit.ShelfCollapsed
+	} else {
+		annotstore.SetLibraryRoot("")
 	}
-	if initPath != "" {
+	if libRoot != "" {
+		ctrl.Sidebar.SetProjectRoots([]string{libRoot})
+	} else if initPath != "" {
 		inExisting := false
 		for _, r := range initRoots {
 			if isSubPath(r, initPath) {
@@ -383,7 +393,10 @@ func NewWindowController(host DocumentHost, store *config.Store, guard *safeguar
 // 历史记录落盘推迟到窗口显示后单次异步写入。
 func (w *WindowController) ConfigureLaunch(targetFile, targetDir string, isExplicitFile bool) {
 	w.asyncInit = true
-	if targetDir != "" {
+	cfg := w.currentConfig()
+	libRoot := cfg.ActiveLibraryRoot()
+	preserveLibrary := libRoot != "" && isExplicitFile && targetFile != ""
+	if targetDir != "" && !preserveLibrary {
 		w.Sidebar.SetPendingRoot(targetDir)
 		if !isExplicitFile && w.Store != nil {
 			// 打开文件夹启动时在内存中先切至「文件」页签，避免首帧闪烁且不阻塞写盘
@@ -410,7 +423,8 @@ func (w *WindowController) AttachWindow(win *mygo.Window) {
 	w.winMu.Unlock()
 	w.syncWindowTitle()
 	if w.Store != nil {
-		w.Store.OnChange(func(_ config.Config) {
+		w.Store.OnChange(func(next config.Config) {
+			annotstore.SetLibraryRoot(next.ActiveLibraryRoot())
 			w.runOnUI(func() {})
 		})
 	}
@@ -453,7 +467,16 @@ func (w *WindowController) window() *mygo.Window {
 
 // HandleExternalLaunch 处理命令行启动、系统右键打开或单实例二次唤起的文件/文件夹参数。
 func (w *WindowController) HandleExternalLaunch(targetFile, targetDir string) {
-	if targetDir != "" {
+	isExplicitFile := targetFile != "" && (targetDir == "" || strings.EqualFold(filepath.Clean(targetDir), filepath.Clean(filepath.Dir(targetFile))))
+	w.HandleExternalLaunchWithMode(targetFile, targetDir, isExplicitFile)
+}
+
+// HandleExternalLaunchWithMode 根据显式文件/文件夹语义处理外部唤起参数。
+func (w *WindowController) HandleExternalLaunchWithMode(targetFile, targetDir string, isExplicitFile bool) {
+	cfg := w.currentConfig()
+	libRoot := cfg.ActiveLibraryRoot()
+	preserveLibrary := libRoot != "" && isExplicitFile && targetFile != ""
+	if targetDir != "" && !preserveLibrary {
 		w.loadFolderInternal(targetDir, targetFile == "")
 	}
 	if targetFile != "" {
@@ -484,7 +507,12 @@ func (w *WindowController) loadFolderInternal(dir string, switchToFilesTab bool)
 		dir = abs
 	}
 	w.Sidebar.SetPendingRoot(dir)
+	clearedLibrary := false
 	w.updateConfig(func(c *config.Config) {
+		if lib := c.ActiveLibraryRoot(); lib != "" && !sameFilePathClean(dir, lib) {
+			c.LibraryPath = ""
+			clearedLibrary = true
+		}
 		c.LastWorkspace = dir
 		c.AddRecentFolder(dir)
 		c.ShowSidebar = true
@@ -493,6 +521,9 @@ func (w *WindowController) loadFolderInternal(dir string, switchToFilesTab bool)
 			c.SidebarTab = config.SidebarFiles
 		}
 	})
+	if clearedLibrary {
+		annotstore.SetLibraryRoot("")
+	}
 	cfg := w.currentConfig()
 	if cfg.ShowSidebar && cfg.SidebarTab == config.SidebarFiles {
 		w.loadWorkspaceRootAsync(dir)
@@ -562,7 +593,9 @@ func (w *WindowController) ensureWorkspaceLoaded(cfg config.Config) {
 		return
 	}
 	if w.Sidebar != nil && len(w.Sidebar.ProjectRoots()) == 0 {
-		if roots := cfg.ActiveWorkspaceRoots(); len(roots) > 0 {
+		if lib := cfg.ActiveLibraryRoot(); lib != "" {
+			w.Sidebar.SetProjectRoots([]string{lib})
+		} else if roots := cfg.ActiveWorkspaceRoots(); len(roots) > 0 {
 			w.Sidebar.SetProjectRoots(roots)
 		}
 	}
@@ -571,17 +604,9 @@ func (w *WindowController) ensureWorkspaceLoaded(cfg config.Config) {
 	}
 	w.refreshShelfMetaAsync(false)
 	if w.Sidebar != nil {
-		mode := cfg.FileViewMode
-		if mode != config.FileViewAll && mode != config.FileViewReadme {
-			mode = config.FileViewDocs
-		}
-		needTrees, needReadmes := w.Sidebar.NeedsProjectLoads(mode)
-		allMode := mode == config.FileViewAll
+		needTrees, _ := w.Sidebar.NeedsProjectLoads(config.FileViewDocs)
 		for _, root := range needTrees {
-			w.loadProjectRootAsync(root, allMode)
-		}
-		for _, root := range needReadmes {
-			w.loadProjectReadmesAsync(root)
+			w.loadProjectRootAsync(root, false)
 		}
 	}
 }
@@ -644,7 +669,9 @@ func (w *WindowController) triggerPostFirstFrameInit(cfg config.Config) {
 		if store != nil {
 			go func(p launchPersist) {
 				_ = store.Update(func(c *config.Config) {
-					if p.targetDir != "" {
+					lib := c.ActiveLibraryRoot()
+					externalFile := lib != "" && p.isExplicitFile && p.targetFile != "" && !isSubPath(lib, p.targetFile)
+					if p.targetDir != "" && !externalFile {
 						c.LastWorkspace = p.targetDir
 						c.AddRecentFolder(p.targetDir)
 						if !p.isExplicitFile {
@@ -1022,12 +1049,10 @@ func (w *WindowController) View(c *ui.Context) {
 					if cfg.GlassEffect {
 						findTop = 56
 					}
-					pane := w.activePane()
-					tab := w.activeTab()
-					if pane != nil && (len(pane.Tabs) > 1 || w.SplitMode != SplitNone) && !(tab != nil && tab.IsPDF) {
-						findTop = 74
+					if tab := w.activeTab(); tab != nil && tab.IsPDF {
+						findTop = 92
 						if cfg.GlassEffect {
-							findTop = 96
+							findTop = 104
 						}
 					}
 					w.Guard.RenderUI(c, "findbar", func() {
@@ -1381,15 +1406,6 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyF) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyF)) {
-		if isPDFTab {
-			w.updateConfig(func(x *config.Config) {
-				x.ZenMode = false
-				x.ShowSidebar = true
-				x.SidebarTab = config.SidebarSearch
-			})
-			w.Sidebar.FocusPDFSearch()
-			return
-		}
 		w.openFindOverlay(false)
 		return
 	}
@@ -1775,35 +1791,18 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 		WorkspaceRoots:     wsRoots,
 		FileViewMode:       cfg.FileViewMode,
 		ReadingShelf:       cfg.ReadingShelf,
-		SearchQuery:        w.wsSearchQuery,
-		SearchResults:      w.wsSearchResults,
-		SearchScanned:      w.wsSearchFilesScanned,
-		SearchBusy:         w.wsSearchBusy,
-		SearchErr:          w.wsSearchErr,
-		SearchCase:         w.wsSearchCase,
-		SearchWord:         w.wsSearchWord,
-		SearchRegex:        w.wsSearchRegex,
-		OnSearchQueryChange: func(q string) {
-			w.SetWorkspaceSearchQuery(q)
-		},
-		OnToggleSearchOpt: func(kind string) {
-			switch kind {
-			case "case":
-				w.wsSearchCase = !w.wsSearchCase
-			case "word":
-				w.wsSearchWord = !w.wsSearchWord
-			case "regex":
-				w.wsSearchRegex = !w.wsSearchRegex
-			}
-			w.triggerWorkspaceSearch()
-		},
-		OnJumpSearchMatch:     w.jumpToWorkspaceMatch,
-		OnChangeTab:           w.SetSidebarTab,
+		OnChangeTab:        w.SetSidebarTab,
 		OnJumpHeading:         w.JumpToLine,
-		OnOpenFolder:          w.OpenFolderDialog,
+		OnOpenFolder:          w.OpenOrCreateLibraryDialog,
 		OnAddProjectFolder:    w.AddProjectFolderDialog,
 		OnRemoveProjectFolder: w.RemoveProjectFolder,
-		OnOpenWorkspaces:      w.OpenWorkspacePalette,
+		OnImportFiles:         w.ImportFilesDialog,
+		OnImportFolder:        w.ImportFolderDialog,
+		OnImportPaths: func(paths []string, targetDir string) {
+			w.ImportPathsToLibrary(paths, targetDir, false)
+		},
+		OnInitDefaultLibrary: w.InitDefaultLibrary,
+		OnOpenWorkspaces:     w.OpenWorkspacePalette,
 		OnOpenRecentFolder:    w.OpenFolderAndFirstDoc,
 		OnOpenRecents:         w.OpenRecentPalette,
 		OnChangeFileViewMode:  w.SetFileViewMode,
@@ -1852,6 +1851,9 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 		OnRenamePath: func(oldPath, newName string) {
 			_ = w.RenamePathInWorkspace(oldPath, newName)
 		},
+		OnMovePath: func(srcPath, targetDir string) {
+			_ = w.MovePathInWorkspace(srcPath, targetDir)
+		},
 		OnDeletePath:  w.ConfirmDeletePathInWorkspace,
 		OnRevealPath:  w.revealPath,
 		OnOpenDefault: w.openWithDefaultApp,
@@ -1864,8 +1866,6 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 		props.PDFCurrentPage = ts.ActivePageIdx
 		props.PDFPaperDark = ts.PaperFilter == pdfannot.PaperDarkPaper
 		props.PDFBookmarks = ts.Bookmarks
-		props.PDFSearchQuery = ts.SearchQuery
-		props.PDFSearchHits = ts.CurrentSearchHits()
 
 		if cfg.ShowSidebar && cfg.SidebarTab == config.SidebarOutline {
 			annCounts := make(map[string]int, len(ts.Annot.Items))
@@ -1893,15 +1893,6 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 		props.OnPDFRotatePage = ts.RotatePage
 		props.OnPDFInsertNotePage = func(afterIdx int) { ts.InsertNotePageAfter(afterIdx) }
 		props.OnPDFDeletePage = func(idx int) { ts.DeleteNotePage(idx) }
-		props.OnPDFSearchChange = ts.RunSearch
-		props.OnPDFJumpSearchHit = func(h pdfengine.SearchHit) {
-			for i, op := range ts.Annot.PageEdits {
-				if op.SourcePage == h.PageIndex {
-					ts.JumpToPage(i)
-					return
-				}
-			}
-		}
 	}
 
 	w.Sidebar.View(c, props)
@@ -2506,17 +2497,28 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Run:      func() bool { w.Settings.OpenTab(settingsview.TabPlugins); return false },
 		},
 		{
-			ID: "workspace-manager", Category: i18n.T("工作区", "Workspace"), Title: i18n.T("切换 / 管理多项目工作区…", "Switch / Manage Workspaces…"),
-			Desc:      i18n.T("同一工作区挂载多个项目文件夹、切换已保存项目组合或移除项目", "Mount multiple project folders, switch saved workspaces, or remove projects"),
-			Keywords:  "workspace multi root project folder add switch 工作区 多项目 添加 切换",
-			ValueText: i18n.Tf("%d 个项目", "%d projects", len(w.activeWorkspaceRoots(cfg))),
-			SubStep:   w.workspaceManagerStep,
+			ID: "workspace-manager", Category: i18n.T("文档库", "Library"), Title: i18n.T("切换 / 管理文档库…", "Switch / Manage Library…"),
+			Desc:     i18n.T("切换统一文档库、导入外部文件/文件夹或打开兼容工作区", "Switch unified library, import files/folders, or open legacy workspaces"),
+			Keywords: "library workspace folder switch import 文档库 工作区 切换 导入",
+			ValueText: func() string {
+				if lib := cfg.ActiveLibraryRoot(); lib != "" {
+					return filepath.Base(lib)
+				}
+				return i18n.Tf("%d 个项目", "%d projects", len(w.activeWorkspaceRoots(cfg)))
+			}(),
+			SubStep: w.workspaceManagerStep,
 		},
 		{
-			ID: "workspace-add-project", Category: i18n.T("工作区", "Workspace"), Title: i18n.T("添加项目文件夹到当前工作区…", "Add Project Folder to Workspace…"),
-			Desc:     i18n.T("保留现有项目并追加挂载一个新项目目录", "Keep current projects and mount another folder"),
-			Keywords: "add project folder workspace multi-root 添加 项目 文件夹 工作区",
-			Run:      func() bool { w.AddProjectFolderDialog(); return false },
+			ID: "library-import-files", Category: i18n.T("文档库", "Library"), Title: i18n.T("导入文件到文档库…", "Import Files to Library…"),
+			Desc:     i18n.T("选择外部 Markdown / PDF 复制导入文档库（保留原文件与批注）", "Copy external Markdown / PDF into library keeping originals & annotations"),
+			Keywords: "import files library copy markdown pdf 导入 文件 文档库 复制",
+			Run:      func() bool { w.ImportFilesDialog(""); return false },
+		},
+		{
+			ID: "library-import-folder", Category: i18n.T("文档库", "Library"), Title: i18n.T("导入文件夹到文档库…", "Import Folder to Library…"),
+			Desc:     i18n.T("复制外部文件夹中的文档、图片与批注到文档库", "Copy folder of docs, images & annotations into library"),
+			Keywords: "import folder library copy 导入 文件夹 文档库",
+			Run:      func() bool { w.ImportFolderDialog(""); return false },
 		},
 		{
 			ID: "quick-finder", Category: i18n.T("工作区", "Workspace"), Title: i18n.T("跨项目快速查找文档 / README…", "Quick Open File / README…"), Shortcut: "Ctrl+P",
@@ -2530,12 +2532,6 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Keywords:  "reading shelf star pin bookmark readme 阅读架 收藏 置顶 长期阅读",
 			ValueText: i18n.Tf("%d 篇", "%d items", len(cfg.ReadingShelf)),
 			Run:       func() bool { w.ToggleActiveDocReadingShelf(); return false },
-		},
-		{
-			ID: "file-view-readme", Category: i18n.T("工作区", "Workspace"), Title: i18n.T("文件区切换为「README」平铺视图", "Switch File Tree to Flat README View"),
-			Desc:     i18n.T("每个项目下全部 README 平铺展示，附相对目录与 H1 标题一眼区分", "Show all READMEs across projects in a flat list with relative paths and H1 titles"),
-			Keywords: "readme view flat list 视图 平铺 文件区",
-			Run:      func() bool { w.SetFileViewMode(config.FileViewReadme); return false },
 		},
 		{
 			ID: "recent-projects", Category: i18n.T("文件", "File"), Title: i18n.T("切换最近打开的项目（文件夹 / 文件）…", "Switch Recent Projects (Folders / Files)…"), Shortcut: "Ctrl+R",
@@ -3587,6 +3583,9 @@ func (w *WindowController) ToggleSidebar() {
 }
 
 func (w *WindowController) SetSidebarTab(tab config.SidebarTab) {
+	if tab == config.SidebarSearch {
+		tab = config.SidebarOutline
+	}
 	w.updateConfig(func(c *config.Config) { c.SidebarTab = tab })
 	w.ensureWorkspaceLoaded(w.currentConfig())
 }

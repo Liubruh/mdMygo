@@ -7,6 +7,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/annotations"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/mathfmt"
+	"github.com/Liubruh/mdMygo/internal/uianim"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -190,7 +191,7 @@ func mathBlockWidget(st *editor.State, first int, rawExpr string, baseSize float
 				mathWrap.Children(func() {
 					// 1. Notion 风格上方渲染卡片（圆弧 12px，行间公式严格居中，超长公式自动横向平滑滚动，支持公式评价注释与查找高亮）
 					card := ui.Box(c.Key(fmt.Sprintf("math-card-%d", blk.Line))).FillWidth().
-						Background(cardBg).Border(1, cardBorder).Radius(12)
+						Background(cardBg).Border(1, cardBorder).Radius(12).Transition(uianim.ColorFade())
 					if annBorder, ok := annCtx.borderColor(); ok {
 						card.Border(1.4, annBorder)
 					}
@@ -209,7 +210,7 @@ func mathBlockWidget(st *editor.State, first int, rawExpr string, baseSize float
 						}
 					}
 					if editingNow {
-						card.Border(1.2, t.Accent.Alpha(0.6))
+						card.Border(1, t.Accent.Alpha(0.6))
 					}
 					// 计算卡片可用内宽，保证 ScrollHorizontal 内部在公式未溢出时完整居中显示
 					innerMinW := float32(0)
@@ -264,7 +265,7 @@ func mathBlockWidget(st *editor.State, first int, rawExpr string, baseSize float
 					if editingNow {
 						ui.Column(c.Key(fmt.Sprintf("math-notion-pop-%d", blk.Line))).FillWidth().MaxWidth(620).
 							Background(popupBg).Border(1, t.Border).Radius(12).Padding(12, 14).Gap(8).
-							Shadow(0, 10, 28, 0, popupShadow).Children(func() {
+							Shadow(0, 10, 28, 0, popupShadow).Clip().Transition(uianim.Collapse()).Children(func() {
 							if c.Shortcut(ui.Cmd, ui.KeyEnter) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyEnter)) {
 								commitMath()
 								return
@@ -412,6 +413,13 @@ func estimateLineHeight(nodes []mathfmt.Node) float32 {
 	h := float32(34)
 	for _, n := range nodes {
 		switch n.Kind {
+		case mathfmt.NodeScript:
+			if len(n.Sub) > 0 && len(n.Sup) > 0 && h < 40 {
+				h = 40
+			}
+			if sub := estimateLineHeight(n.Base); sub > h {
+				h = sub
+			}
 		case mathfmt.NodeBrace:
 			if h < 86 {
 				h = 86
@@ -430,6 +438,14 @@ func estimateLineHeight(nodes []mathfmt.Node) float32 {
 			if mh > h {
 				h = mh
 			}
+		case mathfmt.NodeDelim:
+			sub := estimateLineHeight(n.Body)
+			if hasTallMathNode(n.Body) {
+				sub += 4
+			}
+			if sub > h {
+				h = sub
+			}
 		}
 	}
 	return h
@@ -442,7 +458,38 @@ func renderMathNodes(c *ui.Context, nodes []mathfmt.Node, size float32, color, m
 			if len(spanBuf) == 0 {
 				return
 			}
-			ui.RichText(c, spanBuf...).Font(MathFont).FontSize(size).TextColor(color).SingleLine().Shrink(0)
+			var leadSpaces, trailSpaces int
+			for len(spanBuf) > 0 {
+				trimmed := strings.TrimLeft(spanBuf[0].Text, " ")
+				leadSpaces += len(spanBuf[0].Text) - len(trimmed)
+				if trimmed != "" {
+					spanBuf[0].Text = trimmed
+					break
+				}
+				spanBuf = spanBuf[1:]
+			}
+			for len(spanBuf) > 0 {
+				last := len(spanBuf) - 1
+				trimmed := strings.TrimRight(spanBuf[last].Text, " ")
+				trailSpaces += len(spanBuf[last].Text) - len(trimmed)
+				if trimmed != "" {
+					spanBuf[last].Text = trimmed
+					break
+				}
+				spanBuf = spanBuf[:last]
+			}
+			spaceW := max(float32(3.5), size*0.26)
+			if len(spanBuf) == 0 {
+				if leadSpaces+trailSpaces > 0 {
+					ui.Box(c).Width(spaceW * float32(min(leadSpaces+trailSpaces, 3))).Shrink(0)
+				}
+				spanBuf = nil
+				return
+			}
+			rt := ui.RichText(c, spanBuf...).Font(MathFont).FontSize(size).TextColor(color).SingleLine().Shrink(0)
+			if leadSpaces > 0 || trailSpaces > 0 {
+				rt.Padding(0, float32(min(trailSpaces, 2))*spaceW, 0, float32(min(leadSpaces, 2))*spaceW)
+			}
 			spanBuf = nil
 		}
 
@@ -481,14 +528,39 @@ func renderMathNodes(c *ui.Context, nodes []mathfmt.Node, size float32, color, m
 					}
 				} else {
 					flushSpans()
-					ui.Row(c).AlignItems(ui.Center).Gap(1).Shrink(0).Children(func() {
+					tallBase := hasTallMathNode(n.Base)
+					rowAlign := ui.Center
+					if len(n.Sub) == 0 && len(n.Sup) > 0 && tallBase {
+						rowAlign = ui.Start
+					}
+					offsetH := max(float32(6), size*0.44)
+					scriptGap := float32(0)
+					if len(n.Sup) > 0 && len(n.Sub) > 0 {
+						scriptGap = max(float32(1.5), size*0.09)
+					}
+					italicCorr := float32(0)
+					if len(n.Sup) > 0 && endsWithItalic(n.Base) {
+						italicCorr = max(float32(3.0), size*0.20)
+					}
+					ui.Row(c).AlignItems(rowAlign).Gap(1.5).Shrink(0).Children(func() {
 						renderMathNodes(c, n.Base, size, color, muted)
-						ui.Column(c).AlignItems(ui.Start).Gap(0).Shrink(0).Children(func() {
+						ui.Column(c).AlignItems(ui.Start).Gap(scriptGap).Shrink(0).Children(func() {
+							if len(n.Sup) == 0 && len(n.Sub) > 0 {
+								ui.Box(c).Height(offsetH)
+							}
 							if len(n.Sup) > 0 {
-								renderMathNodes(c, n.Sup, size*0.70, color, muted)
+								if italicCorr > 0 {
+									ui.Box(c).Padding(0, 0, 0, italicCorr).Shrink(0).Children(func() {
+										renderMathNodes(c, n.Sup, size*0.70, color, muted)
+									})
+								} else {
+									renderMathNodes(c, n.Sup, size*0.70, color, muted)
+								}
 							}
 							if len(n.Sub) > 0 {
 								renderMathNodes(c, n.Sub, size*0.70, color, muted)
+							} else if len(n.Sup) > 0 && !tallBase {
+								ui.Box(c).Height(offsetH)
 							}
 						})
 					})
@@ -600,39 +672,233 @@ func renderMathNodes(c *ui.Context, nodes []mathfmt.Node, size float32, color, m
 
 			case mathfmt.NodeAccent:
 				flushSpans()
-				switch n.AccentSym {
-				case "overline", "bar":
-					ui.Box(c).Padding(1, 2, 0, 2).BorderWidth(1, 0, 0, 0).BorderColor(color.Alpha(0.85)).Shrink(0).Children(func() {
-						renderMathNodes(c, n.Body, size, color, muted)
-					})
-				case "underline":
-					ui.Box(c).Padding(0, 2, 1, 2).BorderWidth(0, 0, 1, 0).BorderColor(color.Alpha(0.85)).Shrink(0).Children(func() {
-						renderMathNodes(c, n.Body, size, color, muted)
-					})
-				default:
-					mark := "^"
-					switch n.AccentSym {
-					case "vec":
-						mark = "→"
-					case "tilde":
-						mark = "~"
-					case "dot":
-						mark = "·"
-					case "ddot":
-						mark = "··"
+				// 对称上下留白保持被修饰符号与周围基线严格居中对齐，再用矢量路径绘制重音符号避免偏移。
+				vp := max(float32(3), size*0.22)
+				accentSym := n.AccentSym
+				box := ui.Box(c).Padding(vp, 1.5, vp, 1.5).Shrink(0)
+				box.Children(func() {
+					renderMathNodes(c, n.Body, size, color, muted)
+				})
+				box.DrawOver(func(p *ui.Painter, r ui.Rect) {
+					if r.W < 3 || r.H < 4 {
+						return
 					}
-					ui.Column(c).AlignItems(ui.Center).Gap(0).Shrink(0).Children(func() {
-						ui.Text(c, mark).Font(MathFont).FontSize(size * 0.55).TextColor(color).SingleLine().Shrink(0)
-						renderMathNodes(c, n.Body, size, color, muted)
-					})
-				}
+					col := color.Alpha(0.92)
+					strokeW := max(float32(1.1), size*0.075)
+					cx := r.X + r.W*0.5
+					hw := max(float32(3.4), min(r.W*0.34, size*0.29))
+					var path ui.Path
+					switch accentSym {
+					case "underline":
+						uy := r.Y + r.H - vp*0.78
+						path.MoveTo(r.X+1.5, uy).LineTo(r.X+r.W-1.5, uy)
+						p.StrokePath(&path, strokeW, col)
+					case "overline":
+						ay := r.Y + vp*0.78
+						path.MoveTo(r.X+1.5, ay).LineTo(r.X+r.W-1.5, ay)
+						p.StrokePath(&path, strokeW, col)
+					case "bar":
+						ay := r.Y + vp*0.78
+						l := max(r.X+1.5, cx-hw*1.15)
+						rr := min(r.X+r.W-1.5, cx+hw*1.15)
+						path.MoveTo(l, ay).LineTo(rr, ay)
+						p.StrokePath(&path, strokeW, col)
+					case "vec":
+						ay := r.Y + vp*0.80
+						ah := max(float32(2.1), size*0.13)
+						path.MoveTo(cx-hw, ay).LineTo(cx+hw, ay)
+						path.MoveTo(cx+hw-ah, ay-ah*0.72).LineTo(cx+hw, ay).LineTo(cx+hw-ah, ay+ah*0.72)
+						p.StrokePath(&path, strokeW, col)
+					case "tilde":
+						ay := r.Y + vp*0.78
+						path.MoveTo(cx-hw, ay+1.0).CubeTo(cx-hw*0.35, ay-1.8, cx+hw*0.35, ay+2.8, cx+hw, ay-0.2)
+						p.StrokePath(&path, strokeW, col)
+					case "dot":
+						ay := r.Y + vp*0.78
+						dw := max(float32(1.4), size*0.09)
+						path.MoveTo(cx-dw*0.5, ay).LineTo(cx+dw*0.5, ay)
+						p.StrokePath(&path, dw*1.3, col)
+					case "ddot":
+						ay := r.Y + vp*0.78
+						dw := max(float32(1.3), size*0.085)
+						dx := max(float32(2.0), size*0.12)
+						var p1, p2 ui.Path
+						p1.MoveTo(cx-dx-dw*0.5, ay).LineTo(cx-dx+dw*0.5, ay)
+						p2.MoveTo(cx+dx-dw*0.5, ay).LineTo(cx+dx+dw*0.5, ay)
+						p.StrokePath(&p1, dw*1.25, col)
+						p.StrokePath(&p2, dw*1.25, col)
+					default: // "hat"
+						ay := r.Y + max(float32(1.2), vp*0.42)
+						chH := max(float32(2.5), size*0.17)
+						path.MoveTo(cx-hw, ay+chH).LineTo(cx, ay).LineTo(cx+hw, ay+chH)
+						p.StrokePath(&path, strokeW, col)
+					}
+				})
 
 			case mathfmt.NodeMatrix:
 				flushSpans()
 				renderMathMatrix(c, n, size, color, muted)
+
+			case mathfmt.NodeDelim:
+				if hasTallMathNode(n.Body) {
+					flushSpans()
+					ui.Row(c).AlignItems(ui.Stretch).Gap(2).Shrink(0).Children(func() {
+						drawMathBracket(c, n.Delim[0], color)
+						ui.Row(c).AlignItems(ui.Center).Shrink(0).Children(func() {
+							renderMathNodes(c, n.Body, size, color, muted)
+						})
+						drawMathBracket(c, n.Delim[1], color)
+					})
+				} else if canInlineDelimBody(n.Body) {
+					if n.Delim[0] != "" {
+						spanBuf = append(spanBuf, ui.Span{Text: n.Delim[0], Font: MathFont, Size: size, Color: color})
+					}
+					appendSimpleMathSequence(&spanBuf, n.Body, size, color)
+					if n.Delim[1] != "" {
+						spanBuf = append(spanBuf, ui.Span{Text: n.Delim[1], Font: MathFont, Size: size, Color: color})
+					}
+				} else {
+					flushSpans()
+					inline := make([]mathfmt.Node, 0, len(n.Body)+2)
+					if n.Delim[0] != "" {
+						inline = append(inline, mathfmt.Node{Kind: mathfmt.NodeText, Text: n.Delim[0]})
+					}
+					inline = append(inline, n.Body...)
+					if n.Delim[1] != "" {
+						inline = append(inline, mathfmt.Node{Kind: mathfmt.NodeText, Text: n.Delim[1]})
+					}
+					renderMathNodes(c, inline, size, color, muted)
+				}
 			}
 		}
 		flushSpans()
+	})
+}
+
+func hasTallMathNode(nodes []mathfmt.Node) bool {
+	for _, n := range nodes {
+		switch n.Kind {
+		case mathfmt.NodeFrac, mathfmt.NodeBigOp, mathfmt.NodeBrace, mathfmt.NodeMatrix:
+			return true
+		case mathfmt.NodeSqrt, mathfmt.NodeDelim:
+			if hasTallMathNode(n.Body) {
+				return true
+			}
+		case mathfmt.NodeScript:
+			if hasTallMathNode(n.Base) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func canInlineDelimBody(nodes []mathfmt.Node) bool {
+	for _, n := range nodes {
+		switch n.Kind {
+		case mathfmt.NodeText:
+		case mathfmt.NodeScript:
+			if !isSimpleScript(n) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func appendSimpleMathSequence(dst *[]ui.Span, nodes []mathfmt.Node, size float32, color ui.Color) {
+	for _, n := range nodes {
+		switch n.Kind {
+		case mathfmt.NodeText, mathfmt.NodeProse:
+			appendSimpleNodes(dst, []mathfmt.Node{n}, size, 0, color)
+		case mathfmt.NodeScript:
+			appendSimpleNodes(dst, n.Base, size, 0, color)
+			if len(n.Sub) > 0 {
+				appendSimpleNodes(dst, n.Sub, size*0.72, -size*0.20, color)
+			}
+			if len(n.Sup) > 0 {
+				appendSimpleNodes(dst, n.Sup, size*0.72, size*0.36, color)
+			}
+		}
+	}
+}
+
+func drawMathBracket(c *ui.Context, delim string, color ui.Color) {
+	if delim == "" {
+		return
+	}
+	bw := float32(9)
+	if delim == "‖" || delim == "/" || delim == "\\" {
+		bw = 10
+	}
+	box := ui.Box(c).Width(bw).Shrink(0)
+	col := color.Alpha(0.9)
+	box.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if r.H < 4 {
+			return
+		}
+		y0, y1 := r.Y+2, r.Y+r.H-2
+		midY := (y0 + y1) * 0.5
+		var path ui.Path
+		switch delim {
+		case "[":
+			path.MoveTo(r.X+r.W-1, y0).LineTo(r.X+2.5, y0).LineTo(r.X+2.5, y1).LineTo(r.X+r.W-1, y1)
+			p.StrokePath(&path, 1.4, col)
+		case "]":
+			path.MoveTo(r.X+1, y0).LineTo(r.X+r.W-2.5, y0).LineTo(r.X+r.W-2.5, y1).LineTo(r.X+1, y1)
+			p.StrokePath(&path, 1.4, col)
+		case "(":
+			path.MoveTo(r.X+r.W-1.5, y0).CubeTo(r.X+1.5, y0+(y1-y0)*0.22, r.X+1.5, y1-(y1-y0)*0.22, r.X+r.W-1.5, y1)
+			p.StrokePath(&path, 1.4, col)
+		case ")":
+			path.MoveTo(r.X+1.5, y0).CubeTo(r.X+r.W-1.5, y0+(y1-y0)*0.22, r.X+r.W-1.5, y1-(y1-y0)*0.22, r.X+1.5, y1)
+			p.StrokePath(&path, 1.4, col)
+		case "{":
+			xOut, xMid, xIn := r.X+1.5, r.X+r.W*0.52, r.X+r.W-1
+			path.MoveTo(xIn, y0).LineTo(xMid, y0+3).LineTo(xMid, midY-3).LineTo(xOut, midY).LineTo(xMid, midY+3).LineTo(xMid, y1-3).LineTo(xIn, y1)
+			p.StrokePath(&path, 1.35, col)
+		case "}":
+			xIn, xMid, xOut := r.X+1, r.X+r.W*0.48, r.X+r.W-1.5
+			path.MoveTo(xIn, y0).LineTo(xMid, y0+3).LineTo(xMid, midY-3).LineTo(xOut, midY).LineTo(xMid, midY+3).LineTo(xMid, y1-3).LineTo(xIn, y1)
+			p.StrokePath(&path, 1.35, col)
+		case "|":
+			cx := r.X + r.W*0.5
+			path.MoveTo(cx, y0).LineTo(cx, y1)
+			p.StrokePath(&path, 1.4, col)
+		case "‖":
+			cx := r.X + r.W*0.5
+			var p1, p2 ui.Path
+			p1.MoveTo(cx-2, y0).LineTo(cx-2, y1)
+			p2.MoveTo(cx+2, y0).LineTo(cx+2, y1)
+			p.StrokePath(&p1, 1.25, col)
+			p.StrokePath(&p2, 1.25, col)
+		case "⟨":
+			path.MoveTo(r.X+r.W-1.5, y0).LineTo(r.X+2, midY).LineTo(r.X+r.W-1.5, y1)
+			p.StrokePath(&path, 1.4, col)
+		case "⟩":
+			path.MoveTo(r.X+1.5, y0).LineTo(r.X+r.W-2, midY).LineTo(r.X+1.5, y1)
+			p.StrokePath(&path, 1.4, col)
+		case "⌊":
+			path.MoveTo(r.X+2.5, y0).LineTo(r.X+2.5, y1).LineTo(r.X+r.W-1, y1)
+			p.StrokePath(&path, 1.4, col)
+		case "⌋":
+			path.MoveTo(r.X+r.W-2.5, y0).LineTo(r.X+r.W-2.5, y1).LineTo(r.X+1, y1)
+			p.StrokePath(&path, 1.4, col)
+		case "⌈":
+			path.MoveTo(r.X+r.W-1, y0).LineTo(r.X+2.5, y0).LineTo(r.X+2.5, y1)
+			p.StrokePath(&path, 1.4, col)
+		case "⌉":
+			path.MoveTo(r.X+1, y0).LineTo(r.X+r.W-2.5, y0).LineTo(r.X+r.W-2.5, y1)
+			p.StrokePath(&path, 1.4, col)
+		case "/":
+			path.MoveTo(r.X+r.W-2, y0).LineTo(r.X+2, y1)
+			p.StrokePath(&path, 1.35, col)
+		case "\\":
+			path.MoveTo(r.X+2, y0).LineTo(r.X+r.W-2, y1)
+			p.StrokePath(&path, 1.35, col)
+		}
 	})
 }
 
@@ -651,63 +917,9 @@ func renderMathMatrix(c *ui.Context, n mathfmt.Node, size float32, color, muted 
 	if cellSize < 12 {
 		cellSize = 12
 	}
-	drawBracket := func(delim string, isLeft bool) {
-		if delim == "" {
-			return
-		}
-		bw := float32(9)
-		if delim == "‖" {
-			bw = 10
-		}
-		box := ui.Box(c).Width(bw).Shrink(0)
-		col := color.Alpha(0.9)
-		box.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			if r.H < 4 {
-				return
-			}
-			y0, y1 := r.Y+2, r.Y+r.H-2
-			midY := (y0 + y1) * 0.5
-			var path ui.Path
-			switch delim {
-			case "[":
-				path.MoveTo(r.X+r.W-1, y0).LineTo(r.X+2.5, y0).LineTo(r.X+2.5, y1).LineTo(r.X+r.W-1, y1)
-				p.StrokePath(&path, 1.4, col)
-			case "]":
-				path.MoveTo(r.X+1, y0).LineTo(r.X+r.W-2.5, y0).LineTo(r.X+r.W-2.5, y1).LineTo(r.X+1, y1)
-				p.StrokePath(&path, 1.4, col)
-			case "(":
-				path.MoveTo(r.X+r.W-1.5, y0).CubeTo(r.X+1.5, y0+(y1-y0)*0.22, r.X+1.5, y1-(y1-y0)*0.22, r.X+r.W-1.5, y1)
-				p.StrokePath(&path, 1.4, col)
-			case ")":
-				path.MoveTo(r.X+1.5, y0).CubeTo(r.X+r.W-1.5, y0+(y1-y0)*0.22, r.X+r.W-1.5, y1-(y1-y0)*0.22, r.X+1.5, y1)
-				p.StrokePath(&path, 1.4, col)
-			case "{":
-				xOut, xMid, xIn := r.X+1.5, r.X+r.W*0.52, r.X+r.W-1
-				path.MoveTo(xIn, y0).LineTo(xMid, y0+3).LineTo(xMid, midY-3).LineTo(xOut, midY).LineTo(xMid, midY+3).LineTo(xMid, y1-3).LineTo(xIn, y1)
-				p.StrokePath(&path, 1.35, col)
-			case "}":
-				xIn, xMid, xOut := r.X+1, r.X+r.W*0.48, r.X+r.W-1.5
-				path.MoveTo(xIn, y0).LineTo(xMid, y0+3).LineTo(xMid, midY-3).LineTo(xOut, midY).LineTo(xMid, midY+3).LineTo(xMid, y1-3).LineTo(xIn, y1)
-				p.StrokePath(&path, 1.35, col)
-			case "|":
-				cx := r.X + r.W*0.5
-				path.MoveTo(cx, y0).LineTo(cx, y1)
-				p.StrokePath(&path, 1.4, col)
-			case "‖":
-				cx := r.X + r.W*0.5
-				var p1, p2 ui.Path
-				p1.MoveTo(cx-2, y0).LineTo(cx-2, y1)
-				p2.MoveTo(cx+2, y0).LineTo(cx+2, y1)
-				p.StrokePath(&p1, 1.25, col)
-				p.StrokePath(&p2, 1.25, col)
-			default:
-				_ = isLeft
-			}
-		})
-	}
 
 	ui.Row(c).AlignItems(ui.Stretch).Padding(0, 4).Gap(3).Shrink(0).Children(func() {
-		drawBracket(n.MatrixDelim[0], true)
+		drawMathBracket(c, n.MatrixDelim[0], color)
 		ui.Row(c).Gap(14).Padding(3, 4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			// 按列堆叠确保每一列视觉水平居中对齐
 			for ci := 0; ci < cols; ci++ {
@@ -726,12 +938,41 @@ func renderMathMatrix(c *ui.Context, n mathfmt.Node, size float32, color, muted 
 				})
 			}
 		})
-		drawBracket(n.MatrixDelim[1], false)
+		drawMathBracket(c, n.MatrixDelim[1], color)
 	})
 }
 
 func isSimpleScript(n mathfmt.Node) bool {
+	if len(n.Sub) > 0 && len(n.Sup) > 0 {
+		return false
+	}
+	if len(n.Sup) > 0 && endsWithItalic(n.Base) {
+		return false
+	}
 	return allTextOnly(n.Base) && allTextOnly(n.Sub) && allTextOnly(n.Sup)
+}
+
+func endsWithItalic(nodes []mathfmt.Node) bool {
+	for i := len(nodes) - 1; i >= 0; i-- {
+		n := nodes[i]
+		switch n.Kind {
+		case mathfmt.NodeText, mathfmt.NodeProse:
+			if strings.TrimSpace(n.Text) == "" {
+				continue
+			}
+			return n.Italic
+		case mathfmt.NodeAccent, mathfmt.NodeDelim:
+			return endsWithItalic(n.Body)
+		case mathfmt.NodeScript:
+			if len(n.Sub) == 0 && len(n.Sup) == 0 {
+				return endsWithItalic(n.Base)
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func allTextOnly(nodes []mathfmt.Node) bool {

@@ -24,6 +24,7 @@ const (
 	NodeBrace                  // 上/下大括号标注 \underbrace{Body}_{Label} / \overbrace{Body}^{Label}
 	NodeAccent                 // 上下装饰线 \overline / \underline / \hat / \vec / \bar / \tilde
 	NodeMatrix                 // 矩阵环境 \begin{matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix}
+	NodeDelim                  // 自适应伸缩定界符 \left<open>...\right<close>
 )
 
 // Node 是数学公式结构化节点。
@@ -35,7 +36,7 @@ type Node struct {
 	Num         []Node     // NodeFrac 分子
 	Den         []Node     // NodeFrac 分母
 	Index       []Node     // NodeSqrt 根次（可选）
-	Body        []Node     // NodeSqrt / NodeBrace / NodeAccent 主体
+	Body        []Node     // NodeSqrt / NodeBrace / NodeAccent / NodeDelim 主体
 	Base        []Node     // NodeScript 基础项
 	Sup         []Node     // NodeScript / NodeBigOp 上标或上限
 	Sub         []Node     // NodeScript / NodeBigOp 下标或下限
@@ -45,6 +46,7 @@ type Node struct {
 	AccentSym   string     // NodeAccent 修饰符（bar / overline / underline / hat / vec / tilde / dot）
 	MatrixDelim [2]string  // NodeMatrix 左右括号定界符（如 "[", "]" / "(", ")" / "|", "|"）
 	MatrixRows  [][][]Node // NodeMatrix 行 × 列单元格节点
+	Delim       [2]string  // NodeDelim 左右定界符
 }
 
 // EquationLine 表示块级公式解析后的单行（支持 cases 左大括号标记）。
@@ -392,6 +394,11 @@ func renderInlineNodes(sb *strings.Builder, nodes []Node) {
 				}
 			}
 			sb.WriteString(n.MatrixDelim[1])
+
+		case NodeDelim:
+			sb.WriteString(n.Delim[0])
+			renderInlineNodes(sb, n.Body)
+			sb.WriteString(n.Delim[1])
 		}
 	}
 }
@@ -443,6 +450,11 @@ func (p *parser) skipSpaces() {
 }
 
 func (p *parser) parseSequence(stop byte) []Node {
+	nodes, _, _ := p.parseSequenceUntil(stop, false)
+	return nodes
+}
+
+func (p *parser) parseSequenceUntil(stop byte, stopRight bool) ([]Node, string, bool) {
 	var out []Node
 	for !p.eof() {
 		ch := p.peek()
@@ -450,10 +462,14 @@ func (p *parser) parseSequence(stop byte) []Node {
 			p.pos++
 			break
 		}
+		if stopRight && ch == '}' {
+			// 未闭合的 \left 遇到外层分组 '}' 时提前返回，避免吞掉外层闭合括号
+			break
+		}
 		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
 			p.skipSpaces()
 			if len(out) > 0 && out[len(out)-1].Kind == NodeText && !strings.HasSuffix(out[len(out)-1].Text, " ") {
-				if !p.eof() && (stop == 0 || p.peek() != stop) && p.peek() != '^' && p.peek() != '_' {
+				if !p.eof() && (stop == 0 || p.peek() != stop) && (!stopRight || p.peek() != '}') && p.peek() != '^' && p.peek() != '_' {
 					out = append(out, Node{Kind: NodeText, Text: " "})
 				}
 			}
@@ -465,15 +481,129 @@ func (p *parser) parseSequence(stop byte) []Node {
 			continue
 		}
 
+		if stopRight && ch == '\\' {
+			if closed, rightDelim := p.tryConsumeRight(); closed {
+				if len(out) > 0 && out[len(out)-1].Kind == NodeText && out[len(out)-1].Text == " " {
+					out = out[:len(out)-1]
+				}
+				return out, rightDelim, true
+			}
+		}
+
 		atom := p.parseAtom()
 		if len(atom) > 0 {
+			if len(out) > 0 && out[len(out)-1].Kind == NodeText && strings.HasSuffix(out[len(out)-1].Text, " ") &&
+				atom[0].Kind == NodeText && strings.HasPrefix(atom[0].Text, " ") {
+				out[len(out)-1].Text = strings.TrimRight(out[len(out)-1].Text, " ")
+				if out[len(out)-1].Text == "" {
+					out = out[:len(out)-1]
+				}
+			}
 			out = append(out, atom...)
 			if !p.eof() && (p.peek() == '^' || p.peek() == '_') {
 				p.attachScripts(&out)
 			}
 		}
 	}
-	return out
+	return out, "", false
+}
+
+func (p *parser) tryConsumeRight() (bool, string) {
+	if p.eof() || p.peek() != '\\' {
+		return false, ""
+	}
+	savePos := p.pos
+	p.pos++
+	var cmd strings.Builder
+	for !p.eof() {
+		c := p.peek()
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			cmd.WriteByte(c)
+			p.pos++
+		} else {
+			break
+		}
+	}
+	if cmd.String() != "right" {
+		p.pos = savePos
+		return false, ""
+	}
+	return true, p.parseDelimiterToken()
+}
+
+func (p *parser) parseDelimiterToken() string {
+	p.skipSpaces()
+	if p.eof() {
+		return ""
+	}
+	switch p.peek() {
+	case '.':
+		p.pos++
+		return ""
+	case '(', ')', '[', ']', '|', '/':
+		c := p.peek()
+		p.pos++
+		return string(c)
+	case '\\':
+		savePos := p.pos
+		p.pos++
+		if p.eof() {
+			p.pos = savePos
+			return ""
+		}
+		switch p.peek() {
+		case '{', '}':
+			c := p.peek()
+			p.pos++
+			return string(c)
+		case '|':
+			p.pos++
+			return "‖"
+		}
+		var cmd strings.Builder
+		for !p.eof() {
+			c := p.peek()
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+				cmd.WriteByte(c)
+				p.pos++
+			} else {
+				break
+			}
+		}
+		switch cmd.String() {
+		case "lvert", "rvert", "vert":
+			return "|"
+		case "lVert", "rVert", "Vert":
+			return "‖"
+		case "lbrace":
+			return "{"
+		case "rbrace":
+			return "}"
+		case "lbrack":
+			return "["
+		case "rbrack":
+			return "]"
+		case "langle":
+			return "⟨"
+		case "rangle":
+			return "⟩"
+		case "lfloor":
+			return "⌊"
+		case "rfloor":
+			return "⌋"
+		case "lceil":
+			return "⌈"
+		case "rceil":
+			return "⌉"
+		case "backslash":
+			return "\\"
+		default:
+			p.pos = savePos
+			return ""
+		}
+	default:
+		return ""
+	}
 }
 
 func (p *parser) attachScripts(out *[]Node) {
@@ -918,13 +1048,29 @@ func (p *parser) parseRemainingCommand(cmd string) []Node {
 		}
 		return nil
 
-	case "left", "right":
-		// 处理 \left. 或 \right. 隐形定界符
-		p.skipSpaces()
-		if !p.eof() && p.peek() == '.' {
-			p.pos++
+	case "left":
+		openDelim := p.parseDelimiterToken()
+		body, closeDelim, ok := p.parseSequenceUntil(0, true)
+		if !ok {
+			var out []Node
+			if openDelim != "" {
+				out = append(out, Node{Kind: NodeText, Text: openDelim})
+			}
+			out = append(out, body...)
+			return out
 		}
-		return nil
+		return []Node{{
+			Kind:  NodeDelim,
+			Delim: [2]string{openDelim, closeDelim},
+			Body:  body,
+		}}
+
+	case "right":
+		closeDelim := p.parseDelimiterToken()
+		if closeDelim == "" {
+			return nil
+		}
+		return []Node{{Kind: NodeText, Text: closeDelim}}
 
 	case "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr",
 		"displaystyle", "textstyle", "scriptstyle", "limits", "nolimits", "notag", "nonumber":
@@ -1027,6 +1173,12 @@ func toBlackboardBold(s string) string {
 	var sb strings.Builder
 	for _, r := range s {
 		switch r {
+		case '0':
+			sb.WriteRune('𝟘')
+		case '1':
+			sb.WriteRune('𝟙')
+		case '2':
+			sb.WriteRune('𝟚')
 		case 'R':
 			sb.WriteRune('ℝ')
 		case 'N':

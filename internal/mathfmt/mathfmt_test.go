@@ -122,3 +122,64 @@ func TestMatricesAndInlineAccents(t *testing.T) {
 		t.Fatalf("expected single-letter vec to keep combining arrow, got %q", got)
 	}
 }
+
+func TestMathAccentsIndicatorDelimAndSpacing(t *testing.T) {
+	// 1. \mathbb{0/1/2} 示性函数符号映射
+	if got := FormatInline(`\mathbb{1}(t_j > t)`); !strings.ContainsRune(got, '𝟙') {
+		t.Fatalf("expected blackboard bold 1 ('𝟙') in %q", got)
+	}
+	if got := toBlackboardBold("012"); got != "𝟘𝟙𝟚" {
+		t.Fatalf("expected 𝟘𝟙𝟚, got %q", got)
+	}
+
+	// 2. \left...\right 伸缩定界符 AST 识别与后缀上标绑定
+	brier := ParseBlock(`SL_i(t) - \mathbb{1}(t_i > t) \text{ and } \left( SL_i(t) - \mathbb{1}(t_i > t) \right)^2`)
+	if len(brier.Lines) != 1 {
+		t.Fatalf("expected 1 line, got %d", len(brier.Lines))
+	}
+	foundDelimSup := false
+	for _, n := range brier.Lines[0].Nodes {
+		if n.Kind == NodeScript && len(n.Base) == 1 && n.Base[0].Kind == NodeDelim {
+			delim := n.Base[0]
+			if delim.Delim != [2]string{"(", ")"} {
+				t.Fatalf("expected () delim, got %+v", delim.Delim)
+			}
+			if len(n.Sup) != 1 || n.Sup[0].Text != "2" {
+				t.Fatalf("expected superscript '2' on NodeDelim, got %+v", n.Sup)
+			}
+			foundDelimSup = true
+		}
+	}
+	if !foundDelimSup {
+		t.Fatalf("expected NodeScript wrapping NodeDelim, got %+v", brier.Lines[0].Nodes)
+	}
+
+	// 3. 运算符前后空白不重复
+	if got := FormatInline(`\left( SL_i(t) - \mathbb{1}(t_i > t) \right)^2`); strings.Contains(got, "  ") {
+		t.Fatalf("expected single spaces around operators, got double space in %q", got)
+	}
+
+	// 4. \hat{t}_i 解析与不闭合 \left( 容错
+	mae := ParseBlock(`\left| t_i - \hat{t}_i \right|`)
+	if len(mae.Lines) != 1 || len(mae.Lines[0].Nodes) != 1 || mae.Lines[0].Nodes[0].Kind != NodeDelim {
+		t.Fatalf("expected outer NodeDelim for |t_i - \\hat{t}_i|, got %+v", mae.Lines)
+	}
+	outer := mae.Lines[0].Nodes[0]
+	if outer.Delim != [2]string{"|", "|"} {
+		t.Fatalf("expected |...| delimiters, got %+v", outer.Delim)
+	}
+	hasHatSub := false
+	for _, n := range outer.Body {
+		if n.Kind == NodeScript && len(n.Base) == 1 && n.Base[0].Kind == NodeAccent && n.Base[0].AccentSym == "hat" && len(n.Sub) == 1 && n.Sub[0].Text == "i" {
+			hasHatSub = true
+		}
+	}
+	if !hasHatSub {
+		t.Fatalf("expected \\hat{t}_i as NodeScript(NodeAccent(hat), Sub=i), got %+v", outer.Body)
+	}
+
+	unclosed := ParseBlock(`\frac{\left( a}{b}`)
+	if len(unclosed.Lines) != 1 || len(unclosed.Lines[0].Nodes) != 1 || unclosed.Lines[0].Nodes[0].Kind != NodeFrac {
+		t.Fatalf("expected unclosed \\left inside \\frac not to consume outer brace, got %+v", unclosed.Lines)
+	}
+}

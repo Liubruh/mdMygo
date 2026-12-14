@@ -6,7 +6,23 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Liubruh/mdMygo/internal/annotstore"
 )
+
+func TestMain(m *testing.M) {
+	tmp, err := os.MkdirTemp("", "mdmygo-annotations-test-*")
+	if err == nil {
+		annotstore.SetExternalRoot(tmp)
+	}
+	code := m.Run()
+	annotstore.SetExternalRoot("")
+	annotstore.SetLibraryRoot("")
+	if tmp != "" {
+		_ = os.RemoveAll(tmp)
+	}
+	os.Exit(code)
+}
 
 func TestSidecarSaveLoadAndReconcile(t *testing.T) {
 	dir := t.TempDir()
@@ -70,8 +86,11 @@ func TestSidecarSaveLoadAndReconcile(t *testing.T) {
 		t.Fatalf("Save failed: %v", err)
 	}
 	sidecar := SidecarPath(docPath)
-	if !strings.Contains(filepath.ToSlash(sidecar), "/.mdmygo/paper.md.notes.json") {
-		t.Fatalf("unexpected sidecar path: %s", sidecar)
+	if sidecar == "" || !strings.HasPrefix(strings.ToLower(sidecar), strings.ToLower(annotstore.ExternalRoot())) {
+		t.Fatalf("expected external annotation stored under %s, got: %s", annotstore.ExternalRoot(), sidecar)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".mdmygo")); !os.IsNotExist(err) {
+		t.Fatalf("expected NO .mdmygo folder created in external document dir %s, got err=%v", dir, err)
 	}
 
 	loaded, err := Load(docPath)
@@ -106,5 +125,62 @@ func TestSidecarSaveLoadAndReconcile(t *testing.T) {
 	}
 	if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
 		t.Fatalf("expected sidecar removed when notes empty")
+	}
+}
+
+func TestAnnotationsMoveCopyAndLegacyMigration(t *testing.T) {
+	dir := t.TempDir()
+	docPath := filepath.Join(dir, "paper.md")
+	content := "# Paper\n\nImportant sentence for testing move and copy recovery.\n"
+	if err := os.WriteFile(docPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := Save(docPath, []Note{{
+		ID:        "n1",
+		Kind:      TargetText,
+		Color:     ColorBlue,
+		Line:      2,
+		Quote:     "Important sentence",
+		Body:      "Keep this across moves",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Move & rename external file -> Load must recover note.
+	movedPath := filepath.Join(t.TempDir(), "paper-moved.md")
+	if err := os.WriteFile(movedPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(docPath)
+	loadedMoved, err := Load(movedPath)
+	if err != nil || len(loadedMoved) != 1 || loadedMoved[0].Body != "Keep this across moves" {
+		t.Fatalf("expected moved doc to recover notes, got err=%v notes=%+v", err, loadedMoved)
+	}
+
+	// Legacy v1 sidecar fallback + migration on Save.
+	legacyDir := t.TempDir()
+	legacyDoc := filepath.Join(legacyDir, "old.md")
+	if err := os.WriteFile(legacyDoc, []byte("# Old\nhello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := LegacySidecarPath(legacyDoc)
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, []byte(`{"version":1,"notes":[{"id":"leg-1","kind":"text","color":"green","line":1,"body":"legacy note"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legNotes, err := Load(legacyDoc)
+	if err != nil || len(legNotes) != 1 || legNotes[0].Body != "legacy note" {
+		t.Fatalf("expected legacy sidecar fallback, got err=%v notes=%+v", err, legNotes)
+	}
+	if err := Save(legacyDoc, legNotes); err != nil {
+		t.Fatal(err)
+	}
+	if sp := SidecarPath(legacyDoc); !strings.HasPrefix(strings.ToLower(sp), strings.ToLower(annotstore.ExternalRoot())) {
+		t.Fatalf("expected migrated save in ExternalRoot, got %s", sp)
 	}
 }

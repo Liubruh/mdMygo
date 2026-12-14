@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/Liubruh/mdMygo/internal/annotstore"
 )
 
 // UnusedAssetsReport 汇总工作区 assets/ 目录下的未引用冗余图片扫描结果。
@@ -82,7 +84,9 @@ func FindUnusedAssets(root string) (UnusedAssetsReport, error) {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(path))
-		if !IsPDFFile(path) && (IsSupportedDoc(path) || ext == ".html" || ext == ".htm" || strings.HasSuffix(strings.ToLower(path), ".notes.json")) {
+		slashPath := filepath.ToSlash(strings.ToLower(path))
+		isV2LibAnnot := ext == ".json" && strings.Contains(slashPath, "/.mdmygo/annotations/")
+		if !IsPDFFile(path) && (IsSupportedDoc(path) || ext == ".html" || ext == ".htm" || strings.HasSuffix(slashPath, ".notes.json") || isV2LibAnnot) {
 			docFiles = append(docFiles, path)
 			return nil
 		}
@@ -101,6 +105,18 @@ func FindUnusedAssets(root string) (UnusedAssetsReport, error) {
 	rep.TotalAssets = len(assets)
 	if len(assets) == 0 {
 		return rep, nil
+	}
+
+	seenDoc := make(map[string]bool, len(docFiles))
+	for _, p := range docFiles {
+		seenDoc[strings.ToLower(filepath.Clean(p))] = true
+	}
+	for _, p := range annotstore.AnnotationFilesForRoot(absRoot) {
+		k := strings.ToLower(filepath.Clean(p))
+		if !seenDoc[k] {
+			seenDoc[k] = true
+			docFiles = append(docFiles, p)
+		}
 	}
 
 	// 收集所有文档中被引用的路径（绝对路径小写规范化 + 文件名小写，双保险防误删）

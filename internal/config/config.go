@@ -123,6 +123,8 @@ type Config struct {
 	AnnotationPanelWidth float32            `json:"annotationPanelWidth"`        // 右侧批注/反链抽屉宽度（DIP，支持拖拽调节）
 	ShowStatusBar        bool               `json:"showStatusBar"`               // 是否显示底部状态栏
 	LastWorkspace        string             `json:"lastWorkspace"`               // 上次打开的文件夹路径
+	LibraryPath          string             `json:"libraryPath,omitempty"`       // 当前激活的统一文档库根目录（Quiet 风格单库）
+	Libraries            []string           `json:"libraries,omitempty"`         // 已保存的文档库路径列表
 	Workspaces           []WorkspaceProfile `json:"workspaces,omitempty"`        // 已保存的多项目工作区列表
 	ActiveWorkspaceID    string             `json:"activeWorkspaceId,omitempty"` // 当前激活的工作区 ID
 	ReadingShelf         []ReadingShelfItem `json:"readingShelf,omitempty"`      // 跨工作区共享的 README/文档阅读架
@@ -275,7 +277,7 @@ func (c *Config) Normalize() {
 		c.AnnotationPanelWidth = 760
 	}
 	switch c.SidebarTab {
-	case SidebarOutline, SidebarFiles, SidebarSearch:
+	case SidebarOutline, SidebarFiles:
 	default:
 		c.SidebarTab = SidebarOutline
 	}
@@ -286,6 +288,29 @@ func (c *Config) Normalize() {
 	}
 	c.normalizeWorkspaces()
 	c.normalizeReadingShelf()
+	if lib := strings.TrimSpace(c.LibraryPath); lib != "" {
+		cleaned := filepath.Clean(lib)
+		if cleaned == "." {
+			c.LibraryPath = ""
+		} else {
+			c.LibraryPath = cleaned
+		}
+	} else {
+		c.LibraryPath = ""
+	}
+	c.Libraries = normalizeRecentList(c.Libraries, 12)
+	if c.LibraryPath != "" {
+		hasLib := false
+		for _, l := range c.Libraries {
+			if samePathFold(l, c.LibraryPath) {
+				hasLib = true
+				break
+			}
+		}
+		if !hasLib {
+			c.Libraries = prependRecent(c.Libraries, c.LibraryPath, 12)
+		}
+	}
 	c.CollapsedProjects = normalizeStringList(c.CollapsedProjects, false)
 	switch c.SameFolderOpenMode {
 	case OpenModeTab, OpenModeReplace:
@@ -471,6 +496,52 @@ func (c *Config) normalizeReadingShelf() {
 		})
 	}
 	c.ReadingShelf = out
+}
+
+// DefaultLibraryPath 返回默认统一文档库路径（~/Documents/mdMygo Library）。
+func DefaultLibraryPath() string {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, "Documents", "mdMygo Library")
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+		return filepath.Join(cfgDir, "mdmygo", "library")
+	}
+	return filepath.Clean("mdMygo Library")
+}
+
+// ActiveLibraryRoot 返回当前激活的文档库根目录（未配置时返回空串）。
+func (c *Config) ActiveLibraryRoot() string {
+	cleaned := filepath.Clean(strings.TrimSpace(c.LibraryPath))
+	if cleaned == "" || cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+// SetActiveLibrary 激活指定目录作为统一文档库并记录到历史库列表。
+func (c *Config) SetActiveLibrary(dir string) {
+	cleaned := filepath.Clean(strings.TrimSpace(dir))
+	if cleaned == "" || cleaned == "." {
+		return
+	}
+	c.LibraryPath = cleaned
+	c.Libraries = prependRecent(c.Libraries, cleaned, 12)
+	c.LastWorkspace = cleaned
+	c.AddRecentFolder(cleaned)
+}
+
+// PrimaryWorkspaceRoot 按优先级返回当前主根目录（文档库 > 最近工作区 > 首项目根目录）。
+func (c *Config) PrimaryWorkspaceRoot() string {
+	if lib := c.ActiveLibraryRoot(); lib != "" {
+		return lib
+	}
+	if lw := filepath.Clean(strings.TrimSpace(c.LastWorkspace)); lw != "" && lw != "." {
+		return lw
+	}
+	if ws := c.ActiveWorkspace(); ws != nil && len(ws.Roots) > 0 {
+		return filepath.Clean(ws.Roots[0])
+	}
+	return ""
 }
 
 // ActiveWorkspace 返回当前激活的多项目工作区指针（未配置时返回 nil）。
@@ -887,6 +958,9 @@ func (c Config) Clone() Config {
 	}
 	if c.RecentFolders != nil {
 		out.RecentFolders = append([]string(nil), c.RecentFolders...)
+	}
+	if c.Libraries != nil {
+		out.Libraries = append([]string(nil), c.Libraries...)
 	}
 	if c.SlashCommandOrder != nil {
 		out.SlashCommandOrder = append([]string(nil), c.SlashCommandOrder...)

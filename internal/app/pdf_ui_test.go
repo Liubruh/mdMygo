@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Liubruh/mdMygo/internal/annotations"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
@@ -325,5 +327,302 @@ func TestPDFToolbarScaleAndColorPersistedAcrossReopen(t *testing.T) {
 	}
 	if tab2.PDF.TBScale != 1.4 || tab2.PDF.MarkupColor != pdfannot.ColorPurple {
 		t.Fatalf("expected persisted TBScale=1.4 and MarkupColor=purple, got scale=%v color=%q", tab2.PDF.TBScale, tab2.PDF.MarkupColor)
+	}
+}
+
+func TestRightDrawersIconFirstTabsAndFilters(t *testing.T) {
+	ws := t.TempDir()
+	mdPath := filepath.Join(ws, "paper-notes.md")
+	refPath := filepath.Join(ws, "ref.md")
+	pdfPath := writeSamplePDF(t, ws, "attention.pdf")
+	if err := os.WriteFile(mdPath, []byte("# Paper\n\nKey paragraph here.\n\n$$\nx^2\n$$\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(refPath, []byte("# Ref\n\nSee [[paper-notes]] and [[attention.pdf]].\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	ctrl := NewWindowController(docstore.New("", "Untitled.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+	ctrl.Sidebar.SetPendingRoot(ws)
+
+	// 1. Markdown right drawer: icon-only main tabs & type filter bar
+	if err := ctrl.OpenFileInPlace(mdPath); err != nil {
+		t.Fatal(err)
+	}
+	n1 := ctrl.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, false)
+	ctrl.UpdateAnnotationBody(n1.ID, "MD 段落笔记")
+	n2 := ctrl.AnnotateBlock(ctrl.activeTab(), annotations.TargetMath, 4, "x^2")
+	ctrl.UpdateAnnotationBody(n2.ID, "MD 公式笔记")
+	ctrl.commitActiveAnnotationEdit()
+	ctrl.AnnotationPanelOpen = true
+	ctrl.RightDrawerTab = "notes"
+
+	tester := ui.NewTester(ctrl.View, 1240, 760)
+	tester.Frame()
+	tester.Frame()
+
+	for _, label := range []string{"批注", "反向链接"} {
+		info, ok := tester.AccessByRole(ui.RoleTab, label)
+		if !ok || info.Description == "" {
+			t.Fatalf("expected MD drawer RoleTab %q with tooltip, ok=%v info=%+v", label, ok, info)
+		}
+	}
+	for _, label := range []string{"全部", "段落", "公式", "代码"} {
+		info, ok := tester.AccessByRole(ui.RoleTab, label)
+		if !ok || info.Bounds.W > 30 || info.Bounds.H > 24 || info.Description == "" {
+			t.Fatalf("expected compact icon-only MD filter RoleTab %q (<=30x24), ok=%v info=%+v", label, ok, info)
+		}
+	}
+
+	if err := tester.Click("公式"); err != nil {
+		t.Fatalf("click 公式 filter failed: %v", err)
+	}
+	tester.Frame()
+	if tester.HasText("MD 段落笔记") || !tester.HasText("MD 公式笔记") {
+		t.Fatalf("expected math filter to show only MD 公式笔记")
+	}
+	if err := tester.Click("全部"); err != nil {
+		t.Fatalf("click 全部 filter failed: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("MD 段落笔记") || !tester.HasText("MD 公式笔记") {
+		t.Fatalf("expected All filter to restore both MD notes")
+	}
+	if err := tester.Click("反向链接"); err != nil {
+		t.Fatalf("click 反向链接 tab failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.RightDrawerTab != "backlinks" || !tester.HasText("ref.md") || tester.HasText("第 3 行") {
+		t.Fatalf("expected backlinks tab with compact L3 badge, got tab=%q texts=%v", ctrl.RightDrawerTab, tester.Texts())
+	}
+
+	// 2. PDF right drawer: icon-only main tabs & type filter bar
+	ctrl.RightDrawerTab = "notes"
+	if err := ctrl.OpenFileInPlace(pdfPath); err != nil {
+		t.Fatal(err)
+	}
+	pdfTab := ctrl.activeTab()
+	uid0 := pdfTab.PDF.PageUIDAt(0)
+	hl := pdfTab.PDF.AddHighlight(uid0, pdfannot.ColorGreen, pdfannot.StyleHighlight, "Attention", []pdfannot.NormRect{{X: 0.1, Y: 0.1, W: 0.2, H: 0.02}})
+	pdfTab.PDF.UpdateAnnotationBody(hl.ID, "PDF 高亮评注")
+	ink := pdfTab.PDF.AddInk(uid0, pdfannot.PenFountain, "#E5484D", 3.0, 0.9, []pdfannot.InkPoint{{X: 0.2, Y: 0.3, W: 3}, {X: 0.3, Y: 0.35, W: 3}})
+	pdfTab.PDF.UpdateAnnotationBody(ink.ID, "PDF 手写批注")
+
+	tester.Frame()
+	tester.Frame()
+
+	for _, label := range []string{"批注", "反向链接"} {
+		info, ok := tester.AccessByRole(ui.RoleTab, label)
+		if !ok || info.Description == "" {
+			t.Fatalf("expected PDF drawer RoleTab %q with tooltip, ok=%v info=%+v", label, ok, info)
+		}
+	}
+	for _, label := range []string{"全部", "标记", "框选/便签", "手写"} {
+		info, ok := tester.AccessByRole(ui.RoleTab, label)
+		if !ok || info.Bounds.W > 30 || info.Bounds.H > 24 || info.Description == "" {
+			t.Fatalf("expected compact icon-only PDF filter RoleTab %q (<=30x24), ok=%v info=%+v", label, ok, info)
+		}
+	}
+
+	if err := tester.Click("手写"); err != nil {
+		t.Fatalf("click 手写 filter failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.pdfFilterKind != "ink" || tester.HasText("PDF 高亮评注") || !tester.HasText("PDF 手写批注") {
+		t.Fatalf("expected 手写 filter to show only PDF 手写批注, filter=%q", ctrl.pdfFilterKind)
+	}
+	if err := tester.Click("标记"); err != nil {
+		t.Fatalf("click 标记 filter failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.pdfFilterKind != "markup" || !tester.HasText("PDF 高亮评注") || tester.HasText("PDF 手写批注") {
+		t.Fatalf("expected 标记 filter to show only PDF 高亮评注, filter=%q", ctrl.pdfFilterKind)
+	}
+	if err := tester.Click("反向链接"); err != nil {
+		t.Fatalf("click PDF 反向链接 tab failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.RightDrawerTab != "backlinks" || !tester.HasText("ref.md") {
+		t.Fatalf("expected PDF backlinks tab to list ref.md, got tab=%q", ctrl.RightDrawerTab)
+	}
+}
+
+func TestTopLeftHeaderCollapseAndExpand(t *testing.T) {
+	ws := t.TempDir()
+	aPath := filepath.Join(ws, "alpha_doc.md")
+	bPath := filepath.Join(ws, "beta_doc.md")
+	if err := os.WriteFile(aPath, []byte("# Alpha\n\nBody A\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bPath, []byte("# Beta\n\nBody B\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	ctrl := NewWindowController(docstore.New("# Single\n\nBody", "single_doc.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+	ctrl.JumpToLine(2)
+
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+	tester.Frame()
+
+	// 1. Single-tab floating header: hide filename left and expand back.
+	if !tester.HasText("single_doc.md") {
+		t.Fatalf("expected single_doc.md visible before collapse")
+	}
+	if err := tester.Click("向左隐藏文件名"); err != nil {
+		t.Fatalf("click 向左隐藏文件名 failed: %v", err)
+	}
+	tester.Frame()
+	if !ctrl.isTopHeaderLeftCollapsed(0) || tester.HasText("single_doc.md") {
+		t.Fatalf("expected single_doc.md hidden when collapsed")
+	}
+	if _, ok := tester.Access("展开文件名与标签"); !ok {
+		t.Fatalf("expected expand toggle visible while collapsed")
+	}
+	if _, ok := tester.Access("文档内查找 (Ctrl+F)"); !ok {
+		t.Fatalf("expected right-side controls preserved while collapsed")
+	}
+	if err := tester.Click("展开文件名与标签"); err != nil {
+		t.Fatalf("click 展开文件名与标签 failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.isTopHeaderLeftCollapsed(0) || !tester.HasText("single_doc.md") {
+		t.Fatalf("expected single_doc.md restored after expand")
+	}
+
+	// 2. Multi-tab bar: hide tab bar left and expand back (both GlassEffect=true and false).
+	if err := ctrl.OpenFileInPlace(aPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.OpenFileInPlace(bPath); err != nil {
+		t.Fatal(err)
+	}
+	for _, glass := range []bool{true, false} {
+		store.UpdateMemoryOnly(func(c *config.Config) {
+			c.GlassEffect = glass
+		})
+		tester.Frame()
+		if !tester.HasText("alpha_doc.md") || !tester.HasText("beta_doc.md") {
+			t.Fatalf("expected multi-tab labels visible before collapse (glass=%v)", glass)
+		}
+		if err := tester.Click("向左隐藏标签栏"); err != nil {
+			t.Fatalf("click 向左隐藏标签栏 failed (glass=%v): %v", glass, err)
+		}
+		tester.Frame()
+		if !ctrl.isTopHeaderLeftCollapsed(0) || tester.HasText("alpha_doc.md") || tester.HasText("beta_doc.md") {
+			t.Fatalf("expected tab labels hidden when collapsed (glass=%v)", glass)
+		}
+		if _, ok := tester.Access("水平分屏（左右对照 · Ctrl+\\）"); !ok {
+			t.Fatalf("expected right split controls preserved while tab bar collapsed (glass=%v)", glass)
+		}
+		if err := tester.Click("展开文件名与标签"); err != nil {
+			t.Fatalf("click 展开文件名与标签 failed (glass=%v): %v", glass, err)
+		}
+		tester.Frame()
+		if ctrl.isTopHeaderLeftCollapsed(0) || !tester.HasText("alpha_doc.md") || !tester.HasText("beta_doc.md") {
+			t.Fatalf("expected multi-tab labels restored after expand (glass=%v)", glass)
+		}
+	}
+}
+
+func TestMultiTabNoSubBreadcrumbFarRightScrollbarAndPDFFindOverlay(t *testing.T) {
+	ws := t.TempDir()
+	docA := filepath.Join(ws, "alpha_long.md")
+	docB := filepath.Join(ws, "beta_short.md")
+	pdfPath := writeSamplePDF(t, ws, "paper.pdf")
+
+	var linesA []string
+	linesA = append(linesA, "# 第一章 多文件与滚动条验证", "", "## 1.1 长文档测试段落", "")
+	for i := 0; i < 90; i++ {
+		linesA = append(linesA, "这是一段用于撑开垂直滚动条的正文内容，验证滚动条停靠在视口最右侧而不是紧贴纸面列边缘。")
+	}
+	if err := os.WriteFile(docA, []byte(strings.Join(linesA, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(docB, []byte("# Second File\n\nShort body.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	store.UpdateMemoryOnly(func(c *config.Config) {
+		c.ShowSidebar = false
+		c.ContentMaxWidth = 680
+	})
+	ctrl := NewWindowController(docstore.New("", "Untitled.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+	if err := ctrl.OpenFileInPlace(docA); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.OpenFileInPlace(docB); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.SwitchTab(0, 0) // 回到长文档 alpha_long.md（多标签模式）
+
+	tester := ui.NewTester(ctrl.View, 1280, 760)
+	tester.Frame()
+	tester.Frame()
+
+	// 1. 多标签模式下不再显示第二排面包屑/查找条（pane-sub-crumb-*）
+	if _, ok := tester.Access("定位当前大纲章节"); ok {
+		t.Fatalf("expected second-row sub-breadcrumb hidden when multiple tabs are open, texts=%v", tester.Texts())
+	}
+	if tester.HasText("§ 第一章") || tester.HasText("§ 1.1") {
+		t.Fatalf("expected no sub-breadcrumb section pill under multi-tab bar, texts=%v", tester.Texts())
+	}
+
+	// 2. 编辑器原生滚动条已关闭，自定义文档滚动条停靠在编辑器最右侧边缘（远超居中 680px 纸面列右边界）并可点击滚动
+	tabA := ctrl.activeTab()
+	if !tabA.Editor.NoScrollbars {
+		t.Fatalf("expected built-in inner editor scrollbar disabled (NoScrollbars=true)")
+	}
+	sbInfo, ok := tester.Access("文档滚动条")
+	if !ok {
+		t.Fatalf("expected far-right 文档滚动条 element in scrollable document")
+	}
+	if sbInfo.Bounds.X+sbInfo.Bounds.W < 1260 {
+		t.Fatalf("expected scrollbar anchored at far right edge of 1280px window (not next to 680px paper), got bounds=%+v", sbInfo.Bounds)
+	}
+	beforeY := tabA.Editor.ScrollY()
+	tester.ClickAt(sbInfo.Bounds.X+sbInfo.Bounds.W*0.5, sbInfo.Bounds.Y+sbInfo.Bounds.H*0.8)
+	tester.Frame()
+	if tabA.Editor.ScrollY() <= beforeY {
+		t.Fatalf("expected clicking far-right scrollbar track to scroll down, before=%v after=%v", beforeY, tabA.Editor.ScrollY())
+	}
+
+	// 3. PDF 标签下按 Ctrl+F 弹出右上角悬浮查找框执行检索（而非打开已移除的侧边栏搜索页签）
+	if err := ctrl.OpenFileInNewTab(pdfPath); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	tester.Key(ui.Cmd, ui.KeyF)
+	tester.Frame()
+	if !ctrl.Finding {
+		t.Fatalf("expected Ctrl+F in PDF tab to open floating find overlay")
+	}
+	if ctrl.Store.Get().ShowSidebar {
+		t.Fatalf("expected PDF Ctrl+F NOT to force open sidebar search tab")
+	}
+	tester.Type("Attention")
+	tester.Frame()
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	var hitsLen int
+	for time.Now().Before(deadline) {
+		if hitsLen = len(ctrl.activeTab().PDF.CurrentSearchHits()); hitsLen > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if hitsLen == 0 {
+		t.Fatalf("expected PDF search for Attention to find hits (Query=%q SearchQuery=%q)", ctrl.Query, ctrl.activeTab().PDF.SearchQuery)
+	}
+	tester.Frame()
+	if !tester.HasText("1/1") && !tester.HasText("1/2") {
+		if _, ok := tester.Access("关闭查找 (Esc)"); !ok {
+			t.Fatalf("expected floating PDF find close button")
+		}
 	}
 }

@@ -237,6 +237,17 @@ func writeMathMLNode(sb *strings.Builder, n Node) {
 			sb.WriteString(`<mo stretchy="true">` + html.EscapeString(n.MatrixDelim[1]) + `</mo>`)
 		}
 		sb.WriteString(`</mrow>`)
+
+	case NodeDelim:
+		sb.WriteString(`<mrow>`)
+		if n.Delim[0] != "" {
+			sb.WriteString(`<mo stretchy="true">` + html.EscapeString(n.Delim[0]) + `</mo>`)
+		}
+		writeMathMLNodes(sb, n.Body)
+		if n.Delim[1] != "" {
+			sb.WriteString(`<mo stretchy="true">` + html.EscapeString(n.Delim[1]) + `</mo>`)
+		}
+		sb.WriteString(`</mrow>`)
 	}
 }
 

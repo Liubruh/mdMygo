@@ -579,7 +579,7 @@ func decodeImageBytes(pathOrURL string, data []byte, mod time.Time) *cachedImage
 		}
 	}
 	// 优先调用 MyGo 内置缩放解码器
-	if bmp, err := ui.DecodeBitmapScaled(data, 1440); err == nil && bmp != nil {
+	if bmp, err := ui.DecodeBitmapScaled(data, 2560); err == nil && bmp != nil {
 		w, h := bmp.Size()
 		return &cachedImage{src: bmp, width: w, height: h, modTime: mod}
 	}
@@ -617,8 +617,8 @@ func fitImageSize(w, h int, spec imageSpec, maxW, maxH float32) (float32, float3
 		scale := spec.ZoomPct / 100.0
 		if scale < 0.1 {
 			scale = 0.1
-		} else if scale > 1.5 {
-			scale = 1.5
+		} else if scale > 4.0 {
+			scale = 4.0
 		}
 		fw *= scale
 		fh *= scale
@@ -641,21 +641,46 @@ func fitImageSize(w, h int, spec imageSpec, maxW, maxH float32) (float32, float3
 	return rw, rh
 }
 
-// imageBlock 构建真实 GPU 图片渲染块（兼容 Markdown、HTML <img> 与 <picture>、支持缩放/对齐/外层超链接、点击灯箱大图预览、右下角拖拽缩放与网络重试）。
-func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir string, uiState *InteractiveState, onModify func(), onOpenLink func(string), onLoaded func()) editor.Block {
+// imageBlock 构建真实 GPU 图片渲染块（兼容 Markdown、HTML <img> 与 <picture>、支持八方向窗口式拖拽放大缩小、对齐/外层超链接、点击灯箱大图预览与网络重试）。
+func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir string, viewportW float32, uiState *InteractiveState, onModify func(), onOpenLink func(string), onLoaded func()) editor.Block {
 	display := strings.TrimSpace(spec.Alt)
 	resolved, entry := resolveImageSource(spec.Src, baseDir, onLoaded)
 
+	availW := float32(860)
+	if viewportW > 200 {
+		availW = viewportW - 36
+	}
+	hasExplicitSize := spec.WidthPx > 0 || spec.HeightPx > 0 || spec.ZoomPct > 0
+
 	var imgW, imgH float32
+	maxDragW := float32(1600)
 	estH := float32(74)
 	hasDimPlaceholder := entry != nil && entry.src == nil && entry.loading && entry.width > 0 && entry.height > 0
 	if entry != nil && (entry.src != nil || hasDimPlaceholder) {
-		imgW, imgH = fitImageSize(entry.width, entry.height, spec, 680, 460)
-		isCompact := imgW <= 140 && imgH <= 140 && (spec.WidthPx > 0 || spec.HeightPx > 0)
-		if isCompact {
-			estH = imgH + 14
+		naturalCap := max(float32(entry.width)*2.5, float32(1600))
+		maxDragW = min(float32(2400), max(availW, naturalCap))
+		if hasExplicitSize {
+			fitMaxW := max(availW, min(float32(2400), max(spec.WidthPx, float32(entry.width)*2.5)))
+			imgW, imgH = fitImageSize(entry.width, entry.height, spec, fitMaxW, 0)
 		} else {
-			estH = imgH + 40
+			fitMaxH := max(float32(520), availW*0.72)
+			imgW, imgH = fitImageSize(entry.width, entry.height, spec, availW, fitMaxH)
+		}
+		curW, curH := imgW, imgH
+		if uiState != nil && uiState.DragImgLine == line && uiState.DragImgCurW > 0 && imgW > 0 {
+			curW = uiState.DragImgCurW
+			curH = curW * (imgH / imgW)
+		} else if uiState != nil && uiState.ImgAnimLine == line && uiState.ImgAnimCurW > 0 && imgW > 0 {
+			curW = uiState.ImgAnimCurW
+			curH = curW * (imgH / imgW)
+		}
+		naturalCompact := (entry.width > 0 && entry.height > 0 && entry.width <= 140 && entry.height <= 140) ||
+			((entry.width <= 0 || entry.height <= 0) && curW <= 140 && curH <= 140)
+		isCompact := naturalCompact && (spec.WidthPx > 0 || spec.HeightPx > 0)
+		if isCompact {
+			estH = curH + 14
+		} else {
+			estH = curH + 40
 			if display != "" {
 				estH += 18
 			}
@@ -683,92 +708,269 @@ func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir st
 
 			e.Padding(6, 0).Children(func() {
 				if entry != nil && (entry.src != nil || hasDimPlaceholder) {
-					renderW, renderH := imgW, imgH
-					draggingThis := uiState != nil && uiState.DragImgLine == blk.Line && uiState.DragImgCurW > 0
+					now := c.Now()
+					reduceMotion := c.Preferences().ReduceMotion
+					draggingThis := uiState != nil && uiState.DragImgLine == blk.Line && uiState.DragImgTargetW > 0
+					animatingThis := !draggingThis && uiState != nil && uiState.ImgAnimLine == blk.Line && uiState.ImgAnimCurW > 0
+
 					if draggingThis && imgW > 0 {
+						dt := now.Sub(uiState.DragImgLastAt)
+						if uiState.DragImgLastAt.IsZero() {
+							dt = 16 * time.Millisecond
+						}
+						uiState.DragImgLastAt = now
+						nextCurW := smoothStepWidth(uiState.DragImgCurW, uiState.DragImgTargetW, dt, 0.026, reduceMotion)
+						uiState.DragImgCurW = nextCurW
+						if math.Abs(float64(uiState.DragImgTargetW-nextCurW)) > 0.25 {
+							c.AnimationFrame()
+						}
+					} else if animatingThis && imgW > 0 {
+						targetW := uiState.ImgAnimTargetW
+						if targetW <= 0 {
+							targetW = imgW
+						}
+						dt := now.Sub(uiState.ImgAnimLastAt)
+						if uiState.ImgAnimLastAt.IsZero() {
+							dt = 16 * time.Millisecond
+						}
+						uiState.ImgAnimLastAt = now
+						nextCurW := smoothStepWidth(uiState.ImgAnimCurW, targetW, dt, 0.055, reduceMotion)
+						uiState.ImgAnimCurW = nextCurW
+						if math.Abs(float64(targetW-nextCurW)) <= 0.25 {
+							uiState.ImgAnimLine = -1
+							uiState.ImgAnimCurW = 0
+							uiState.ImgAnimTargetW = 0
+							uiState.ImgAnimLastAt = time.Time{}
+							animatingThis = false
+						} else {
+							c.AnimationFrame()
+						}
+					}
+
+					renderW, renderH := imgW, imgH
+					if draggingThis && uiState.DragImgCurW > 0 && imgW > 0 {
 						renderW = uiState.DragImgCurW
 						renderH = renderW * (imgH / imgW)
+					} else if animatingThis && uiState.ImgAnimCurW > 0 && imgW > 0 {
+						renderW = uiState.ImgAnimCurW
+						renderH = renderW * (imgH / imgW)
 					}
-					isCompactLogo := renderW <= 140 && renderH <= 140 && (spec.WidthPx > 0 || spec.HeightPx > 0) && !draggingThis
+					naturalCompact := (entry.width > 0 && entry.height > 0 && entry.width <= 140 && entry.height <= 140) ||
+						((entry.width <= 0 || entry.height <= 0) && renderW <= 140 && renderH <= 140)
+					isCompactLogo := naturalCompact && (spec.WidthPx > 0 || spec.HeightPx > 0) && !draggingThis && !animatingThis
 
 					box := ui.Column(c).FillWidth().AlignItems(spec.Align).Gap(4)
 					boxHovered := box.Hovered()
+					stageAvailW := availW
+					if bnd := box.LayoutBounds(); bnd.W > 40 {
+						stageAvailW = bnd.W
+					}
 					box.Children(func() {
-						frame := ui.Box(c.Key(fmt.Sprintf("img-frame-%d", blk.Line))).Clip()
-						if isCompactLogo {
-							frame.Padding(2).Radius(8)
-							if boxHovered {
-								frame.Background(t.Surface.Alpha(0.75)).Border(1, t.Border.Alpha(0.7))
-							}
-						} else {
-							frame.Padding(3).Radius(8).Background(t.Surface).Border(1, t.Border)
-						}
-						frameHovered := frame.Hovered()
 						var imgClicked bool
-						frame.Children(func() {
-							if entry.src != nil {
-								imgEl := ui.Image(c.Key(fmt.Sprintf("img-view-%d", blk.Line)), entry.src).
-									Size(renderW, renderH).Fit(ui.Contain).Radius(5)
-								if spec.Href != "" && onOpenLink != nil {
-									imgEl.Cursor(ui.CursorPointer)
-								}
-								if imgEl.Clicked() {
-									imgClicked = true
+						renderFrame := func() {
+							frame := ui.Box(c.Key(fmt.Sprintf("img-frame-%d", blk.Line))).Clip()
+							if isCompactLogo {
+								frame.Padding(2).Radius(8)
+								if boxHovered {
+									frame.Background(t.Surface.Alpha(0.75)).Border(1, t.Border.Alpha(0.7))
 								}
 							} else {
-								// 异步解码中：按图片头真实宽高精确占位，解码完成后无跳动渐进上屏
-								ui.Column(c).Size(renderW, renderH).Radius(5).Background(t.Surface).
-									Justify(ui.Center).AlignItems(ui.Center).Gap(4).Children(func() {
-									ui.Text(c, i18n.T("图片解码中…", "Decoding image…")).FontSize(11.5).TextColor(t.TextMuted)
-								})
+								frame.Padding(3).Radius(8).Background(t.Surface).Border(1, t.Border)
 							}
+							var anyEdgeHovered bool
+							frame.Children(func() {
+								if entry.src != nil {
+									imgEl := ui.Image(c.Key(fmt.Sprintf("img-view-%d", blk.Line)), entry.src).
+										Size(renderW, renderH).Fit(ui.Contain).Radius(5)
+									if spec.Href != "" && onOpenLink != nil {
+										imgEl.Cursor(ui.CursorPointer)
+									} else if uiState != nil {
+										imgEl.Cursor(ui.CursorZoomIn)
+									}
+									if imgEl.Clicked() {
+										imgClicked = true
+									}
+								} else {
+									// 异步解码中：按图片头真实宽高精确占位，解码完成后无跳动渐进上屏
+									ui.Column(c).Size(renderW, renderH).Radius(5).Background(t.Surface).
+										Justify(ui.Center).AlignItems(ui.Center).Gap(4).Children(func() {
+										ui.Text(c, i18n.T("图片解码中…", "Decoding image…")).FontSize(11.5).TextColor(t.TextMuted)
+									})
+								}
 
-							// 右下角拖拽缩放手柄（悬停或拖拽中显现，松手直接写回 Markdown/HTML width 属性）
-							if entry.src != nil && uiState != nil && !isCompactLogo && (frameHovered || draggingThis) {
-								handle := ui.Box(c.Key(fmt.Sprintf("img-resize-%d", blk.Line))).
-									Absolute().Right(6).Bottom(6).Size(16, 16).Radius(4).
-									Background(t.Background.Alpha(0.88)).Border(1, t.Accent.Alpha(0.75))
-								handle.HandleInput(func(ev ui.InputEvent) bool {
-									switch ev.Kind {
-									case ui.InputPointerDown:
-										if ev.Button == 0 {
-											uiState.DragImgLine = blk.Line
-											uiState.DragImgStartX = ev.X
-											uiState.DragImgStartW = renderW
-											uiState.DragImgCurW = renderW
-											return true
+								// 窗口式四边+四角八方向透明拖拽手柄（自由放大超出默认栏宽或缩小，双击恢复默认自适应）
+								if entry.src != nil && uiState != nil && !isCompactLogo && st != nil && st.Buffer != nil && !st.ReadOnly {
+									grip := min(float32(8), min(renderW, renderH)*0.22)
+									corner := min(float32(14), min(renderW, renderH)*0.30)
+									type resizeSpec struct {
+										dir    string
+										cursor ui.Cursor
+										place  func(h ui.Element)
+									}
+									handles := []resizeSpec{
+										{"n", ui.CursorResizeNS, func(h ui.Element) { h.Left(corner).Right(corner).Top(0).Height(grip) }},
+										{"s", ui.CursorResizeNS, func(h ui.Element) { h.Left(corner).Right(corner).Bottom(0).Height(grip) }},
+										{"w", ui.CursorResizeEW, func(h ui.Element) { h.Top(corner).Bottom(corner).Left(0).Width(grip) }},
+										{"e", ui.CursorResizeEW, func(h ui.Element) { h.Top(corner).Bottom(corner).Right(0).Width(grip) }},
+										{"nw", ui.CursorResizeNWSE, func(h ui.Element) { h.Left(0).Top(0).Size(corner, corner) }},
+										{"ne", ui.CursorResizeNESW, func(h ui.Element) { h.Right(0).Top(0).Size(corner, corner) }},
+										{"sw", ui.CursorResizeNESW, func(h ui.Element) { h.Left(0).Bottom(0).Size(corner, corner) }},
+										{"se", ui.CursorResizeNWSE, func(h ui.Element) { h.Right(0).Bottom(0).Size(corner, corner) }},
+									}
+									for _, hs := range handles {
+										dir := hs.dir
+										hKey := fmt.Sprintf("img-resize-%s-%d", dir, blk.Line)
+										hEl := ui.Box(c.Key(hKey)).
+											Absolute().Cursor(hs.cursor).Background(ui.Transparent)
+										hs.place(hEl)
+										if hEl.Hovered() {
+											anyEdgeHovered = true
 										}
-									case ui.InputPointerMove:
-										if uiState.DragImgLine == blk.Line {
-											nextW := uiState.DragImgStartW + (ev.X - uiState.DragImgStartX)
-											if nextW < 80 {
-												nextW = 80
-											} else if nextW > 680 {
-												nextW = 680
-											}
-											uiState.DragImgCurW = nextW
-											c.AnimationFrame()
-											return true
+										if uiState.DragImgLine == blk.Line && uiState.DragImgHandleKey == hKey {
+											anyEdgeHovered = true
 										}
-									case ui.InputPointerUp:
-										if uiState.DragImgLine == blk.Line {
-											finalW := int(math.Round(float64(uiState.DragImgCurW)))
+										if hEl.DoubleClicked() {
+											uiState.ImgAnimLine = blk.Line
+											uiState.ImgAnimCurW = renderW
+											uiState.ImgAnimTargetW = 0
+											uiState.ImgAnimLastAt = now
 											uiState.DragImgLine = -1
+											uiState.DragImgHandleKey = ""
+											uiState.DragImgStartW = 0
+											uiState.DragImgStartH = 0
+											uiState.DragImgAccumX = 0
+											uiState.DragImgAccumY = 0
+											uiState.DragImgTargetW = 0
 											uiState.DragImgCurW = 0
-											if !ev.Canceled && finalW >= 80 && math.Abs(float64(finalW)-float64(imgW)) >= 4 {
-												writeImageWidthToBuffer(st.Buffer, blk.Line, lastLine, spec, finalW)
-												if onModify != nil {
-													onModify()
-												}
+											uiState.DragImgLastAt = time.Time{}
+											clearImageWidthInBuffer(st.Buffer, blk.Line, blk.Line+(lastLine-line), spec)
+											if onModify != nil {
+												onModify()
 											}
 											uiState.Rev++
 											c.AnimationFrame()
-											return true
+										} else {
+											dx, dy, held := hEl.Dragged()
+											switch {
+											case held:
+												if uiState.DragImgHandleKey != hKey || uiState.DragImgLine != blk.Line {
+													uiState.DragImgLine = blk.Line
+													uiState.DragImgHandleKey = hKey
+													uiState.DragImgStartW = renderW
+													uiState.DragImgStartH = renderH
+													uiState.DragImgAccumX = 0
+													uiState.DragImgAccumY = 0
+													uiState.DragImgTargetW = renderW
+													uiState.DragImgCurW = renderW
+													uiState.DragImgLastAt = now
+													uiState.ImgAnimLine = -1
+													uiState.ImgAnimCurW = 0
+													uiState.ImgAnimTargetW = 0
+													uiState.ImgAnimLastAt = time.Time{}
+												}
+												if dx != 0 || dy != 0 {
+													uiState.DragImgAccumX += dx
+													uiState.DragImgAccumY += dy
+													aspect := float32(1)
+													if uiState.DragImgStartH > 0 {
+														aspect = uiState.DragImgStartW / uiState.DragImgStartH
+													}
+													calcHorizW := func(signedDX float32) float32 {
+														if spec.Align == ui.Center {
+															return centerWidthFromDelta(uiState.DragImgStartW, stageAvailW, signedDX)
+														}
+														return uiState.DragImgStartW + signedDX
+													}
+													var nextW float32
+													switch dir {
+													case "e":
+														nextW = calcHorizW(uiState.DragImgAccumX)
+													case "w":
+														nextW = calcHorizW(-uiState.DragImgAccumX)
+													case "s":
+														nextW = uiState.DragImgStartW + uiState.DragImgAccumY*aspect
+													case "n":
+														nextW = uiState.DragImgStartW - uiState.DragImgAccumY*aspect
+													case "se":
+														dwX := calcHorizW(uiState.DragImgAccumX) - uiState.DragImgStartW
+														nextW = uiState.DragImgStartW + pickDominantDelta(dwX, uiState.DragImgAccumY*aspect)
+													case "sw":
+														dwX := calcHorizW(-uiState.DragImgAccumX) - uiState.DragImgStartW
+														nextW = uiState.DragImgStartW + pickDominantDelta(dwX, uiState.DragImgAccumY*aspect)
+													case "ne":
+														dwX := calcHorizW(uiState.DragImgAccumX) - uiState.DragImgStartW
+														nextW = uiState.DragImgStartW + pickDominantDelta(dwX, -uiState.DragImgAccumY*aspect)
+													case "nw":
+														dwX := calcHorizW(-uiState.DragImgAccumX) - uiState.DragImgStartW
+														nextW = uiState.DragImgStartW + pickDominantDelta(dwX, -uiState.DragImgAccumY*aspect)
+													}
+													if nextW < 80 {
+														nextW = 80
+													} else if nextW > maxDragW {
+														nextW = maxDragW
+													}
+													uiState.DragImgTargetW = nextW
+													c.AnimationFrame()
+												}
+											case uiState.DragImgLine == blk.Line && uiState.DragImgHandleKey == hKey:
+												canceled := hEl.PressCanceled()
+												targetW := uiState.DragImgTargetW
+												prevCurW := uiState.DragImgCurW
+												startW := uiState.DragImgStartW
+												uiState.DragImgLine = -1
+												uiState.DragImgHandleKey = ""
+												uiState.DragImgAccumX = 0
+												uiState.DragImgAccumY = 0
+												uiState.DragImgStartW = 0
+												uiState.DragImgStartH = 0
+												uiState.DragImgTargetW = 0
+												uiState.DragImgCurW = 0
+												uiState.DragImgLastAt = time.Time{}
+												finalW := int(math.Round(float64(targetW)))
+												if !canceled && finalW >= 80 && math.Abs(float64(finalW)-float64(imgW)) >= 4 {
+													if prevCurW > 0 && math.Abs(float64(prevCurW)-float64(finalW)) > 0.5 {
+														uiState.ImgAnimLine = blk.Line
+														uiState.ImgAnimCurW = prevCurW
+														uiState.ImgAnimTargetW = float32(finalW)
+														uiState.ImgAnimLastAt = now
+													}
+													writeImageWidthToBuffer(st.Buffer, blk.Line, blk.Line+(lastLine-line), spec, finalW)
+													if onModify != nil {
+														onModify()
+													}
+													uiState.Rev++
+													c.AnimationFrame()
+												} else if prevCurW > 0 && math.Abs(float64(prevCurW)-float64(startW)) > 0.5 {
+													uiState.ImgAnimLine = blk.Line
+													uiState.ImgAnimCurW = prevCurW
+													uiState.ImgAnimTargetW = 0
+													uiState.ImgAnimLastAt = now
+													c.AnimationFrame()
+												}
+											}
 										}
 									}
-									return false
-								})
+								}
+							})
+							if anyEdgeHovered || draggingThis {
+								frame.Border(1.5, t.Accent.Alpha(0.78))
 							}
+						}
+						framePad := float32(6)
+						if isCompactLogo {
+							framePad = 4
+						}
+						overflowsX := renderW+framePad > stageAvailW
+						stageMinW := max(stageAvailW, renderW+framePad)
+						// 始终保持 ScrollHorizontal 与 img-stage 挂载，防止跨 availW 阈值时 reparent 丢失手柄捕获
+						ui.ScrollHorizontal(c.Key(fmt.Sprintf("img-scroll-%d", blk.Line))).
+							FillWidth().Scrollbars(overflowsX).Children(func() {
+							ui.Row(c.Key(fmt.Sprintf("img-stage-%d", blk.Line))).
+								MinWidth(stageMinW).
+								Shrink(0).
+								Justify(spec.Align).
+								AlignItems(ui.Start).
+								Children(renderFrame)
 						})
 						if imgClicked && entry.src != nil && !draggingThis {
 							if spec.Href != "" && onOpenLink != nil {
@@ -785,8 +987,14 @@ func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir st
 									ui.Text(c, display).FontSize(12).TextColor(t.TextMuted)
 								}
 								if draggingThis {
-									ui.Text(c, i18n.Tf("宽度 %d px", "Width %d px", int(math.Round(float64(renderW))))).
-										FontSize(10.5).Bold().TextColor(t.Accent)
+									wPx := int(math.Round(float64(renderW)))
+									hPx := int(math.Round(float64(renderH)))
+									dimLabel := i18n.Tf("%d×%d px", "%d×%d px", wPx, hPx)
+									if entry.width > 0 {
+										pct := int(math.Round(float64(renderW) / float64(entry.width) * 100))
+										dimLabel = i18n.Tf("%d×%d px (%d%%)", "%d×%d px (%d%%)", wPx, hPx, pct)
+									}
+									ui.Text(c, dimLabel).FontSize(10.5).Bold().TextColor(t.Accent)
 								} else if entry.width > 0 && entry.height > 0 {
 									ui.Text(c, fmt.Sprintf("%d×%d", entry.width, entry.height)).
 										FontSize(10.5).TextColor(t.TextMuted.Alpha(0.65))
@@ -856,10 +1064,89 @@ func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir st
 }
 
 var (
-	reHTMLWidthAttr = regexp.MustCompile(`(?i)\bwidth\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
-	reHTMLStyleAttr = regexp.MustCompile(`(?i)\s*\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')`)
-	reStyleZoomDecl = regexp.MustCompile(`(?i)\bzoom\s*:\s*[^;"]+;?\s*`)
+	reHTMLImgOpen        = regexp.MustCompile(`(?i)<img\b`)
+	reHTMLWidthAttr      = regexp.MustCompile(`(?i)\bwidth\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
+	reHTMLWidthAttrFull  = regexp.MustCompile(`(?i)\s*\bwidth\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
+	reHTMLHeightAttrFull = regexp.MustCompile(`(?i)\s*\bheight\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
+	reHTMLStyleAttr      = regexp.MustCompile(`(?i)\s*\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	reStyleZoomDecl      = regexp.MustCompile(`(?i)\bzoom\s*:\s*[^;"]+;?\s*`)
 )
+
+// centerWidthFromDelta 计算居中对齐图片跨越 availW 时的连续对称/单侧混合映射，避免斜率突变造成跳动。
+func centerWidthFromDelta(startW, availW, dw float32) float32 {
+	if availW <= 0 {
+		return startW + dw
+	}
+	if startW <= availW {
+		dwCross := (availW - startW) * 0.5
+		if dw <= dwCross {
+			return startW + 2*dw
+		}
+		return availW + (dw - dwCross)
+	}
+	dwCross := availW - startW
+	if dw >= dwCross {
+		return startW + dw
+	}
+	return availW + 2*(dw-dwCross)
+}
+
+// smoothStepWidth 按帧间隔以指数阻尼平滑逼近目标宽度；关闭动效或 dt<=0 时直接贴合。
+func smoothStepWidth(cur, target float32, dt time.Duration, tauSec float64, reduceMotion bool) float32 {
+	if reduceMotion || cur <= 0 || dt <= 0 || math.Abs(float64(target-cur)) <= 0.25 {
+		return target
+	}
+	dtSec := dt.Seconds()
+	if dtSec > 0.05 {
+		dtSec = 0.05
+	}
+	alpha := float32(1 - math.Exp(-dtSec/tauSec))
+	return cur + (target-cur)*alpha
+}
+
+func pickDominantDelta(dwX, dwY float32) float32 {
+	if math.Abs(float64(dwX)) >= math.Abs(float64(dwY)) {
+		return dwX
+	}
+	return dwY
+}
+
+func clearImageWidthInBuffer(b *editor.Buffer, first, last int, spec imageSpec) {
+	if b == nil || first < 0 || first >= b.LineCount() {
+		return
+	}
+	if last < first || last >= b.LineCount() {
+		last = first
+	}
+	startOff := b.Offset(editor.Pos{Line: first, Col: 0})
+	endOff := b.Offset(editor.Pos{Line: last, Col: len(strings.TrimRight(b.Line(last), "\r"))})
+	raw := b.Slice(startOff, endOff)
+	if m := reHTMLImgOpen.FindStringIndex(raw); m != nil {
+		idx := m[0]
+		if closeRel := strings.IndexByte(raw[idx:], '>'); closeRel >= 0 {
+			imgEnd := idx + closeRel + 1
+			imgTag := stripZoomFromHTMLStyle(raw[idx:imgEnd])
+			imgTag = reHTMLWidthAttrFull.ReplaceAllString(imgTag, "")
+			imgTag = reHTMLHeightAttrFull.ReplaceAllString(imgTag, "")
+			next := raw[:idx] + imgTag + raw[imgEnd:]
+			if next != raw {
+				b.Edit(editor.Edit{Start: startOff, End: endOff, Text: next})
+			}
+		}
+		return
+	}
+	if spec.WidthPx > 0 || spec.ZoomPct > 0 {
+		altEsc := strings.ReplaceAll(spec.Alt, "\r", "")
+		srcEsc := strings.TrimSpace(spec.Src)
+		md := fmt.Sprintf("![%s](%s)", altEsc, srcEsc)
+		if href := strings.TrimSpace(spec.Href); href != "" {
+			md = fmt.Sprintf("[%s](%s)", md, href)
+		}
+		if md != raw {
+			b.Edit(editor.Edit{Start: startOff, End: endOff, Text: md})
+		}
+	}
+}
 
 // stripZoomFromHTMLStyle 清理 <img> 内联 style 中的旧 zoom 声明（若清理后 style 为空则移除整个 style 属性），
 // 防止写入 width 属性后在浏览器中与 zoom 叠加双重缩放。
@@ -901,10 +1188,12 @@ func writeImageWidthToBuffer(b *editor.Buffer, first, last int, spec imageSpec, 
 	widthAttr := fmt.Sprintf(`width="%d"`, widthPx)
 
 	var next string
-	if idx := strings.Index(strings.ToLower(raw), "<img"); idx >= 0 {
+	if m := reHTMLImgOpen.FindStringIndex(raw); m != nil {
+		idx := m[0]
 		if closeRel := strings.IndexByte(raw[idx:], '>'); closeRel >= 0 {
 			imgEnd := idx + closeRel + 1
 			imgTag := stripZoomFromHTMLStyle(raw[idx:imgEnd])
+			imgTag = reHTMLHeightAttrFull.ReplaceAllString(imgTag, "")
 			if reHTMLWidthAttr.MatchString(imgTag) {
 				imgTag = reHTMLWidthAttr.ReplaceAllString(imgTag, widthAttr)
 			} else {

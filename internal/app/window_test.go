@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -81,19 +82,26 @@ func TestCtrlShiftPQuickPickSettingsViewAndSidebarToggle(t *testing.T) {
 		savePNG(t, filepath.Join(snapDir, "main-blocks.png"), tester)
 	}
 
-	// 点击表格单元格激活极简图标浮动工具栏，再点击「删除行」与「删除列」验证真实修改且不退回源码
+	// 点击表格单元格进入原地单元格编辑态（不退回源码且无冗余浮动工具栏），再通过行/列胶囊菜单删除行与列
 	if err := tester.Click("livepreview"); err != nil {
 		t.Fatalf("click table cell failed: %v", err)
 	}
 	tester.Frame()
-	if !tester.HasText("×") || !tester.HasText("下一格") {
-		t.Fatalf("expected redesigned floating icon toolbar & shortcut hints after clicking table cell")
+	if ctrl.LiveUI.TableLine < 0 || ctrl.LiveUI.CellEditor == nil {
+		t.Fatalf("expected in-place cell editor active after clicking table cell")
+	}
+	if tester.HasText("下一格") {
+		t.Fatalf("unexpected legacy bottom shortcut hint bar in redesigned table")
 	}
 	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
 		savePNG(t, filepath.Join(snapDir, "main-table-active.png"), tester)
 	}
 
 	beforeLines := ctrl.Editor.Buffer.LineCount()
+	if err := tester.Click("选择第 1 行"); err != nil {
+		t.Fatalf("click row pill failed: %v", err)
+	}
+	tester.Frame()
 	if err := tester.Click("删除行"); err != nil {
 		t.Fatalf("click 删除行 failed: %v", err)
 	}
@@ -103,6 +111,10 @@ func TestCtrlShiftPQuickPickSettingsViewAndSidebarToggle(t *testing.T) {
 	}
 	if err := tester.Click("settingsview"); err != nil {
 		t.Fatalf("re-select table cell failed: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("选择第 1 列"); err != nil {
+		t.Fatalf("click col pill failed: %v", err)
 	}
 	tester.Frame()
 	if err := tester.Click("删除列"); err != nil {
@@ -1552,7 +1564,27 @@ func TestWindowTopChromeDragRegions(t *testing.T) {
 	ctrl.syncActivePointers()
 	tester.Frame()
 
-	bottomSpacerX, bottomSpacerY := float32(435), float32(408)
+	var bottomAdd, bottomRight ui.Rect
+	for _, a := range tester.AccessAll() {
+		if a.Bounds.W <= 0 || a.Bounds.Y <= 100 {
+			continue
+		}
+		switch a.Name {
+		case "新建标签页 (Ctrl+T)", "New Tab (Ctrl+T)":
+			if a.Bounds.Y > bottomAdd.Y {
+				bottomAdd = a.Bounds
+			}
+		case "加入阅读架 (Ctrl+Alt+D)", "Add to Reading Shelf (Ctrl+Alt+D)", "水平分屏（左右对照 · Ctrl+\\）", "Split Right (Ctrl+\\)":
+			if bottomRight.W == 0 || a.Bounds.X < bottomRight.X {
+				bottomRight = a.Bounds
+			}
+		}
+	}
+	if bottomAdd.W == 0 || bottomRight.W == 0 {
+		t.Fatalf("expected SplitVertical bottom pane add/right controls, got add=%+v right=%+v", bottomAdd, bottomRight)
+	}
+	bottomSpacerX := (bottomAdd.X + bottomAdd.W + bottomRight.X) * 0.5
+	bottomSpacerY := bottomAdd.Y + bottomAdd.H*0.5
 	before = titleDoubles()
 	doubleClickAt(bottomSpacerX, bottomSpacerY)
 	if got := titleDoubles(); got != before {
@@ -1593,5 +1625,421 @@ func TestWindowTopChromeDragRegions(t *testing.T) {
 	doubleClickAt(pdfGapX, pdfGapY)
 	if got := titleDoubles(); got != before+1 {
 		t.Fatalf("expected PDF tab bar blank area (%v,%v) to trigger window drag, got %d -> %d", pdfGapX, pdfGapY, before, got)
+	}
+}
+
+func TestMultiLineListSelectionPreservesPreviewAndCopiesMarkdown(t *testing.T) {
+	src := strings.Join([]string{
+		"# 列表选区测试",
+		"",
+		"- [x] 纯 Go 原生 GPU 渲染",
+		"- [ ] 可交互 GFM 表格",
+		"- **Ctrl + Shift + P**: 呼出 **VS Code 风格** 面板",
+		"- **Ctrl + ,**: 打开 **可视化设置**",
+	}, "\n")
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewWindowController(docstore.New(src, "selection.md"), store, safeguard.New())
+	ctrl.JumpToLine(0)
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	tab := ctrl.activeTab()
+	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
+		t.Fatalf("expected active editor tab")
+	}
+
+	// 1. 模拟鼠标按下拖拽划选多行待办与加粗列表：渲染态前缀/行内标记始终保持，不得退回 Markdown 源码
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0})
+	if !tab.pointerSelecting {
+		t.Fatalf("expected pointerSelecting armed on primary mouse press")
+	}
+	buf := tab.Editor.Buffer
+	selStart := buf.Offset(editor.Pos{Line: 2, Col: len("- [x] ")})
+	selEnd := buf.Offset(editor.Pos{Line: 5, Col: len(buf.Line(5)) - len("**")})
+	tab.Editor.Select(selStart, selEnd)
+	tester.Frame()
+
+	hasRenderedMarker := func(repls []editor.Replacement, lineIdx int, bullet string) bool {
+		lineStart := buf.Offset(editor.Pos{Line: lineIdx, Col: 0})
+		lineEnd := lineStart + len(buf.Line(lineIdx))
+		for _, r := range repls {
+			if r.Start >= lineStart && r.End <= lineEnd {
+				if (bullet == "" && r.Content != nil) || (bullet != "" && r.Text == bullet) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	hasHiddenBold := func(repls []editor.Replacement, lineIdx int) bool {
+		lineStart := buf.Offset(editor.Pos{Line: lineIdx, Col: 0})
+		lineEnd := lineStart + len(buf.Line(lineIdx))
+		for _, r := range repls {
+			if r.Start >= lineStart && r.End <= lineEnd && r.Text == "" && buf.Slice(r.Start, r.End) == "**" {
+				return true
+			}
+		}
+		return false
+	}
+
+	repls := tab.Editor.Replacements()
+	if !hasRenderedMarker(repls, 2, "") || !hasRenderedMarker(repls, 3, "") {
+		t.Fatalf("expected task checkboxes kept rendered while dragging, repls=%+v", repls)
+	}
+	if !hasRenderedMarker(repls, 4, "•") || !hasRenderedMarker(repls, 5, "•") {
+		t.Fatalf("expected list bullets kept rendered while dragging")
+	}
+	if !hasHiddenBold(repls, 4) || !hasHiddenBold(repls, 5) {
+		t.Fatalf("expected ** delimiters hidden while dragging across list items")
+	}
+
+	// 松开鼠标后，非空选区依然保持渲染态
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerUp, Button: 0})
+	tester.Frame()
+	if tab.pointerSelecting {
+		t.Fatalf("expected pointerSelecting cleared on mouse release")
+	}
+	repls = tab.Editor.Replacements()
+	if !hasRenderedMarker(repls, 2, "") || !hasRenderedMarker(repls, 4, "•") || !hasHiddenBold(repls, 4) {
+		t.Fatalf("expected rendered Live Preview preserved after mouse release")
+	}
+
+	// 2. 从待办正文起点拖选至最后列表项末尾，按 Ctrl+C 复制应产出完整 Markdown 语法且不改变屏幕选区
+	wantMD := strings.Join([]string{
+		"- [x] 纯 Go 原生 GPU 渲染",
+		"- [ ] 可交互 GFM 表格",
+		"- **Ctrl + Shift + P**: 呼出 **VS Code 风格** 面板",
+		"- **Ctrl + ,**: 打开 **可视化设置**",
+	}, "\n")
+	tester.Key(ui.Ctrl, ui.KeyC)
+	tester.Frame()
+	if got := tester.Clipboard(); got != wantMD {
+		t.Fatalf("Ctrl+C copied:\ngot:  %q\nwant: %q", got, wantMD)
+	}
+	gotSels := tab.Editor.Selections()
+	if len(gotSels) != 1 || gotSels[0].Start() != selStart || gotSels[0].End() != selEnd {
+		t.Fatalf("expected visual selection unchanged after copy [%d, %d], got %+v", selStart, selEnd, gotSels)
+	}
+
+	// 3. 列表场景（从 "- **" 后的 'Ctrl' 选至下一行闭合 '**' 前）按 Ctrl+C 复制
+	listStart := buf.Offset(editor.Pos{Line: 4, Col: len("- **")})
+	listEnd := selEnd
+	tab.Editor.Select(listStart, listEnd)
+	tester.Frame()
+	repls = tab.Editor.Replacements()
+	if !hasRenderedMarker(repls, 4, "•") || !hasRenderedMarker(repls, 5, "•") || !hasHiddenBold(repls, 4) {
+		t.Fatalf("expected bullet list preserved on multi-line selection")
+	}
+	wantListMD := strings.Join([]string{
+		"- **Ctrl + Shift + P**: 呼出 **VS Code 风格** 面板",
+		"- **Ctrl + ,**: 打开 **可视化设置**",
+	}, "\n")
+	tester.Key(ui.Ctrl, ui.KeyC)
+	tester.Frame()
+	if got := tester.Clipboard(); got != wantListMD {
+		t.Fatalf("list Ctrl+C copied:\ngot:  %q\nwant: %q", got, wantListMD)
+	}
+
+	// 4. 只读模式依然支持补齐 Markdown 复制，但禁止剪切修改文档
+	tester.SetClipboard("")
+	tab.Editor.ReadOnly = true
+	tester.Frame()
+	tester.Key(ui.Ctrl, ui.KeyC)
+	tester.Frame()
+	if got := tester.Clipboard(); got != wantListMD {
+		t.Fatalf("readonly Ctrl+C copied:\ngot:  %q\nwant: %q", got, wantListMD)
+	}
+	tester.Key(ui.Ctrl, ui.KeyX)
+	tester.Frame()
+	if buf.String() != src {
+		t.Fatalf("expected readonly Ctrl+X not to modify buffer")
+	}
+
+	// 5. 可编辑状态下 Ctrl+X 应连同补齐前缀一起剪切并复制到剪贴板
+	tab.Editor.ReadOnly = false
+	tester.Frame()
+	tester.SetClipboard("")
+	tester.Key(ui.Ctrl, ui.KeyX)
+	tester.Frame()
+	if got := tester.Clipboard(); got != wantListMD {
+		t.Fatalf("editable Ctrl+X copied:\ngot:  %q\nwant: %q", got, wantListMD)
+	}
+	wantRemaining := strings.Join([]string{
+		"# 列表选区测试",
+		"",
+		"- [x] 纯 Go 原生 GPU 渲染",
+		"- [ ] 可交互 GFM 表格",
+		"",
+	}, "\n")
+	if got := buf.String(); got != wantRemaining {
+		t.Fatalf("buffer after Ctrl+X:\ngot:  %q\nwant: %q", got, wantRemaining)
+	}
+}
+
+func TestHorizontalRuleVerticalSkipAndBackspaceDelete(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	store, err := config.LoadStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := docstore.New("", "Untitled.md")
+	ctrl := NewWindowController(mgr, store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+
+	src := "上一段\n---\n下一段"
+	ctrl.replaceEditorContent(src, "hr_nav.md")
+	ctrl.JumpToLine(0)
+	tab := ctrl.activeTab()
+	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
+		t.Fatalf("expected active editor tab")
+	}
+
+	tester := ui.NewTester(ctrl.View, 1000, 680)
+	tester.Frame()
+	tab.Editor.Select(0, 0)
+	tester.Frame()
+
+	// 按 ↓ 直接跨过分隔线到达下一段（绝不落入 --- 源码行）
+	tester.Key(0, ui.KeyDown)
+	tester.Frame()
+	if got := tab.Editor.CursorPos().Line; got != 2 {
+		t.Fatalf("expected KeyDown above horizontal rule to skip straight to line 2, got line %d", got)
+	}
+	if tester.HasText("---") {
+		t.Fatalf("expected --- NEVER to revert to raw Markdown during vertical navigation, texts=%v", tester.Texts())
+	}
+
+	// 按 ↑ 直接跨回上一段
+	tester.Key(0, ui.KeyUp)
+	tester.Frame()
+	if got := tab.Editor.CursorPos().Line; got != 0 {
+		t.Fatalf("expected KeyUp below horizontal rule to skip back to line 0, got line %d", got)
+	}
+
+	// 在分隔线下一行行首按 Backspace 直接删除分隔线
+	offLine2 := tab.Editor.Buffer.Offset(editor.Pos{Line: 2, Col: 0})
+	tab.Editor.Select(offLine2, offLine2)
+	tester.Frame()
+	tester.Key(0, ui.KeyBackspace)
+	tester.Frame()
+
+	if got := tab.Editor.Buffer.String(); got != "上一段\n下一段" {
+		t.Fatalf("expected Backspace below HR to delete rule cleanly, got %q", got)
+	}
+	if pos := tab.Editor.CursorPos(); pos.Line != 1 || pos.Col != 0 {
+		t.Fatalf("expected caret at (1,0) after deleting HR, got %+v", pos)
+	}
+}
+
+func TestClickingInlineCodeOnWrappedLineNoMathBlockTwitch(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	store, err := config.LoadStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := docstore.New("", "Untitled.md")
+	ctrl := NewWindowController(mgr, store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+
+	src := strings.Join([]string{
+		"- 防过拟合与稳定化策略：使用 `AdamW(weight_decay=1e-3)` + `CosineAnnealingLR` + 梯度裁剪，并在每折训练集中划出验证早停（`patience = 12`），回滚验证集损失最低权重。",
+		"",
+		"$$",
+		`\text{MAE} = \frac{1}{n} \sum_{i=1}^{n} |t_i - \hat{t}_i|`,
+		"$$",
+	}, "\n")
+	ctrl.replaceEditorContent(src, "wrap_twitch.md")
+	tab := ctrl.activeTab()
+	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
+		t.Fatalf("expected active editor tab")
+	}
+
+	tester := ui.NewTester(ctrl.View, 760, 680)
+	tester.Frame()
+	// 先将光标移到公式之后的空行或末尾，让第一行折叠全部行内反引号并稳定布局
+	endOff := tab.Editor.Buffer.Len()
+	tab.Editor.Select(endOff, endOff)
+	tester.Frame()
+	tester.Frame()
+
+	findMathY := func() (float32, bool) {
+		for _, info := range tester.AccessAll() {
+			if strings.Contains(info.Name, "MAE") && info.Bounds.Y > 80 {
+				return info.Bounds.Y, true
+			}
+		}
+		return 0, false
+	}
+
+	mathY0, ok := findMathY()
+	if !ok {
+		t.Fatalf("expected rendered MAE math block below wrapped line")
+	}
+	rLineStart, okS := tab.Editor.Rect(0)
+	rLineEnd, okE := tab.Editor.Rect(strings.Index(src, "\n"))
+	if !okS || !okE || rLineEnd.Y <= rLineStart.Y+2 {
+		t.Fatalf("expected line 0 to soft-wrap across >=2 rows at 760px width, start=%+v end=%+v", rLineStart, rLineEnd)
+	}
+	replBefore := len(tab.Editor.Replacements())
+
+	// 将光标点入第 0 行软折行中段的 `patience = 12`，触发行内反引号展开与 SetReplacements
+	targetIdx := strings.Index(src, "patience = 12")
+	if targetIdx < 0 {
+		t.Fatalf("target inline code not found")
+	}
+	tab.Editor.Select(targetIdx+3, targetIdx+3)
+
+	// 第 1 帧与第 2 帧之间公式块 Y 坐标必须完全稳定（不先上跳再回落抽动）
+	tester.Frame()
+	if replAfter := len(tab.Editor.Replacements()); replAfter >= replBefore {
+		t.Fatalf("expected clicking inline code to reveal backticks (reduce replacements from %d, got %d)", replBefore, replAfter)
+	}
+	mathY1, ok1 := findMathY()
+	tester.Frame()
+	mathY2, ok2 := findMathY()
+	if !ok1 || !ok2 {
+		t.Fatalf("expected math block visible on frame1 (%v) and frame2 (%v)", ok1, ok2)
+	}
+	diff12 := mathY1 - mathY2
+	if diff12 < 0 {
+		diff12 = -diff12
+	}
+	if diff12 > 0.5 {
+		t.Fatalf("math block twitched between frame 1 (y=%.2f) and frame 2 (y=%.2f) when clicking inline code on wrapped line (baseline y=%.2f)", mathY1, mathY2, mathY0)
+	}
+
+	// 光标移回末尾收起反引号，同样不得产生第 1 帧/第 2 帧高度回跳
+	tab.Editor.Select(endOff, endOff)
+	tester.Frame()
+	mathY3, ok3 := findMathY()
+	tester.Frame()
+	mathY4, ok4 := findMathY()
+	if !ok3 || !ok4 {
+		t.Fatalf("expected math block visible on restore frames")
+	}
+	diff34 := mathY3 - mathY4
+	if diff34 < 0 {
+		diff34 = -diff34
+	}
+	if diff34 > 0.5 {
+		t.Fatalf("math block twitched between frame 3 (y=%.2f) and frame 4 (y=%.2f) when collapsing inline code on wrapped line", mathY3, mathY4)
+	}
+}
+
+func TestClickingInsideInlineCodeDoesNotFlickerOrCollapse(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	store, err := config.LoadStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewWindowController(docstore.New("", "Untitled.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+
+	src := "如果只用数据库 `if item.download_count < item.max_downloads: item.download_count += 1`，在高并发请求时会发生超卖。\n\n下一段"
+	ctrl.replaceEditorContent(src, "inline_flicker.md")
+	tab := ctrl.activeTab()
+	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
+		t.Fatalf("expected active editor tab")
+	}
+
+	tester := ui.NewTester(ctrl.View, 980, 560)
+	tester.Frame()
+
+	openBt := strings.IndexByte(src, '`')
+	closeBt := openBt + 1 + strings.IndexByte(src[openBt+1:], '`')
+	pos1 := strings.Index(src, "item.download_count") + 2
+	pos2 := strings.Index(src, "max_downloads") + 3
+
+	backticksHidden := func() bool {
+		for _, r := range tab.Editor.Replacements() {
+			if (r.Start == openBt && r.End == openBt+1) || (r.Start == closeBt && r.End == closeBt+1) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. 先点入行内代码的第一处位置：反引号应处于展开显示状态
+	tab.Editor.Select(pos1, pos1)
+	tester.Frame()
+	if backticksHidden() {
+		t.Fatalf("expected opening/closing backticks to be revealed at initial caret position")
+	}
+
+	// 2. 在同一段 `...` 内按下鼠标点向另一位置，松手前/松手后反引号均不得先折叠再展开闪烁
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: 260, Y: 90})
+	tab.Editor.Select(pos2, pos2)
+	tester.Frame()
+	if !tab.pointerSelecting {
+		t.Fatalf("expected pointerSelecting armed on pointer down")
+	}
+	if backticksHidden() {
+		t.Fatalf("backticks collapsed/flickered on pointer down when clicking another position inside the same inline code span")
+	}
+
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: 260, Y: 90})
+	tester.Frame()
+	if tab.pointerSelecting {
+		t.Fatalf("expected pointerSelecting cleared on pointer up")
+	}
+	if backticksHidden() {
+		t.Fatalf("expected backticks to remain revealed after pointer up inside the same inline code span")
+	}
+}
+
+func TestImageLightboxZoomEnlargesBeyondOriginalSize(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	store, err := config.LoadStore(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewWindowController(docstore.New("正文", "lightbox.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+
+	tester := ui.NewTester(ctrl.View, 1200, 820)
+	tester.Frame()
+
+	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 300, 200)))
+	ctrl.LiveUI.OpenLightbox(bmp, "diagram.png", 300, 200)
+	tester.Frame()
+	tester.Frame()
+
+	if !tester.HasText("200%") {
+		t.Fatalf("expected Lightbox initial Fit mode to enlarge 300x200 image beyond 100%% (200%%), texts=%v", tester.Texts())
+	}
+
+	if err := tester.Click("放大 (+25%)"); err != nil {
+		t.Fatalf("click zoom in failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.LiveUI.LightboxZoom < 2.20 || !tester.HasText("225%") {
+		t.Fatalf("expected Lightbox zoom to increase to 225%%, zoom=%v texts=%v", ctrl.LiveUI.LightboxZoom, tester.Texts())
+	}
+
+	if err := tester.Click("原始像素尺寸 (100%)"); err != nil {
+		t.Fatalf("click 1:1 failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.LiveUI.LightboxZoom != 1.0 || !tester.HasText("100%") {
+		t.Fatalf("expected Lightbox 1:1 zoom=1.0, got zoom=%v", ctrl.LiveUI.LightboxZoom)
+	}
+
+	if err := tester.Click("缩小 (-25%)"); err != nil {
+		t.Fatalf("click zoom out failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.LiveUI.LightboxZoom != 0.75 || !tester.HasText("75%") {
+		t.Fatalf("expected Lightbox zoom out to 75%%, got zoom=%v", ctrl.LiveUI.LightboxZoom)
+	}
+
+	if err := tester.Click("放大铺满视口"); err != nil {
+		t.Fatalf("click Fit failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.LiveUI.LightboxZoom != 0 || !tester.HasText("200%") {
+		t.Fatalf("expected Fit to reset zoom=0 (200%%), got zoom=%v texts=%v", ctrl.LiveUI.LightboxZoom, tester.Texts())
 	}
 }

@@ -43,13 +43,18 @@ type blockAnchor struct {
 
 // TableLayout 保存单个表格用户手动拖拽调整后的列宽比例、自定义行高与整体宽度。
 type TableLayout struct {
-	ColWeights   []float32       // 每列相对权重（默认均为 1.0，拖拽列边框后平滑调整）
-	RowHeights   map[int]float32 // row=-1 表示表头行，>=0 表示数据行最小高度（DIP）
-	TableWidth   float32         // 用户拖拽最右侧边框调整后的自定义表格总宽（0 表示自动撑满可用区）
-	MeasuredRowH map[int]float32 // 上一帧实测行高（用于多行折行时让左侧行手柄精确垂直居中）
+	ColWeights    []float32       // 每列相对权重（兼容保留）
+	ColWidths     []float32       // 每列显式像素宽度（0 表示按内容自适应计算）
+	RowHeights    map[int]float32 // row=-1 表示表头行，>=0 表示数据行最小高度（DIP）
+	TableWidth    float32         // 表格总宽缓存
+	MeasuredRowH  map[int]float32 // 上一帧实测行高（用于多行折行时让左侧行手柄精确垂直居中）
+	Scroll        *ui.ScrollState // 表格横向滚动状态
+	autoRawWidths []float32       // 缓存各列单行自然内容宽度
+	autoFitWidths []float32       // 缓存各列双击/Fit Width 适应内容宽度 [60, 560]
+	autoSig       string          // 内容与字体测量缓存签名
 }
 
-// InsertCol 在指定列位置插入默认权重，保持其余列宽比例不变。
+// InsertCol 在指定列位置插入默认权重与自适应列宽，保持其余列宽不变。
 func (l *TableLayout) InsertCol(pos int) {
 	if l == nil {
 		return
@@ -59,19 +64,57 @@ func (l *TableLayout) InsertCol(pos int) {
 	}
 	if pos >= len(l.ColWeights) {
 		l.ColWeights = append(l.ColWeights, 1.0)
-		return
+	} else {
+		l.ColWeights = append(l.ColWeights, 1.0)
+		copy(l.ColWeights[pos+1:], l.ColWeights[pos:])
+		l.ColWeights[pos] = 1.0
 	}
-	l.ColWeights = append(l.ColWeights, 1.0)
-	copy(l.ColWeights[pos+1:], l.ColWeights[pos:])
-	l.ColWeights[pos] = 1.0
+	if len(l.ColWidths) > 0 {
+		if pos >= len(l.ColWidths) {
+			l.ColWidths = append(l.ColWidths, 0)
+		} else {
+			l.ColWidths = append(l.ColWidths, 0)
+			copy(l.ColWidths[pos+1:], l.ColWidths[pos:])
+			l.ColWidths[pos] = 0
+		}
+	}
+	l.autoSig = ""
 }
 
-// DeleteCol 删除指定列权重。
+// DeleteCol 删除指定列权重与显式列宽。
 func (l *TableLayout) DeleteCol(pos int) {
-	if l == nil || pos < 0 || pos >= len(l.ColWeights) {
+	if l == nil {
 		return
 	}
-	l.ColWeights = append(l.ColWeights[:pos], l.ColWeights[pos+1:]...)
+	if pos >= 0 && pos < len(l.ColWeights) {
+		l.ColWeights = append(l.ColWeights[:pos], l.ColWeights[pos+1:]...)
+	}
+	if pos >= 0 && pos < len(l.ColWidths) {
+		l.ColWidths = append(l.ColWidths[:pos], l.ColWidths[pos+1:]...)
+	}
+	l.autoSig = ""
+}
+
+// MoveCol 将列布局信息从 from 移动到 to。
+func (l *TableLayout) MoveCol(from, to int) {
+	if l == nil || from == to {
+		return
+	}
+	moveF32 := func(s []float32) {
+		if from < 0 || from >= len(s) || to < 0 || to >= len(s) {
+			return
+		}
+		v := s[from]
+		if from < to {
+			copy(s[from:to], s[from+1:to+1])
+		} else {
+			copy(s[to+1:from+1], s[to:from])
+		}
+		s[to] = v
+	}
+	moveF32(l.ColWeights)
+	moveF32(l.ColWidths)
+	l.autoSig = ""
 }
 
 // InsertRow 在指定数据行位置插入空行，并顺移下方行的自定义行高。
@@ -112,6 +155,57 @@ func (l *TableLayout) DeleteRow(pos int) {
 	l.RowHeights = next
 }
 
+// MoveRow 在数据行之间移动时同步迁移自定义与实测行高。
+func (l *TableLayout) MoveRow(from, to int) {
+	if l == nil || from == to || from < 0 || to < 0 {
+		return
+	}
+	remapMap := func(m map[int]float32) map[int]float32 {
+		if len(m) == 0 {
+			return m
+		}
+		next := make(map[int]float32, len(m))
+		for k, v := range m {
+			if k < 0 {
+				next[k] = v
+				continue
+			}
+			switch {
+			case k == from:
+				next[to] = v
+			case from < to && k > from && k <= to:
+				next[k-1] = v
+			case from > to && k >= to && k < from:
+				next[k+1] = v
+			default:
+				next[k] = v
+			}
+		}
+		return next
+	}
+	l.RowHeights = remapMap(l.RowHeights)
+	l.MeasuredRowH = remapMap(l.MeasuredRowH)
+}
+
+// DuplicateRow 在复制数据行时同步复制该行的自定义行高并顺移后续行高。
+func (l *TableLayout) DuplicateRow(pos int) {
+	if l == nil || pos < 0 || len(l.RowHeights) == 0 {
+		return
+	}
+	next := make(map[int]float32, len(l.RowHeights)+1)
+	for k, v := range l.RowHeights {
+		if k <= pos {
+			next[k] = v
+			if k == pos {
+				next[pos+1] = v
+			}
+		} else {
+			next[k+1] = v
+		}
+	}
+	l.RowHeights = next
+}
+
 // Reset 将列宽、行高与总宽度全部恢复为默认自适应状态。
 func (l *TableLayout) Reset() {
 	if l == nil {
@@ -120,8 +214,15 @@ func (l *TableLayout) Reset() {
 	for i := range l.ColWeights {
 		l.ColWeights[i] = 1.0
 	}
+	for i := range l.ColWidths {
+		l.ColWidths[i] = 0
+	}
 	l.RowHeights = make(map[int]float32)
 	l.TableWidth = 0
+	l.autoSig = ""
+	if l.Scroll != nil {
+		l.Scroll.X = 0
+	}
 }
 
 // InteractiveState 保存所有交互式块（Notion 风格表格、Typedown 风格原地语法高亮代码块、Mermaid 图表、Notion 数学公式浮层）的持久 UI 状态，
@@ -153,16 +254,32 @@ type InteractiveState struct {
 	CopiedCodeLine int       // 最近点击复制的代码块起始行（用于 1.5s 绿色 ✓ 反馈）
 	CopiedUntil    time.Time // 复制 ✓ 动效截止时间
 
-	// 图片灯箱预览与右下角拖拽缩放状态
-	LightboxOpen  bool
-	LightboxSrc   ui.ImageSource
-	LightboxTitle string
-	LightboxW     int
-	LightboxH     int
-	DragImgLine   int
-	DragImgStartX float32
-	DragImgStartW float32
-	DragImgCurW   float32
+	// 图片灯箱预览与八方向窗口式拖拽缩放状态
+	LightboxOpen       bool
+	LightboxSrc        ui.ImageSource
+	LightboxTitle      string
+	LightboxW          int
+	LightboxH          int
+	LightboxZoom       float32 // 0 = 自适应放大铺满视口；> 0 = 手动缩放倍率（0.25..4.0）
+	LightboxScroll     ui.ScrollState
+	LightboxPanning    bool
+	LightboxPanStartX  float32
+	LightboxPanStartY  float32
+	LightboxPanScrollX float32
+	LightboxPanScrollY float32
+	DragImgLine        int
+	DragImgHandleKey   string
+	DragImgStartW      float32
+	DragImgStartH      float32
+	DragImgAccumX      float32
+	DragImgAccumY      float32
+	DragImgTargetW     float32
+	DragImgCurW        float32
+	DragImgLastAt      time.Time
+	ImgAnimLine        int
+	ImgAnimCurW        float32
+	ImgAnimTargetW     float32
+	ImgAnimLastAt      time.Time
 
 	// Mermaid 图表展开源码编辑状态与横向平滑滚动/拖拽平移状态
 	MermaidEditLines       map[int]bool
@@ -184,6 +301,8 @@ type InteractiveState struct {
 	DetailsBodyDecAnchor int
 	DetailsBodyDecCaret  int
 	DetailsNeedFocus     bool
+	DetailsCodeBgs       []editor.TextBackground
+	detailsFit           subEditorFitState
 	htmlPress            htmlBlockPressState
 
 	// GitHub Alerts ([!NOTE]/[!TIP]/[!IMPORTANT]/[!WARNING]/[!CAUTION]) 卡片原地编辑状态（永不退回原始 Markdown）
@@ -194,6 +313,8 @@ type InteractiveState struct {
 	AlertDecAnchor     int
 	AlertDecHead       int
 	AlertNeedFocus     bool
+	AlertCodeBgs       []editor.TextBackground
+	alertFit           subEditorFitState
 	alertPress         htmlBlockPressState
 
 	// 普通 Markdown 引用块 (> ...) 原地编辑状态（永不退回原始 > Markdown）
@@ -204,6 +325,8 @@ type InteractiveState struct {
 	QuoteDecAnchor     int
 	QuoteDecHead       int
 	QuoteNeedFocus     bool
+	QuoteCodeBgs       []editor.TextBackground
+	quoteFit           subEditorFitState
 	quotePress         htmlBlockPressState
 
 	// Notion 风格可视化表格原地单元格编辑状态 + 拖拽列宽/行高状态
@@ -215,13 +338,19 @@ type InteractiveState struct {
 	TableMenuOpen     bool                 // 表格手柄或「更多」弹出菜单开关
 	TableMenuKind     string               // 弹出菜单类型："" / "row" / "col" / "more"
 	TableMenuIndex    int                  // 弹出菜单关联的行或列索引
-	TableCopiedLine   int                  // 最近复制 Markdown 的表格起始行
-	TableCopiedUntil  time.Time            // 复制成功绿色 ✓ 提示截止时间
-	CellDraft         string               // 当前正在编辑的单元格草稿文本
-	CellEditor        *editor.State        // 多行自适应折行单元格编辑器（彻底解决 2 行以上文字被单行输入框裁切问题）
-	CellEditorSyncVer uint64               // 单元格编辑器最近一次同步到表格 Markdown 的 Buffer 版本号
-	CellNeedFocus     bool                 // 单元格刚切换或点击时请求键盘焦点
-	TableLayouts      map[int]*TableLayout // 各表格自定义列宽权重与行高
+	CellDraft            string               // 当前正在编辑的单元格草稿文本
+	CellEditor           *editor.State        // 多行自适应折行单元格编辑器（彻底解决 2 行以上文字被单行输入框裁切问题）
+	CellEditorSyncVer    uint64               // 单元格编辑器最近一次同步到表格 Markdown 的 Buffer 版本号
+	CellDecVer           uint64
+	CellDecAnchor        int
+	CellDecHead          int
+	CellNeedFocus        bool                 // 单元格刚切换或点击时请求键盘焦点
+	CellCodeBgs          []editor.TextBackground
+	cellFit              subEditorFitState
+	cellPress            htmlBlockPressState
+	CellUsePopover       bool                 // 含行内 LaTeX 公式的单元格采用原地渲染 + 锚定浮层编辑
+	TableCellPopoverOpen bool
+	TableLayouts         map[int]*TableLayout // 各表格自定义列宽权重与行高
 
 	// 脚注悬浮预览浮层状态（点击 [^1] 上标弹出定义预览卡片与跳转定义按钮）
 	FootnotePopupOpen    bool
@@ -272,6 +401,25 @@ type htmlBlockPressState struct {
 	url        string
 }
 
+type subEditorFitState struct {
+	readKey  int
+	readH    float32
+	primed   bool
+	lastW    float32
+	lastVer  uint64
+	fixCount int
+}
+
+func (f *subEditorFitState) resetEdit() {
+	if f == nil {
+		return
+	}
+	f.primed = false
+	f.lastW = 0
+	f.lastVer = 0
+	f.fixCount = 0
+}
+
 // NewInteractiveState 创建默认的交互状态管理器。
 func NewInteractiveState() *InteractiveState {
 	return &InteractiveState{
@@ -289,6 +437,7 @@ func NewInteractiveState() *InteractiveState {
 		EditLangLine:         -1,
 		CopiedCodeLine:       -1,
 		DragImgLine:          -1,
+		ImgAnimLine:          -1,
 		DragMermaidLine:      -1,
 		AlertLine:            -1,
 		AlertDecAnchor:       -1,
@@ -301,7 +450,8 @@ func NewInteractiveState() *InteractiveState {
 		TableCol:         -1,
 		TableSelIndex:    -1,
 		TableMenuIndex:   -1,
-		TableCopiedLine:  -1,
+		CellDecAnchor:    -1,
+		CellDecHead:      -1,
 		DragTableLine:    -1,
 		HoverColDivLine:  -1,
 		HoverColDivIdx:   -1,
@@ -334,6 +484,8 @@ func (s *InteractiveState) Reset() {
 	s.DetailsBodyDecAnchor = -1
 	s.DetailsBodyDecCaret = -1
 	s.DetailsNeedFocus = false
+	s.DetailsCodeBgs = nil
+	s.detailsFit = subEditorFitState{}
 	s.htmlPress = htmlBlockPressState{}
 	s.TableLayouts = make(map[int]*TableLayout)
 	s.MathLine = -1
@@ -351,8 +503,22 @@ func (s *InteractiveState) Reset() {
 	s.LightboxTitle = ""
 	s.LightboxW = 0
 	s.LightboxH = 0
+	s.LightboxZoom = 0
+	s.LightboxScroll = ui.ScrollState{}
+	s.LightboxPanning = false
 	s.DragImgLine = -1
+	s.DragImgHandleKey = ""
+	s.DragImgStartW = 0
+	s.DragImgStartH = 0
+	s.DragImgAccumX = 0
+	s.DragImgAccumY = 0
+	s.DragImgTargetW = 0
 	s.DragImgCurW = 0
+	s.DragImgLastAt = time.Time{}
+	s.ImgAnimLine = -1
+	s.ImgAnimCurW = 0
+	s.ImgAnimTargetW = 0
+	s.ImgAnimLastAt = time.Time{}
 	s.DragMermaidLine = -1
 	s.AlertLine = -1
 	s.AlertEditor = nil
@@ -361,6 +527,8 @@ func (s *InteractiveState) Reset() {
 	s.AlertDecAnchor = -1
 	s.AlertDecHead = -1
 	s.AlertNeedFocus = false
+	s.AlertCodeBgs = nil
+	s.alertFit = subEditorFitState{}
 	s.alertPress = htmlBlockPressState{}
 	s.QuoteLine = -1
 	s.QuoteEditor = nil
@@ -369,6 +537,8 @@ func (s *InteractiveState) Reset() {
 	s.QuoteDecAnchor = -1
 	s.QuoteDecHead = -1
 	s.QuoteNeedFocus = false
+	s.QuoteCodeBgs = nil
+	s.quoteFit = subEditorFitState{}
 	s.quotePress = htmlBlockPressState{}
 	s.TableLine = -1
 	s.TableRow = -2
@@ -378,12 +548,18 @@ func (s *InteractiveState) Reset() {
 	s.TableMenuOpen = false
 	s.TableMenuKind = ""
 	s.TableMenuIndex = -1
-	s.TableCopiedLine = -1
-	s.TableCopiedUntil = time.Time{}
 	s.CellDraft = ""
 	s.CellEditor = nil
 	s.CellEditorSyncVer = 0
+	s.CellDecVer = 0
+	s.CellDecAnchor = -1
+	s.CellDecHead = -1
 	s.CellNeedFocus = false
+	s.CellCodeBgs = nil
+	s.CellUsePopover = false
+	s.TableCellPopoverOpen = false
+	s.cellFit = subEditorFitState{}
+	s.cellPress = htmlBlockPressState{}
 	s.NeedMainEditorFocus = false
 	s.FootnotePopupOpen = false
 	s.FootnotePopupID = ""
@@ -837,6 +1013,9 @@ func (s *InteractiveState) OpenLightbox(src ui.ImageSource, title string, w, h i
 	s.LightboxTitle = title
 	s.LightboxW = w
 	s.LightboxH = h
+	s.LightboxZoom = 0
+	s.LightboxScroll = ui.ScrollState{}
+	s.LightboxPanning = false
 	s.LightboxOpen = true
 }
 
@@ -847,6 +1026,9 @@ func (s *InteractiveState) CloseLightbox() {
 	}
 	s.LightboxOpen = false
 	s.LightboxSrc = nil
+	s.LightboxZoom = 0
+	s.LightboxScroll = ui.ScrollState{}
+	s.LightboxPanning = false
 }
 
 // EnsureTableLayout 获取或初始化指定行表格的列宽与行高布局配置。
@@ -861,7 +1043,9 @@ func (s *InteractiveState) EnsureTableLayout(tableLine, cols int) *TableLayout {
 	if !ok || lay == nil {
 		lay = &TableLayout{
 			ColWeights: make([]float32, cols),
+			ColWidths:  make([]float32, cols),
 			RowHeights: make(map[int]float32),
+			Scroll:     &ui.ScrollState{},
 		}
 		for i := range lay.ColWeights {
 			lay.ColWeights[i] = 1.0
@@ -880,8 +1064,18 @@ func (s *InteractiveState) EnsureTableLayout(tableLine, cols int) *TableLayout {
 		}
 		lay.ColWeights = next
 	}
+	if len(lay.ColWidths) != cols {
+		nextW := make([]float32, cols)
+		for i := 0; i < cols && i < len(lay.ColWidths); i++ {
+			nextW[i] = lay.ColWidths[i]
+		}
+		lay.ColWidths = nextW
+	}
 	if lay.RowHeights == nil {
 		lay.RowHeights = make(map[int]float32)
+	}
+	if lay.Scroll == nil {
+		lay.Scroll = &ui.ScrollState{}
 	}
 	return lay
 }
@@ -962,6 +1156,8 @@ func (s *InteractiveState) OpenAlertEditor(line int, body string, targetBodyLine
 	s.AlertDecAnchor = -1
 	s.AlertDecHead = -1
 	s.AlertNeedFocus = true
+	s.AlertCodeBgs = nil
+	s.alertFit.resetEdit()
 	s.Rev++
 }
 
@@ -977,6 +1173,8 @@ func (s *InteractiveState) CloseAlertEditor() {
 	s.AlertDecAnchor = -1
 	s.AlertDecHead = -1
 	s.AlertNeedFocus = false
+	s.AlertCodeBgs = nil
+	s.alertFit.resetEdit()
 	s.Rev++
 }
 
@@ -1021,6 +1219,8 @@ func (s *InteractiveState) OpenQuoteEditor(line int, body string, targetBodyLine
 	s.QuoteDecAnchor = -1
 	s.QuoteDecHead = -1
 	s.QuoteNeedFocus = true
+	s.QuoteCodeBgs = nil
+	s.quoteFit.resetEdit()
 	s.Rev++
 }
 
@@ -1036,6 +1236,8 @@ func (s *InteractiveState) CloseQuoteEditor() {
 	s.QuoteDecAnchor = -1
 	s.QuoteDecHead = -1
 	s.QuoteNeedFocus = false
+	s.QuoteCodeBgs = nil
+	s.quoteFit.resetEdit()
 	s.Rev++
 }
 
@@ -1086,6 +1288,8 @@ func (s *InteractiveState) OpenDetailsEditor(line int, summary, body string, tar
 	s.DetailsBodyDecAnchor = -1
 	s.DetailsBodyDecCaret = -1
 	s.DetailsNeedFocus = true
+	s.DetailsCodeBgs = nil
+	s.detailsFit.resetEdit()
 	s.Rev++
 }
 
@@ -1103,6 +1307,8 @@ func (s *InteractiveState) CloseDetailsEditor() {
 	s.DetailsBodyDecAnchor = -1
 	s.DetailsBodyDecCaret = -1
 	s.DetailsNeedFocus = false
+	s.DetailsCodeBgs = nil
+	s.detailsFit.resetEdit()
 	s.Rev++
 }
 
@@ -1386,6 +1592,7 @@ func (s *InteractiveState) SelectTableCell(tableLine, row, col int, initialText 
 	s.CellDraft = initialText
 	editable := cellMarkdownToEditable(initialText)
 	buf := editor.NewBuffer(editable)
+	buf.SetLanguage(editor.LanguageFor("cell.md"))
 	ph := i18n.T("输入内容…", "Enter text…")
 	if row == -1 {
 		ph = i18n.T("列名", "Column")
@@ -1403,7 +1610,15 @@ func (s *InteractiveState) SelectTableCell(tableLine, row, col int, initialText 
 	}
 	s.CellEditor.Select(buf.Len(), buf.Len())
 	s.CellEditorSyncVer = buf.Version()
+	s.CellDecVer = 0
+	s.CellDecAnchor = -1
+	s.CellDecHead = -1
+	usePop := cellHasInlineMath(initialText)
+	s.CellUsePopover = usePop
+	s.TableCellPopoverOpen = usePop
 	s.CellNeedFocus = true
+	s.CellCodeBgs = nil
+	s.cellFit.resetEdit()
 	s.Rev++
 }
 
@@ -1431,7 +1646,13 @@ func (s *InteractiveState) SelectTableAxis(tableLine int, kind string, idx int) 
 	s.CellDraft = ""
 	s.CellEditor = nil
 	s.CellEditorSyncVer = 0
+	s.CellDecVer = 0
+	s.CellDecAnchor = -1
+	s.CellDecHead = -1
 	s.CellNeedFocus = false
+	s.CellCodeBgs = nil
+	s.CellUsePopover = false
+	s.TableCellPopoverOpen = false
 	s.TableSelKind = kind
 	s.TableSelIndex = idx
 	s.TableMenuOpen = true
@@ -1456,6 +1677,13 @@ func (s *InteractiveState) CloseTableEditor() {
 	s.CellDraft = ""
 	s.CellEditor = nil
 	s.CellEditorSyncVer = 0
+	s.CellDecVer = 0
+	s.CellDecAnchor = -1
+	s.CellDecHead = -1
 	s.CellNeedFocus = false
+	s.CellCodeBgs = nil
+	s.CellUsePopover = false
+	s.TableCellPopoverOpen = false
+	s.cellFit.resetEdit()
 	s.Rev++
 }

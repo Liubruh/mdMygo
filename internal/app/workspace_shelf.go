@@ -9,16 +9,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Liubruh/mdMygo/internal/annotations"
+	"github.com/Liubruh/mdMygo/internal/annotstore"
 	"github.com/Liubruh/mdMygo/internal/config"
+	"github.com/Liubruh/mdMygo/internal/docstore"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/palette"
+	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/sidebar"
 	"github.com/Liubruh/mdMygo/internal/uianim"
 	"github.com/Liubruh/mdMygo/internal/workspace"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 // qfDocEntry 表示跨项目快速查找（Ctrl+P）中的一条候选文档记录。
@@ -41,11 +46,17 @@ func (w *WindowController) activeWorkspaceRoots(cfg config.Config) []string {
 			return roots
 		}
 	}
+	if lib := cfg.ActiveLibraryRoot(); lib != "" {
+		return []string{lib}
+	}
 	return cfg.ActiveWorkspaceRoots()
 }
 
 // activeWorkspaceName 返回当前工作区的展示名称。
 func (w *WindowController) activeWorkspaceName(cfg config.Config) string {
+	if lib := cfg.ActiveLibraryRoot(); lib != "" {
+		return filepath.Base(lib)
+	}
 	if ws := cfg.ActiveWorkspace(); ws != nil && strings.TrimSpace(ws.Name) != "" {
 		return ws.Name
 	}
@@ -57,6 +68,590 @@ func (w *WindowController) activeWorkspaceName(cfg config.Config) string {
 		return filepath.Base(roots[0])
 	}
 	return ""
+}
+
+func (w *WindowController) activeLibraryRoot(cfg config.Config) string {
+	return cfg.ActiveLibraryRoot()
+}
+
+func (w *WindowController) isExternalFileForLibrary(cfg config.Config, docPath string) bool {
+	lib := cfg.ActiveLibraryRoot()
+	if lib == "" || strings.TrimSpace(docPath) == "" {
+		return false
+	}
+	return !isSubPath(lib, docPath)
+}
+
+// EnsureInitialLibrary ensures existing/first-time configs initialize a single default library once,
+// while respecting users who explicitly switched back to legacy compatibility workspaces.
+func EnsureInitialLibrary(store *config.Store, defaultLibDir string) string {
+	if store == nil {
+		return ""
+	}
+	cfg := store.Get()
+	if lib := cfg.ActiveLibraryRoot(); lib != "" {
+		return lib
+	}
+	if len(cfg.Libraries) > 0 {
+		return ""
+	}
+	libDir := strings.TrimSpace(defaultLibDir)
+	if libDir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(libDir); err == nil {
+		libDir = abs
+	}
+	libDir = filepath.Clean(libDir)
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		return ""
+	}
+	if err := annotstore.EnsureLibraryMarker(libDir); err != nil {
+		return ""
+	}
+	annotstore.SetLibraryRoot(libDir)
+	_ = store.Update(func(c *config.Config) {
+		c.SetActiveLibrary(libDir)
+	})
+	return libDir
+}
+
+func (w *WindowController) resolveTargetLibraryRoot() (libRoot string, alreadyConfigured bool) {
+	cfg := w.currentConfig()
+	if lib := cfg.ActiveLibraryRoot(); lib != "" {
+		return lib, true
+	}
+	target := ""
+	if w.Sidebar != nil {
+		roots := w.Sidebar.ProjectRoots()
+		if len(roots) == 1 && strings.TrimSpace(roots[0]) != "" {
+			target = roots[0]
+		}
+	}
+	if target == "" {
+		target = config.DefaultLibraryPath()
+	}
+	if abs, err := filepath.Abs(target); err == nil {
+		target = abs
+	}
+	return filepath.Clean(target), false
+}
+
+// InitDefaultLibrary 初始化并切换至默认统一文档库。
+func (w *WindowController) InitDefaultLibrary() {
+	w.SwitchLibrary(config.DefaultLibraryPath())
+}
+
+// SwitchLibrary 切换至 Quiet 风格单文档库根目录，并启用库内 .mdmygo 存储。
+func (w *WindowController) SwitchLibrary(dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	dir = filepath.Clean(dir)
+	initDisk := func() error {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		return annotstore.EnsureLibraryMarker(dir)
+	}
+	apply := func(initErr error) {
+		if initErr != nil {
+			w.notify(i18n.T("初始化文档库失败", "Failed to Initialize Library"), initErr.Error(), "error")
+			return
+		}
+		annotstore.SetLibraryRoot(dir)
+		w.updateConfig(func(c *config.Config) {
+			c.SetActiveLibrary(dir)
+			c.ShowSidebar = true
+			c.SidebarTab = config.SidebarFiles
+		})
+		cfg := w.currentConfig()
+		if w.Sidebar != nil {
+			w.Sidebar.InvalidateCaches()
+			w.Sidebar.SetProjectRoots([]string{dir})
+		}
+		w.ensureWorkspaceLoaded(cfg)
+		w.notify(i18n.T("已切换文档库", "Switched Library"), filepath.Base(dir), "success")
+	}
+	if w.window() == nil {
+		apply(initDisk())
+		return
+	}
+	go func() {
+		err := initDisk()
+		w.runOnUI(func() {
+			apply(err)
+		})
+	}()
+}
+
+// OpenOrCreateLibraryDialog 选择一个本地文件夹作为统一文档库并切换过去。
+func (w *WindowController) OpenOrCreateLibraryDialog() {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:            w.window(),
+			Title:             i18n.T("选择或创建文档库文件夹", "Select or Create Library Folder"),
+			Directory:         true,
+			CreateDirectories: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		dir := paths[0]
+		w.runOnUI(func() {
+			w.SwitchLibrary(dir)
+		})
+	}()
+}
+
+// ImportFilesDialog 弹出多选文件对话框，将外部 Markdown / PDF 复制导入当前文档库。
+func (w *WindowController) ImportFilesDialog(targetDir string) {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:   w.window(),
+			Title:    i18n.T("导入 Markdown / PDF 到文档库（复制导入）", "Import Markdown / PDF to Library (Copy)"),
+			Multiple: true,
+			Filters: []mygo.FileFilter{
+				{Name: i18n.T("文档与 PDF", "Markdown / PDF / Text"), Extensions: []string{"md", "markdown", "mdown", "mkd", "txt", "pdf"}},
+			},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		w.runOnUI(func() {
+			w.ImportPathsToLibrary(paths, targetDir, true)
+		})
+	}()
+}
+
+// ImportFolderDialog 弹出文件夹选择器，将外部文件夹中的文档复制导入当前文档库。
+func (w *WindowController) ImportFolderDialog(targetDir string) {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    w.window(),
+			Title:     i18n.T("选择要导入到文档库的文件夹（复制导入）", "Select Folder to Import to Library (Copy)"),
+			Directory: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		dir := paths[0]
+		w.runOnUI(func() {
+			w.ImportPathsToLibrary([]string{dir}, targetDir, false)
+		})
+	}()
+}
+
+// ImportPathsToLibrary 将一批外部文件/文件夹复制导入到当前文档库（保留原文件与已有批注）。
+func (w *WindowController) ImportPathsToLibrary(paths []string, targetDir string, openFirst bool) {
+	if len(paths) == 0 {
+		return
+	}
+	libRoot, libWasSet := w.resolveTargetLibraryRoot()
+	runImport := func(srcList []string) (workspace.ImportResult, error) {
+		if err := os.MkdirAll(libRoot, 0o755); err != nil {
+			return workspace.ImportResult{}, err
+		}
+		if err := annotstore.EnsureLibraryMarker(libRoot); err != nil {
+			return workspace.ImportResult{}, err
+		}
+		var res workspace.ImportResult
+		var impErr error
+		_ = w.Guard.RunWithError("workspace", func() error {
+			res, impErr = workspace.ImportToLibrary(libRoot, targetDir, srcList)
+			return impErr
+		})
+		return res, impErr
+	}
+	finish := func(res workspace.ImportResult, impErr error) {
+		if impErr != nil {
+			w.notify(i18n.T("导入文档库失败", "Import to Library Failed"), impErr.Error(), "error")
+			return
+		}
+		if !libWasSet {
+			annotstore.SetLibraryRoot(libRoot)
+			w.updateConfig(func(c *config.Config) {
+				c.SetActiveLibrary(libRoot)
+				c.ShowSidebar = true
+				c.SidebarTab = config.SidebarFiles
+			})
+			if w.Sidebar != nil {
+				w.Sidebar.InvalidateCaches()
+				w.Sidebar.SetProjectRoots([]string{libRoot})
+			}
+		}
+		w.RefreshWorkspace()
+		if openFirst && len(res.ImportedFiles) > 0 {
+			_ = w.OpenFileInPlace(res.ImportedFiles[0])
+		}
+		if res.ImportedCount > 0 {
+			w.notify(
+				i18n.T("已复制导入文档库", "Copied to Library"),
+				i18n.Tf("已导入 %d 篇文档（同步 %d 份批注）", "Imported %d docs (%d annotations)", res.ImportedCount, res.AnnotationsCopied),
+				"success",
+			)
+		} else if len(res.Errors) > 0 {
+			w.notify(i18n.T("导入部分失败", "Import Completed with Errors"), res.Errors[0], "warning")
+		} else {
+			w.notify(i18n.T("未导入新文档", "No New Docs Imported"), i18n.T("所选内容已在文档库中或不受支持", "Selected items are already in the library or unsupported"), "info")
+		}
+	}
+
+	if w.window() == nil {
+		res, impErr := runImport(paths)
+		finish(res, impErr)
+		return
+	}
+	copiedPaths := append([]string(nil), paths...)
+	go func() {
+		res, impErr := runImport(copiedPaths)
+		w.runOnUI(func() {
+			finish(res, impErr)
+		})
+	}()
+}
+
+type activeFileImportSnap struct {
+	tab        *EditorTab
+	host       DocumentHost
+	dirtyHost  bool
+	libRoot    string
+	libWasSet  bool
+	srcPath    string
+	isPDF      bool
+	pdfSnap    pdfannot.DocumentState
+	pdfPage    int
+	pdfPageOff float64
+	pdfHasPos  bool
+	pdfZoom    float32
+	pdfPaper   pdfannot.PaperFilter
+	notesSnap  []annotations.Note
+}
+
+type activeFileImportResult struct {
+	res            workspace.ImportResult
+	err            error
+	dstPath        string
+	preloadedMgr   *docstore.Manager
+	preloadedText  string
+	preloadedNotes []annotations.Note
+	preloadedPDF   pdfannot.DocumentState
+	hasPDFState    bool
+}
+
+func (w *WindowController) captureActiveFileImport(tab *EditorTab) (activeFileImportSnap, bool) {
+	var snap activeFileImportSnap
+	if tab == nil || tab.Host == nil {
+		return snap, false
+	}
+	srcPath := strings.TrimSpace(tab.Host.State().Path)
+	if srcPath == "" {
+		return snap, false
+	}
+	libRoot, libWasSet := w.resolveTargetLibraryRoot()
+	if libRoot == "" || isSubPath(libRoot, srcPath) {
+		return snap, false
+	}
+	snap.tab = tab
+	snap.host = tab.Host
+	snap.libRoot = libRoot
+	snap.libWasSet = libWasSet
+	snap.srcPath = srcPath
+
+	if tab.IsPDF && tab.PDF != nil {
+		tab.PDF.CommitFreeText()
+		tab.PDF.CloseEditPopover()
+		if w.pdfEditingAnnID != "" {
+			w.commitPDFNoteEdit(tab)
+		}
+		snap.isPDF = true
+		snap.pdfSnap = pdfannot.CloneState(tab.PDF.Annot)
+		snap.pdfPage, snap.pdfPageOff, _, snap.pdfHasPos = tab.PDF.ReadPosition()
+		snap.pdfZoom = tab.PDF.Zoom
+		snap.pdfPaper = tab.PDF.PaperFilter
+	} else {
+		w.syncTabBufferToHost(tab)
+		w.commitActiveAnnotationEdit()
+		snap.dirtyHost = tab.Host.State().Edited
+		if len(tab.Notes) > 0 {
+			snap.notesSnap = append([]annotations.Note(nil), tab.Notes...)
+		}
+	}
+	return snap, true
+}
+
+func (w *WindowController) executeActiveFileImport(snap activeFileImportSnap) activeFileImportResult {
+	var out activeFileImportResult
+	if err := os.MkdirAll(snap.libRoot, 0o755); err != nil {
+		out.err = err
+		return out
+	}
+	if err := annotstore.EnsureLibraryMarker(snap.libRoot); err != nil {
+		out.err = err
+		return out
+	}
+
+	if snap.isPDF {
+		_ = pdfannot.Save(snap.srcPath, snap.pdfSnap)
+	} else {
+		if snap.dirtyHost && snap.host != nil {
+			_ = w.Guard.RunWithError("docstore", func() error {
+				return snap.host.Save()
+			})
+		}
+		if len(snap.notesSnap) > 0 {
+			_ = annotations.Save(snap.srcPath, snap.notesSnap)
+		}
+	}
+
+	var res workspace.ImportResult
+	var impErr error
+	_ = w.Guard.RunWithError("workspace", func() error {
+		res, impErr = workspace.ImportToLibrary(snap.libRoot, "", []string{snap.srcPath})
+		return impErr
+	})
+	out.res = res
+	out.err = impErr
+	if impErr != nil || len(res.ImportedFiles) == 0 {
+		return out
+	}
+
+	dstPath := res.ImportedFiles[0]
+	out.dstPath = dstPath
+	if snap.isPDF {
+		if st, lerr := pdfannot.Load(dstPath); lerr == nil {
+			out.preloadedPDF = st
+			out.hasPDFState = true
+		}
+	} else {
+		mgr := docstore.New("", filepath.Base(dstPath))
+		var text string
+		openErr := w.Guard.RunWithError("docstore", func() error {
+			var e error
+			text, e = mgr.OpenFile(dstPath)
+			return e
+		})
+		if openErr == nil {
+			out.preloadedMgr = mgr
+			out.preloadedText = text
+		}
+		if notes, nerr := annotations.Load(dstPath); nerr == nil {
+			out.preloadedNotes = notes
+		}
+	}
+	return out
+}
+
+func (w *WindowController) finishActiveFileImport(snap activeFileImportSnap, out activeFileImportResult) (string, error) {
+	if out.err != nil {
+		w.notify(i18n.T("收入文档库失败", "Import to Library Failed"), out.err.Error(), "error")
+		return "", out.err
+	}
+	if len(out.res.ImportedFiles) == 0 {
+		if len(out.res.Errors) > 0 {
+			err := fmt.Errorf("%s", out.res.Errors[0])
+			w.notify(i18n.T("收入文档库失败", "Import to Library Failed"), err.Error(), "error")
+			return "", err
+		}
+		return "", fmt.Errorf("no file imported")
+	}
+	dstPath := out.dstPath
+	if !snap.libWasSet {
+		annotstore.SetLibraryRoot(snap.libRoot)
+	}
+	w.updateConfig(func(c *config.Config) {
+		if !snap.libWasSet {
+			c.SetActiveLibrary(snap.libRoot)
+			c.ShowSidebar = true
+			c.SidebarTab = config.SidebarFiles
+		}
+		if idx, item := c.FindReadingShelfItem(snap.srcPath); idx >= 0 && item != nil {
+			cp := *item
+			if _, dstItem := c.FindReadingShelfItem(dstPath); dstItem == nil {
+				c.ReadingShelf[idx].Path = filepath.Clean(dstPath)
+			} else if cp.Page > 0 {
+				c.UpdateReadingPDFPosition(dstPath, cp.Page, cp.PageOffset, cp.Progress, cp.LastReadUnix)
+			} else {
+				c.UpdateReadingProgress(dstPath, cp.Title, cp.ScrollY, cp.Progress, cp.LastReadUnix)
+			}
+		}
+		c.AddRecentFile(dstPath)
+	})
+	if !snap.libWasSet && w.Sidebar != nil {
+		w.Sidebar.InvalidateCaches()
+		w.Sidebar.SetProjectRoots([]string{snap.libRoot})
+	}
+
+	// Only replace the source tab if it is still open in a pane; never clobber an unrelated active tab.
+	var pane *EditorPane
+	tabIdx := -1
+	if snap.tab != nil {
+		if pIdx := w.paneIndexOfTab(snap.tab); pIdx >= 0 && w.Panes[pIdx] != nil {
+			pane = w.Panes[pIdx]
+			for i, candidate := range pane.Tabs {
+				if candidate == snap.tab {
+					tabIdx = i
+					break
+				}
+			}
+		}
+	}
+	if pane != nil && tabIdx >= 0 {
+		existingIdx := -1
+		for i, candidate := range pane.Tabs {
+			if i != tabIdx && candidate != nil && candidate.Host != nil && sameFilePathClean(candidate.Host.State().Path, dstPath) {
+				existingIdx = i
+				break
+			}
+		}
+		if existingIdx >= 0 {
+			w.closeTabPDFIfUnused(pane.Tabs[tabIdx])
+			pane.Tabs = append(pane.Tabs[:tabIdx], pane.Tabs[tabIdx+1:]...)
+			if existingIdx > tabIdx {
+				existingIdx--
+			}
+			pane.ActiveIdx = existingIdx
+			existing := pane.Tabs[existingIdx]
+			if existing != nil {
+				if existing.IsPDF && existing.PDF != nil && out.hasPDFState {
+					existing.PDF.Annot = pdfannot.CloneState(out.preloadedPDF)
+				} else if !existing.IsPDF {
+					existing.Notes = out.preloadedNotes
+					existing.NotesLoadedPath = dstPath
+					existing.NotesRev++
+					existing.NotesReconcileVer = 0
+				}
+			}
+		} else {
+			cur := pane.Tabs[tabIdx]
+			if cur != nil && cur.IsPDF {
+				if newTab, pdfErr := w.newPDFTab(dstPath); pdfErr == nil && newTab != nil {
+					if snap.pdfZoom > 0 {
+						newTab.PDF.Zoom = snap.pdfZoom
+					}
+					if snap.pdfPaper != "" {
+						newTab.PDF.PaperFilter = snap.pdfPaper
+					}
+					if out.hasPDFState {
+						newTab.PDF.AttachLoadedSidecar(out.preloadedPDF, nil)
+					}
+					if snap.pdfHasPos {
+						newTab.PDF.RestorePosition(snap.pdfPage, snap.pdfPageOff)
+					}
+					w.closeTabPDFIfUnused(cur)
+					pane.Tabs[tabIdx] = newTab
+					pane.ActiveIdx = tabIdx
+				}
+			} else if out.preloadedMgr != nil {
+				w.bindDocManagerRefresh(out.preloadedMgr)
+				var scrollY float64
+				if cur != nil && cur.Editor != nil {
+					scrollY = cur.Editor.ScrollY()
+				}
+				newTab := w.newEditorTab(out.preloadedMgr, nil, dstPath)
+				w.replaceTabContent(newTab, out.preloadedText, dstPath)
+				newTab.Editor.SetScrollY(scrollY)
+				newTab.Notes = out.preloadedNotes
+				newTab.NotesLoadedPath = dstPath
+				newTab.NotesRev++
+				newTab.NotesReconcileVer = 0
+				pane.Tabs[tabIdx] = newTab
+				pane.ActiveIdx = tabIdx
+			}
+		}
+	}
+
+	// Rebind any sibling pane tab that was also viewing snap.srcPath / snap.host.
+	for pIdx, siblingPane := range w.Panes {
+		if siblingPane == nil {
+			continue
+		}
+		for sIdx, sTab := range siblingPane.Tabs {
+			if sTab == nil || sTab == snap.tab || sTab.Host == nil {
+				continue
+			}
+			sameHost := snap.host != nil && sTab.Host == snap.host
+			samePath := snap.srcPath != "" && sameFilePathClean(sTab.Host.State().Path, snap.srcPath)
+			if !sameHost && !samePath {
+				continue
+			}
+			if sTab.IsPDF {
+				if newSib, pdfErr := w.newPDFTab(dstPath); pdfErr == nil && newSib != nil {
+					if sTab.PDF != nil {
+						if sTab.PDF.Zoom > 0 {
+							newSib.PDF.Zoom = sTab.PDF.Zoom
+						}
+						if sTab.PDF.PaperFilter != "" {
+							newSib.PDF.PaperFilter = sTab.PDF.PaperFilter
+						}
+					}
+					if out.hasPDFState {
+						newSib.PDF.AttachLoadedSidecar(out.preloadedPDF, nil)
+					}
+					w.closeTabPDFIfUnused(sTab)
+					w.Panes[pIdx].Tabs[sIdx] = newSib
+				}
+			} else if out.preloadedMgr != nil {
+				var sharedBuf *editor.Buffer
+				if pane != nil && tabIdx >= 0 && pane.Tabs[tabIdx] != nil && pane.Tabs[tabIdx].Editor != nil {
+					sharedBuf = pane.Tabs[tabIdx].Editor.Buffer
+				}
+				var sibScroll float64
+				if sTab.Editor != nil {
+					sibScroll = sTab.Editor.ScrollY()
+				}
+				newSib := w.newEditorTab(out.preloadedMgr, sharedBuf, dstPath)
+				if sharedBuf == nil {
+					w.replaceTabContent(newSib, out.preloadedText, dstPath)
+				}
+				newSib.Editor.SetScrollY(sibScroll)
+				newSib.Notes = out.preloadedNotes
+				newSib.NotesLoadedPath = dstPath
+				newSib.NotesRev++
+				newSib.NotesReconcileVer = 0
+				w.Panes[pIdx].Tabs[sIdx] = newSib
+			}
+		}
+	}
+
+	w.syncActivePointers()
+	w.syncWindowTitle()
+	w.RefreshWorkspace()
+	w.notify(i18n.T("已收入文档库", "Imported to Library"), filepath.Base(dstPath), "success")
+	return dstPath, nil
+}
+
+// ImportActiveFileToLibrary 同步将当前活动外部文档（含批注与关联图片）复制导入文档库并切换至库内副本。
+func (w *WindowController) ImportActiveFileToLibrary() (string, error) {
+	snap, ok := w.captureActiveFileImport(w.activeTab())
+	if !ok {
+		return "", nil
+	}
+	out := w.executeActiveFileImport(snap)
+	return w.finishActiveFileImport(snap, out)
+}
+
+// ImportActiveFileToLibraryAsync 在后台协程执行当前外部文档复制导入并刷新界面。
+func (w *WindowController) ImportActiveFileToLibraryAsync() {
+	snap, ok := w.captureActiveFileImport(w.activeTab())
+	if !ok {
+		return
+	}
+	if w.window() == nil {
+		out := w.executeActiveFileImport(snap)
+		_, _ = w.finishActiveFileImport(snap, out)
+		return
+	}
+	go func() {
+		out := w.executeActiveFileImport(snap)
+		w.runOnUI(func() {
+			_, _ = w.finishActiveFileImport(snap, out)
+		})
+	}()
 }
 
 // AddProjectFolderDialog 弹出文件夹选择器，将新项目根目录加入当前多项目工作区。
@@ -89,10 +684,12 @@ func (w *WindowController) AddProjectFolder(dir string) {
 	dir = filepath.Clean(dir)
 	var added bool
 	w.updateConfig(func(c *config.Config) {
+		c.LibraryPath = ""
 		added = c.AddWorkspaceRoot(dir)
 		c.ShowSidebar = true
 		c.SidebarTab = config.SidebarFiles
 	})
+	annotstore.SetLibraryRoot("")
 	cfg := w.currentConfig()
 	w.Sidebar.SetProjectRoots(cfg.ActiveWorkspaceRoots())
 	w.ensureWorkspaceLoaded(cfg)
@@ -127,6 +724,7 @@ func (w *WindowController) SwitchWorkspace(id string) {
 	w.updateConfig(func(c *config.Config) {
 		ok = c.SwitchWorkspace(id)
 		if ok {
+			c.LibraryPath = ""
 			c.ShowSidebar = true
 			c.SidebarTab = config.SidebarFiles
 		}
@@ -134,6 +732,7 @@ func (w *WindowController) SwitchWorkspace(id string) {
 	if !ok {
 		return
 	}
+	annotstore.SetLibraryRoot("")
 	cfg := w.currentConfig()
 	w.Sidebar.InvalidateCaches()
 	w.Sidebar.SetProjectRoots(cfg.ActiveWorkspaceRoots())
@@ -165,9 +764,11 @@ func (w *WindowController) CreateWorkspace(name string, roots []string) {
 	var ws config.WorkspaceProfile
 	w.updateConfig(func(c *config.Config) {
 		ws = c.CreateWorkspace(name, roots)
+		c.LibraryPath = ""
 		c.ShowSidebar = true
 		c.SidebarTab = config.SidebarFiles
 	})
+	annotstore.SetLibraryRoot("")
 	cfg := w.currentConfig()
 	w.Sidebar.InvalidateCaches()
 	w.Sidebar.SetProjectRoots(cfg.ActiveWorkspaceRoots())
@@ -705,76 +1306,101 @@ func (w *WindowController) OpenWorkspacePalette() {
 
 func (w *WindowController) workspaceManagerStep() palette.Step {
 	return palette.Step{
-		Title:       i18n.T("工作区与多项目管理", "Workspaces & Multi-Project"),
-		Placeholder: i18n.T("切换工作区、添加项目文件夹或将最近文件夹加入工作区…", "Switch workspace, add project folder, or attach recent folder…"),
+		Title:       i18n.T("文档库与工作区", "Library & Workspace"),
+		Placeholder: i18n.T("导入文件到文档库、切换文档库或打开兼容项目…", "Import files, switch document library, or open legacy folders…"),
 		Items: func() []palette.Item {
 			cfg := w.currentConfig()
-			roots := w.activeWorkspaceRoots(cfg)
+			activeLib := cfg.ActiveLibraryRoot()
+			defaultLib := config.DefaultLibraryPath()
 			out := make([]palette.Item, 0, 16)
 
-			out = append(out,
-				palette.Item{
-					ID: "ws-add-proj", Category: i18n.T("操作", "Action"), Title: i18n.T("添加项目文件夹到当前工作区…", "Add Project Folder to Workspace…"),
-					Desc: i18n.T("保留已有项目，挂载更多代码仓库/文档目录以便跨项目翻阅 README", "Keep current projects and mount more repos/doc folders for cross-project reading"),
-					Run:  func() bool { w.AddProjectFolderDialog(); return false },
-				},
-				palette.Item{
-					ID: "ws-new", Category: i18n.T("操作", "Action"), Title: i18n.T("新建独立多项目工作区…", "New Multi-Project Workspace…"),
-					Desc: i18n.T("选择一个文件夹作为新工作区的首个项目", "Choose a folder as the first project of the new workspace"),
-					Run:  func() bool { w.CreateWorkspaceFromFolderDialog(); return false },
-				},
-			)
-
-			// 已保存的多项目工作区
-			for _, ws := range cfg.Workspaces {
-				item := ws
-				tag := i18n.Tf("%d 个项目", "%d projects", len(item.Roots))
-				if item.ID == cfg.ActiveWorkspaceID {
-					tag = i18n.T("当前 · ", "Active · ") + tag
-				}
-				names := make([]string, 0, len(item.Roots))
-				for _, r := range item.Roots {
-					names = append(names, filepath.Base(r))
-				}
-				out = append(out, palette.Item{
-					ID: "ws-switch-" + item.ID, Category: i18n.T("工作区", "Workspace"), Title: item.Name,
-					Desc: strings.Join(names, " · "), ValueText: tag,
-					Keywords: item.Name + " " + strings.Join(names, " "),
-					Run:      func() bool { w.SwitchWorkspace(item.ID); return false },
-				})
-			}
-
-			// 当前工作区已挂载的项目（可直接移除）
-			if len(roots) > 1 {
-				for i, r := range roots {
-					dir := r
+			if tab := w.activeTab(); tab != nil && tab.Host != nil {
+				if p := tab.Host.State().Path; p != "" && w.isExternalFileForLibrary(cfg, p) {
 					out = append(out, palette.Item{
-						ID: fmt.Sprintf("ws-rm-%d", i), Category: i18n.T("移除项目", "Remove"),
-						Title: i18n.Tf("从工作区移除「%s」", "Remove \"%s\" from Workspace", filepath.Base(dir)),
-						Desc:  dir, ValueText: i18n.T("不删磁盘", "Keep files"),
-						Run: func() bool { w.RemoveProjectFolder(dir); return true },
+						ID: "lib-import-active", Category: i18n.T("文档库", "Library"), Title: i18n.T("将当前外部文件收入文档库", "Copy-Import Current File to Library"),
+						Desc: i18n.T("保留原文件与全部批注，复制沉淀到当前文档库", "Keep original file and annotations while copying into active library"),
+						Run:  func() bool { w.ImportActiveFileToLibraryAsync(); return false },
 					})
 				}
 			}
 
-			// 将最近打开的文件夹一键加入当前工作区
+			out = append(out,
+				palette.Item{
+					ID: "lib-import-files", Category: i18n.T("导入", "Import"), Title: i18n.T("导入文件到当前文档库…", "Import Files to Current Library…"),
+					Desc: i18n.T("选择外部 Markdown / PDF 复制导入文档库，自动带上图片与批注", "Copy external Markdown / PDF files with images & annotations into library"),
+					Run:  func() bool { w.ImportFilesDialog(""); return false },
+				},
+				palette.Item{
+					ID: "lib-import-folder", Category: i18n.T("导入", "Import"), Title: i18n.T("导入文件夹到当前文档库…", "Import Folder to Current Library…"),
+					Desc: i18n.T("保留文件夹层级复制导入全部文档与批注", "Copy folder hierarchy of docs & annotations into library"),
+					Run:  func() bool { w.ImportFolderDialog(""); return false },
+				},
+				palette.Item{
+					ID: "lib-switch-dir", Category: i18n.T("文档库", "Library"), Title: i18n.T("切换 / 打开其他文档库文件夹…", "Switch / Open Other Library Folder…"),
+					Desc: i18n.T("指定本地目录作为单一统一文档库（Quiet 风格）", "Choose a local folder as your unified single-root library"),
+					Run:  func() bool { w.OpenOrCreateLibraryDialog(); return false },
+				},
+			)
+			if activeLib == "" || !sameFilePathClean(activeLib, defaultLib) {
+				out = append(out, palette.Item{
+					ID: "lib-init-default", Category: i18n.T("文档库", "Library"), Title: i18n.T("初始化 / 切换至默认文档库", "Initialize / Switch to Default Library"),
+					Desc: defaultLib,
+					Run:  func() bool { w.InitDefaultLibrary(); return false },
+				})
+			}
+
+			// 已保存的文档库
+			for i, lib := range cfg.Libraries {
+				l := lib
+				tag := i18n.T("文档库", "Library")
+				if sameFilePathClean(l, activeLib) {
+					tag = i18n.T("当前", "Active")
+				}
+				out = append(out, palette.Item{
+					ID: fmt.Sprintf("lib-saved-%d", i), Category: i18n.T("已保存文档库", "Libraries"), Title: filepath.Base(l),
+					Desc: l, ValueText: tag,
+					Run: func() bool { w.SwitchLibrary(l); return false },
+				})
+			}
+
+			// 兼容模式：最近外部文件夹 & 旧版多项目工作区
 			for i, dir := range cfg.RecentFolders {
 				d := dir
-				alreadyIn := false
-				for _, r := range roots {
-					if sameFilePathClean(r, d) {
-						alreadyIn = true
+				if sameFilePathClean(d, activeLib) {
+					continue
+				}
+				isSavedLib := false
+				for _, lib := range cfg.Libraries {
+					if sameFilePathClean(lib, d) {
+						isSavedLib = true
 						break
 					}
 				}
-				if alreadyIn {
+				if isSavedLib {
 					continue
 				}
 				out = append(out, palette.Item{
-					ID: fmt.Sprintf("ws-add-rec-%d", i), Category: i18n.T("快捷加入", "Quick Add"),
-					Title: i18n.Tf("加入项目「%s」", "Add Project \"%s\"", filepath.Base(d)),
-					Desc:  d, ValueText: i18n.T("+ 挂载", "+ Mount"),
-					Run: func() bool { w.AddProjectFolder(d); return true },
+					ID: fmt.Sprintf("lib-compat-rec-%d", i), Category: i18n.T("兼容文件夹", "Folders"),
+					Title: i18n.Tf("作为文档库打开「%s」", "Open \"%s\" as Library", filepath.Base(d)),
+					Desc:  d,
+					Run:   func() bool { w.SwitchLibrary(d); return false },
+				})
+			}
+			for _, ws := range cfg.Workspaces {
+				item := ws
+				names := make([]string, 0, len(item.Roots))
+				for _, r := range item.Roots {
+					names = append(names, filepath.Base(r))
+				}
+				tag := i18n.Tf("%d 个项目", "%d projects", len(item.Roots))
+				if activeLib == "" && item.ID == cfg.ActiveWorkspaceID {
+					tag = i18n.T("当前 · ", "Active · ") + tag
+				}
+				out = append(out, palette.Item{
+					ID: "ws-switch-" + item.ID, Category: i18n.T("旧版多项目", "Legacy Multi-Root"), Title: item.Name,
+					Desc: strings.Join(names, " · "), ValueText: tag,
+					Keywords: item.Name + " " + strings.Join(names, " "),
+					Run:      func() bool { w.SwitchWorkspace(item.ID); return false },
 				})
 			}
 			return out

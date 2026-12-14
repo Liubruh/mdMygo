@@ -2,6 +2,7 @@ package livepreview
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -9,6 +10,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/themes"
+	"github.com/Liubruh/mdMygo/internal/uianim"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -113,6 +115,77 @@ func blockquoteRange(b *editor.Buffer, first int) (items []quoteLineItem, last i
 //   - 左侧竖线通过 AlignItems(ui.Stretch) 自动随折行行数完整延伸到最后一行；
 //   - 引用文本使用比正文更柔和的淡雅色，并完整渲染行内粗体/代码/公式/链接；
 //   - 支持原生拖拽划选与 Ctrl+C 复制；轻点正文直接在引用块内部原地编辑，绝不退回原始 `>` Markdown 源码。
+func roundedLineMetrics(fontSize, multiplier float32) (lhPx, mul float32) {
+	if fontSize <= 0 {
+		fontSize = 15
+	}
+	if multiplier <= 0 {
+		multiplier = 1.5
+	}
+	lhPx = float32(math.Round(float64(fontSize * multiplier)))
+	minPx := float32(math.Ceil(float64(fontSize)))
+	if lhPx < minPx {
+		lhPx = minPx
+	}
+	return lhPx, lhPx / fontSize
+}
+
+func recordSubEditorReadHeight(el ui.Element, fit *subEditorFitState, key int, padV float32) {
+	if fit == nil {
+		return
+	}
+	el.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+		h := r.H - padV
+		if h > 0 {
+			fit.readKey = key
+			fit.readH = h
+		}
+	})
+}
+
+func guardSubEditorFitContent(edEl ui.Element, ed *editor.State, fit *subEditorFitState, key int, fallbackH float32) {
+	if fit == nil || ed == nil || ed.Buffer == nil {
+		return
+	}
+	if !fit.primed {
+		initH := fallbackH
+		if fit.readKey == key && fit.readH > 0 {
+			initH = fit.readH
+		}
+		if initH > 0 {
+			edEl.Height(initH)
+		}
+	}
+	edEl.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		actualH := float32(0)
+		if lr, ok := ed.Rect(ed.Buffer.Len()); ok {
+			actualH = lr.Y + lr.H
+		}
+		curVer := ed.Buffer.Version()
+		if !fit.primed {
+			fit.primed = true
+			fit.lastW = r.W
+			fit.lastVer = curVer
+			fit.fixCount = 1
+			p.AnimationFrame()
+			return
+		}
+		widthChanged := math.Abs(float64(r.W-fit.lastW)) > 0.75
+		if widthChanged || curVer != fit.lastVer {
+			fit.fixCount = 0
+		}
+		if actualH > 0 && (widthChanged || math.Abs(float64(r.H-actualH)) > 0.75) && fit.fixCount < 2 {
+			fit.lastW = r.W
+			fit.lastVer = curVer
+			fit.fixCount++
+			p.AnimationFrame()
+		} else {
+			fit.lastW = r.W
+			fit.lastVer = curVer
+		}
+	})
+}
+
 func projectLineFindMatches(b *editor.Buffer, lineIdx, bodyCol, bodyLen int, findMatches []FindMatch) []FindMatch {
 	if len(findMatches) == 0 || b == nil || lineIdx < 0 || lineIdx >= b.LineCount() || bodyLen <= 0 {
 		return nil
@@ -287,7 +360,7 @@ func blockquoteBlock(
 
 			e.Padding(5, 0).Children(func() {
 				outer := ui.Row(c.Key(fmt.Sprintf("bq-wrap-%d", blk.Line))).FillWidth().
-					AlignItems(ui.Stretch).Gap(12).Padding(3, 8, 3, 2)
+					AlignItems(ui.Stretch).Gap(4).Padding(3, 8, 3, 2).Transition(uianim.ColorFade())
 				if spec.QuoteBg.A > 0 {
 					outer.Background(spec.QuoteBg).Radius(6).Padding(8, 12, 8, 8)
 				}
@@ -298,15 +371,20 @@ func blockquoteBlock(
 					}
 				}
 				outer.Children(func() {
-					// 贯穿全部折行与多段落的左侧圆角引用竖线
-					ui.Box(c).Width(3.5).Radius(2).Background(barCol).Shrink(0)
+					// 贯穿全部折行与多段落的左侧圆角引用竖线（编辑态柔和切换强调色，几何零跳变）
+					activeBarCol := barCol
+					if editingNow {
+						activeBarCol = t.Accent.Alpha(0.75)
+					}
+					ui.Box(c).Width(3.5).Radius(2).Background(activeBarCol).Shrink(0).Transition(uianim.ColorFade())
 
+					bqLHPx, bqLHMul := roundedLineMetrics(baseSize, 1.68)
 					if editingNow && uiState != nil && uiState.QuoteEditor != nil {
-						ui.Column(c).Grow(1).Gap(4).Children(func() {
+						ui.Column(c).Grow(1).Gap(0).Children(func() {
 							ed := uiState.QuoteEditor
 							bqTheme := buildSubEditorTheme(spec, t, quoteTextCol, t.Accent, codeCol.Alpha(0.88), t.Accent)
 							ed.Font = ui.Font{Family: fontFamily, Size: baseSize}
-							ed.LineHeight = 1.68
+							ed.LineHeight = bqLHMul
 							ed.Theme = bqTheme
 							ed.SoftWrap = true
 							ed.FitContent = true
@@ -331,7 +409,8 @@ func blockquoteBlock(
 								ed.SetReplacements(subDec.Replacements)
 								ed.SetBlocks(subDec.Blocks)
 								ed.SetLineStyles(subDec.LineStyles)
-								ed.TextBackgrounds = subDec.TextBackgrounds
+								ed.TextBackgrounds = nil
+								uiState.QuoteCodeBgs = subDec.TextBackgrounds
 								uiState.QuoteDecVer = curSubVer
 								uiState.QuoteDecAnchor = curSel.Anchor
 								uiState.QuoteDecHead = curSel.Head
@@ -351,19 +430,24 @@ func blockquoteBlock(
 								}
 								return false
 							}
-							edEl := editor.View(c.Key(fmt.Sprintf("bq-ed-%d", blk.Line)), ed).
-								FillWidth().FocusRingColor(ui.Transparent)
-							if uiState.QuoteNeedFocus {
-								edEl.Focus()
-								uiState.QuoteNeedFocus = false
-							}
+							pillWrap := ui.Box(c).FillWidth()
+							attachSubEditorCodePills(pillWrap, ed, uiState.QuoteCodeBgs)
+							pillWrap.Children(func() {
+								edEl := editor.View(c.Key(fmt.Sprintf("bq-ed-%d", blk.Line)), ed).
+									FillWidth().FocusRingColor(ui.Transparent)
+								guardSubEditorFitContent(edEl, ed, &uiState.quoteFit, blk.Line, 0)
+								if uiState.QuoteNeedFocus {
+									edEl.Focus()
+									uiState.QuoteNeedFocus = false
+								}
+							})
 							if curVer := ed.Buffer.Version(); curVer != uiState.QuoteEditorSyncVer {
 								uiState.QuoteEditorSyncVer = curVer
 								syncQuoteBody(ed.Buffer.String())
 							}
 						})
 					} else {
-						bodyCol := ui.Column(c.Key(fmt.Sprintf("bq-body-%d", blk.Line))).Grow(1).Gap(5)
+						bodyCol := ui.Column(c.Key(fmt.Sprintf("bq-body-%d", blk.Line))).Grow(1).Padding(0, 4, 0, 8).Gap(0)
 						bindSelectableClickToEdit(bodyCol, press, blk.Line, 0, func(targetBodyIdx int, url string) {
 							if url != "" && onOpenLink != nil {
 								onOpenLink(url)
@@ -377,13 +461,16 @@ func blockquoteBlock(
 							}
 							focusMainEditorLine(c, st, uiState, blk.Line, false)
 						})
+						if uiState != nil {
+							recordSubEditorReadHeight(bodyCol, &uiState.quoteFit, blk.Line, 0)
+						}
 						bodyCol.Children(func() {
 							for idx, it := range liveItems {
 								rowBodyIdx := idx
 								item := it
 								rowKey := fmt.Sprintf("bq-ln-%d-%d", blk.Line, idx)
 								if strings.TrimSpace(item.text) == "" {
-									ui.Box(c.Key(rowKey)).FillWidth().Height(baseSize * 0.65)
+									ui.Box(c.Key(rowKey)).FillWidth().Height(bqLHPx)
 									continue
 								}
 
@@ -402,16 +489,18 @@ func blockquoteBlock(
 											buf = st.Buffer
 										}
 										_, linkTarget := renderInlineMarkdownText(c, item.text, inlineRichOpts{
-											FontFamily:  fontFamily,
-											FontSize:    baseSize,
-											TextColor:   quoteTextCol,
-											CodeColor:   codeCol.Alpha(0.88),
-											CodeBg:      codeBg,
-											AccentColor: t.Accent,
-											Align:       ui.Start,
-											LineHeight:  1.68,
-											FindMatches: projectLineFindMatches(buf, item.lineIdx, item.bodyCol, len(item.text), findMatches),
-											DarkTheme:   t.Dark,
+											FontFamily:            fontFamily,
+											FontSize:              baseSize,
+											TextColor:             quoteTextCol,
+											CodeColor:             codeCol.Alpha(0.88),
+											CodeBg:                codeBg,
+											AccentColor:           t.Accent,
+											Align:                 ui.Start,
+											LineHeight:            1.68,
+											FixedLineHeight:       bqLHPx,
+											MatchEditorInlineCode: true,
+											FindMatches:           projectLineFindMatches(buf, item.lineIdx, item.bodyCol, len(item.text), findMatches),
+											DarkTheme:             t.Dark,
 										})
 										if linkTarget != "" && len(parseInlineMarkdownSegs(item.text)) == 1 {
 											singleURL = linkTarget
@@ -547,13 +636,14 @@ func githubAlertBlock(
 
 			e.Padding(6, 0).Children(func() {
 				card := ui.Row(c.Key(fmt.Sprintf("alert-card-%d", blk.Line))).FillWidth().
-					AlignItems(ui.Stretch).Radius(10).Background(cardBg).Border(1, borderCol).Clip()
+					AlignItems(ui.Stretch).Radius(10).Background(cardBg).Border(1, borderCol).Clip().
+					Transition(uianim.ColorFade())
 				if editingNow {
 					editBorderAlpha := float32(0.48)
 					if t.Dark {
 						editBorderAlpha = 0.58
 					}
-					card.Border(1.2, alert.accent.Alpha(editBorderAlpha))
+					card.Border(1, alert.accent.Alpha(editBorderAlpha))
 					if card.PressedOutside() {
 						uiState.CloseAlertEditor()
 						editingNow = false
@@ -563,16 +653,20 @@ func githubAlertBlock(
 					// 左侧语义彩色强调条
 					ui.Box(c).Width(4).Background(alert.accent).Shrink(0)
 
+					bodyFont := baseSize - 0.2
+					alLHPx, alLHMul := roundedLineMetrics(bodyFont, 1.65)
+					hdrH := float32(math.Round(float64(max(float32(22), (baseSize-0.5)*1.5))))
 					ui.Column(c).Grow(1).Padding(10, 0).Gap(6).Children(func() {
-						// 顶部图标与标题栏
-						ui.Row(c.Key(fmt.Sprintf("alert-hdr-%d", blk.Line))).FillWidth().
+						// 顶部图标与标题栏（锁定固定高度，挂载「完成」按钮时高度零跳变）
+						ui.Row(c.Key(fmt.Sprintf("alert-hdr-%d", blk.Line))).FillWidth().Height(hdrH).
 							Padding(0, 14).AlignItems(ui.Center).Gap(7).Children(func() {
 							ui.Icon(c, alert.icon).FontSize(baseSize + 1).TextColor(alert.accent)
 							ui.Text(c, alert.title).Font(fontFamily).FontSize(baseSize - 0.5).Bold().TextColor(alert.accent).Grow(1)
 							if editingNow {
 								if ui.Button(c.Key(fmt.Sprintf("alert-done-%d", blk.Line)), i18n.T("完成", "Done")).KeepFocus().
-									FontSize(11).Padding(2, 8).Radius(6).Border(0, ui.Transparent).
-									Background(alert.accent.Alpha(0.16)).TextColor(alert.accent).Clicked() {
+									Height(max(float32(18), hdrH-2)).FontSize(11).Padding(0, 8).Radius(6).Border(0, ui.Transparent).
+									Background(alert.accent.Alpha(0.16)).TextColor(alert.accent).
+									Transition(uianim.MicroFade()).Clicked() {
 									uiState.CloseAlertEditor()
 									uiState.NeedMainEditorFocus = true
 									c.AnimationFrame()
@@ -585,8 +679,8 @@ func githubAlertBlock(
 							// 卡片内原地实时渲染编辑正文：透明底色 + 词元级即时渲染 + 像素级对齐，永不退回原始 Markdown 割裂视图
 							ed := uiState.AlertEditor
 							alTheme := buildSubEditorTheme(spec, t, t.Text.Alpha(0.90), alert.accent, codeCol.Alpha(0.92), alert.accent)
-							ed.Font = ui.Font{Family: fontFamily, Size: baseSize - 0.2}
-							ed.LineHeight = 1.65
+							ed.Font = ui.Font{Family: fontFamily, Size: bodyFont}
+							ed.LineHeight = alLHMul
 							ed.Theme = alTheme
 							ed.SoftWrap = true
 							ed.FitContent = true
@@ -611,7 +705,8 @@ func githubAlertBlock(
 								ed.SetReplacements(subDec.Replacements)
 								ed.SetBlocks(subDec.Blocks)
 								ed.SetLineStyles(subDec.LineStyles)
-								ed.TextBackgrounds = subDec.TextBackgrounds
+								ed.TextBackgrounds = nil
+								uiState.AlertCodeBgs = subDec.TextBackgrounds
 								uiState.AlertDecVer = curSubVer
 								uiState.AlertDecAnchor = curSel.Anchor
 								uiState.AlertDecHead = curSel.Head
@@ -631,13 +726,18 @@ func githubAlertBlock(
 								}
 								return false
 							}
-							ui.Box(c).FillWidth().Padding(0, 14, 0, 6).Children(func() {
-								edEl := editor.View(c.Key(fmt.Sprintf("alert-ed-%d", blk.Line)), ed).
-									FillWidth().FocusRingColor(ui.Transparent)
-								if uiState.AlertNeedFocus {
-									edEl.Focus()
-									uiState.AlertNeedFocus = false
-								}
+							ui.Box(c).FillWidth().Padding(0, 10, 0, 6).Children(func() {
+								pillWrap := ui.Box(c).FillWidth()
+								attachSubEditorCodePills(pillWrap, ed, uiState.AlertCodeBgs)
+								pillWrap.Children(func() {
+									edEl := editor.View(c.Key(fmt.Sprintf("alert-ed-%d", blk.Line)), ed).
+										FillWidth().FocusRingColor(ui.Transparent)
+									guardSubEditorFitContent(edEl, ed, &uiState.alertFit, blk.Line, 0)
+									if uiState.AlertNeedFocus {
+										edEl.Focus()
+										uiState.AlertNeedFocus = false
+									}
+								})
 							})
 							if curVer := ed.Buffer.Version(); curVer != uiState.AlertEditorSyncVer {
 								uiState.AlertEditorSyncVer = curVer
@@ -646,7 +746,7 @@ func githubAlertBlock(
 						} else {
 							// 渲染态：支持原生鼠标拖拽划选复制 + 轻点行内原地编辑（永不因划选误触发跳转，也不退回 [!TIP] 源码）
 							if len(liveItems) > 0 {
-								bodyCol := ui.Column(c.Key(fmt.Sprintf("alert-body-%d", blk.Line))).FillWidth().Padding(0, 14).Gap(6)
+								bodyCol := ui.Column(c.Key(fmt.Sprintf("alert-body-%d", blk.Line))).FillWidth().Padding(0, 14).Gap(0)
 								bindSelectableClickToEdit(bodyCol, press, blk.Line, 0, func(targetBodyIdx int, url string) {
 									if url != "" && onOpenLink != nil {
 										onOpenLink(url)
@@ -658,13 +758,16 @@ func githubAlertBlock(
 										c.AnimationFrame()
 									}
 								})
+								if uiState != nil {
+									recordSubEditorReadHeight(bodyCol, &uiState.alertFit, blk.Line, 0)
+								}
 								bodyCol.Children(func() {
 									for idx, it := range liveItems {
 										rowBodyIdx := idx
 										item := it
 										rowKey := fmt.Sprintf("alert-ln-%d-%d", blk.Line, idx)
 										if strings.TrimSpace(item.text) == "" {
-											ui.Box(c.Key(rowKey)).FillWidth().Height(baseSize * 0.45)
+											ui.Box(c.Key(rowKey)).FillWidth().Height(alLHPx)
 											continue
 										}
 										text := item.text
@@ -673,7 +776,7 @@ func githubAlertBlock(
 											bullet = "•"
 											text = strings.TrimSpace(item.text[len(bm[0]):])
 										}
-										pRow := ui.Row(c.Key(rowKey)).FillWidth().Gap(6).AlignItems(ui.Start)
+										pRow := ui.Row(c.Key(rowKey)).FillWidth().Gap(4).AlignItems(ui.Start)
 										var singleURL string
 										pRow.ObserveInput(func(ev ui.InputEvent) {
 											if ev.Kind == ui.InputPointerDown && ev.Button == 0 && ev.Mods == 0 && press.active && press.blockLine == blk.Line {
@@ -683,19 +786,21 @@ func githubAlertBlock(
 										})
 										pRow.Children(func() {
 											if bullet != "" {
-												ui.Text(c, bullet).Font(fontFamily).FontSize(baseSize - 0.2).TextColor(alert.accent.Alpha(0.85)).LineHeight(1.65).Shrink(0).Unselectable()
+												ui.Text(c, bullet).Font(fontFamily).FontSize(bodyFont).TextColor(alert.accent.Alpha(0.85)).FixedLineHeight(alLHPx).Shrink(0).Unselectable()
 											}
 											_, linkTarget := renderInlineMarkdownText(c, text, inlineRichOpts{
-												FontFamily:  fontFamily,
-												FontSize:    baseSize - 0.2,
-												TextColor:   t.Text.Alpha(0.90),
-												CodeColor:   codeCol.Alpha(0.92),
-												CodeBg:      codeBg,
-												AccentColor: alert.accent,
-												Align:       ui.Start,
-												LineHeight:  1.65,
-												FindMatches: projectLineFindMatches(st.Buffer, item.lineIdx, item.bodyCol, len(item.text), findMatches),
-												DarkTheme:   t.Dark,
+												FontFamily:            fontFamily,
+												FontSize:              bodyFont,
+												TextColor:             t.Text.Alpha(0.90),
+												CodeColor:             codeCol.Alpha(0.92),
+												CodeBg:                codeBg,
+												AccentColor:           alert.accent,
+												Align:                 ui.Start,
+												LineHeight:            1.65,
+												FixedLineHeight:       alLHPx,
+												MatchEditorInlineCode: true,
+												FindMatches:           projectLineFindMatches(st.Buffer, item.lineIdx, item.bodyCol, len(item.text), findMatches),
+												DarkTheme:             t.Dark,
 											})
 											if linkTarget != "" && len(parseInlineMarkdownSegs(text)) == 1 {
 												singleURL = linkTarget
@@ -715,4 +820,116 @@ func githubAlertBlock(
 			})
 		},
 	}
+}
+
+// attachSubEditorCodePills 在子编辑器文本底层绘制与阅读态一致的圆角（r=4）紧凑行内代码胶囊底色，
+// 替代 editor.TextBackgrounds 的全行高直角矩形，确保点击原地编辑时不产生底纹形状跳变。
+func attachSubEditorCodePills(wrap ui.Element, ed *editor.State, bgs []editor.TextBackground) {
+	if !wrap.Valid() || ed == nil || ed.Buffer == nil || len(bgs) == 0 {
+		return
+	}
+	wrap.Draw(func(p *ui.Painter, bounds ui.Rect) {
+		buf := ed.Buffer
+		bufLen := buf.Len()
+		if bufLen <= 0 {
+			return
+		}
+		fontSize := ed.Font.Size
+		if fontSize <= 0 {
+			fontSize = 14
+		}
+		paintPill := func(rowY, x0, x1, rowH float32, col ui.Color) {
+			if x1 <= x0 || rowH <= 0 || col.A <= 0 {
+				return
+			}
+			pillH := min(rowH, max(fontSize*1.28, fontSize+3))
+			insetY := float32(0)
+			if rowH > pillH {
+				insetY = (rowH - pillH) * 0.5
+			}
+			p.Fill(ui.Rect{
+				X: bounds.X + x0 - 1.5,
+				Y: bounds.Y + rowY + insetY,
+				W: (x1 - x0) + 3,
+				H: pillH,
+			}, col, 4)
+		}
+		for _, bg := range bgs {
+			if bg.Color.A <= 0 {
+				continue
+			}
+			start := max(0, min(bg.Start, bufLen))
+			end := max(0, min(bg.End, bufLen))
+			if end <= start {
+				continue
+			}
+			if r0, ok0 := ed.Rect(start); ok0 {
+				if r1, ok1 := ed.Rect(end); ok1 && r1.Y >= r0.Y-2 && r1.Y <= r0.Y+2 && r1.X >= r0.X {
+					paintPill(r0.Y, r0.X, r1.X, r0.H, bg.Color)
+					continue
+				}
+			}
+			var hasSeg bool
+			var curY, minX, maxX, rowH float32
+			flush := func() {
+				if hasSeg {
+					paintPill(curY, minX, maxX, rowH, bg.Color)
+					hasSeg = false
+				}
+			}
+			emitSpan := func(from, to int) {
+				ra, oka := ed.Rect(from)
+				rb, okb := ed.Rect(to)
+				if !oka || !okb {
+					return
+				}
+				if rb.Y < ra.Y-2 || rb.Y > ra.Y+2 || rb.X < ra.X {
+					if hasSeg && ra.Y >= curY-2 && ra.Y <= curY+2 {
+						endX := ra.X + max(ra.W, ed.Font.Size*0.55)
+						if ra.X < minX {
+							minX = ra.X
+						}
+						if endX > maxX {
+							maxX = endX
+						}
+						if ra.H > rowH {
+							rowH = ra.H
+						}
+					}
+					flush()
+					return
+				}
+				if hasSeg && ra.Y >= curY-2 && ra.Y <= curY+2 {
+					if ra.X < minX {
+						minX = ra.X
+					}
+					if rb.X > maxX {
+						maxX = rb.X
+					}
+					if ra.H > rowH {
+						rowH = ra.H
+					}
+					return
+				}
+				flush()
+				hasSeg = true
+				curY = ra.Y
+				minX = ra.X
+				maxX = rb.X
+				rowH = ra.H
+			}
+			sub := buf.Slice(start, end)
+			prevRel := -1
+			for rel := range sub {
+				if prevRel >= 0 {
+					emitSpan(start+prevRel, start+rel)
+				}
+				prevRel = rel
+			}
+			if prevRel >= 0 {
+				emitSpan(start+prevRel, end)
+			}
+			flush()
+		}
+	})
 }

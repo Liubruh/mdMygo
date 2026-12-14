@@ -103,9 +103,10 @@ type TabState struct {
 	FlashAnnID    string
 	FlashUntil    time.Time
 
-	Bookmarks   []pdfengine.Bookmark
-	SearchQuery string
-	SearchHits  []pdfengine.SearchHit
+	Bookmarks       []pdfengine.Bookmark
+	SearchQuery     string
+	SearchHits      []pdfengine.SearchHit
+	SearchResultRev uint64
 
 	// 文本/框选/手写/图形拖拽临时状态
 	PendingSel     *PendingSelection
@@ -1347,17 +1348,23 @@ func (ts *TabState) FlashAnnotation(annID string) {
 
 // CurrentSearchHits 线程安全地读取当前 PDF 全文检索命中结果列表。
 func (ts *TabState) CurrentSearchHits() []pdfengine.SearchHit {
+	hits, _, _ := ts.CurrentSearchState()
+	return hits
+}
+
+// CurrentSearchState 线程安全地读取当前 PDF 全文检索命中列表、结果版本号与查询串。
+func (ts *TabState) CurrentSearchState() ([]pdfengine.SearchHit, uint64, string) {
 	if ts == nil {
-		return nil
+		return nil, 0, ""
 	}
 	ts.searchMu.RLock()
 	defer ts.searchMu.RUnlock()
-	if len(ts.SearchHits) == 0 {
-		return nil
+	var out []pdfengine.SearchHit
+	if len(ts.SearchHits) > 0 {
+		out = make([]pdfengine.SearchHit, len(ts.SearchHits))
+		copy(out, ts.SearchHits)
 	}
-	out := make([]pdfengine.SearchHit, len(ts.SearchHits))
-	copy(out, ts.SearchHits)
-	return out
+	return out, ts.SearchResultRev, ts.SearchQuery
 }
 
 // RunSearch 在 PDF 全文执行检索并更新高亮命中结果（GUI 模式下在后台协程防阻塞执行）。
@@ -1365,22 +1372,30 @@ func (ts *TabState) RunSearch(query string) {
 	if ts == nil {
 		return
 	}
-	ts.SearchQuery = query
 	q := strings.TrimSpace(query)
 	gen := ts.searchGen.Add(1)
 	if q == "" || ts.Doc == nil {
 		ts.searchMu.Lock()
+		ts.SearchQuery = query
 		ts.SearchHits = nil
+		ts.SearchResultRev++
 		ts.searchMu.Unlock()
 		return
 	}
 	if ts.OnRequestUI == nil {
 		hits, _ := pdfengine.SearchDocument(ts.Doc, q, 80)
 		ts.searchMu.Lock()
+		ts.SearchQuery = query
 		ts.SearchHits = hits
+		ts.SearchResultRev++
 		ts.searchMu.Unlock()
 		return
 	}
+	ts.searchMu.Lock()
+	ts.SearchQuery = query
+	ts.SearchHits = nil
+	ts.SearchResultRev++
+	ts.searchMu.Unlock()
 	ts.mu.Lock()
 	doc := ts.Doc
 	closed := ts.closed
@@ -1403,6 +1418,7 @@ func (ts *TabState) RunSearch(query string) {
 		}
 		ts.searchMu.Lock()
 		ts.SearchHits = hits
+		ts.SearchResultRev++
 		ts.searchMu.Unlock()
 		if ts.OnRequestUI != nil {
 			ts.OnRequestUI()

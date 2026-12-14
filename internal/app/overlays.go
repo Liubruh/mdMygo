@@ -28,6 +28,21 @@ import (
 
 func (w *WindowController) openFindOverlay(withReplace bool) {
 	w.Finding = true
+	if tab := w.activeTab(); tab != nil && tab.IsPDF && tab.PDF != nil {
+		w.ReplaceOpen = false
+		w.FindError = ""
+		w.findFocusNeeded = true
+		w.MatchIdx = 0
+		w.lastPDFSearchTab = nil
+		w.lastPDFSearchRev = 0
+		if w.Query == "" && tab.PDF.SearchQuery != "" {
+			w.Query = tab.PDF.SearchQuery
+		}
+		if w.Query != "" {
+			tab.PDF.RunSearch(w.Query)
+		}
+		return
+	}
 	if withReplace {
 		w.ReplaceOpen = true
 	}
@@ -48,6 +63,18 @@ func (w *WindowController) openFindOverlay(withReplace bool) {
 }
 
 func (w *WindowController) closeFindOverlay() {
+	for _, pane := range w.Panes {
+		if pane == nil {
+			continue
+		}
+		for _, tab := range pane.Tabs {
+			if tab != nil && tab.IsPDF && tab.PDF != nil {
+				tab.PDF.RunSearch("")
+			}
+		}
+	}
+	w.lastPDFSearchTab = nil
+	w.lastPDFSearchRev = 0
 	w.Finding = false
 	w.ReplaceOpen = false
 	w.FindError = ""
@@ -60,6 +87,12 @@ func (w *WindowController) invalidateFindCache() {
 }
 
 func (w *WindowController) recomputeFindMatches() {
+	if tab := w.activeTab(); tab != nil && tab.IsPDF {
+		w.findMatches = nil
+		w.FindError = ""
+		w.findCacheValid = false
+		return
+	}
 	if !w.Finding || w.Query == "" || w.Editor == nil || w.Editor.Buffer == nil {
 		w.findMatches = nil
 		w.FindError = ""
@@ -221,20 +254,26 @@ func (w *WindowController) computeMatchTargetY(tab *EditorTab, off int) float64 
 		top := ed.LineTop(tFirst)
 		rel := pos.Line - tFirst
 		if rel <= 1 {
-			return top + 40
+			return top + 30
 		}
 		dataRow := rel - 2
-		yOff := float64(60)
 		var lay *livepreview.TableLayout
 		if tab.LiveUI != nil && tab.LiveUI.TableLayouts != nil {
 			lay = tab.LiveUI.TableLayouts[tFirst]
 		}
+		hdrH := float64(40)
+		if lay != nil && lay.MeasuredRowH != nil && lay.MeasuredRowH[-1] > 20 {
+			hdrH = float64(lay.MeasuredRowH[-1])
+		} else if lay != nil && lay.RowHeights[-1] > 32 {
+			hdrH = float64(lay.RowHeights[-1])
+		}
+		yOff := float64(18) + hdrH
 		for r := 0; r < dataRow; r++ {
-			rh := float64(45)
+			rh := float64(40)
 			if lay != nil && lay.MeasuredRowH != nil && lay.MeasuredRowH[r] > 20 {
-				rh = float64(lay.MeasuredRowH[r]) + 7
+				rh = float64(lay.MeasuredRowH[r])
 			} else if lay != nil && lay.RowHeights[r] > 32 {
-				rh = float64(lay.RowHeights[r]) + 7
+				rh = float64(lay.RowHeights[r])
 			}
 			yOff += rh
 		}
@@ -421,6 +460,132 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 
 	if c.Shortcut(0, ui.KeyEscape) {
 		w.closeFindOverlay()
+		return
+	}
+
+	activeTab := w.activeTab()
+	if activeTab != nil && activeTab.IsPDF && activeTab.PDF != nil {
+		ts := activeTab.PDF
+		hits, searchRev, searchQuery := ts.CurrentSearchState()
+		if strings.TrimSpace(w.Query) != "" && searchQuery != w.Query {
+			ts.RunSearch(w.Query)
+			hits, searchRev, _ = ts.CurrentSearchState()
+		}
+		tabSwitched := activeTab != w.lastPDFSearchTab
+		revChanged := searchRev != w.lastPDFSearchRev
+		w.lastPDFSearchTab = activeTab
+		w.lastPDFSearchRev = searchRev
+		if len(hits) == 0 {
+			w.MatchIdx = 0
+		} else {
+			if w.MatchIdx >= len(hits) {
+				w.MatchIdx = 0
+			} else if w.MatchIdx < 0 {
+				w.MatchIdx = len(hits) - 1
+			}
+			if revChanged || tabSwitched {
+				if revChanged {
+					w.MatchIdx = 0
+				}
+				ts.JumpToPage(ts.LogicalIndexOfSourcePage(hits[w.MatchIdx].PageIndex))
+			}
+		}
+		jumpPDFHit := func(idx int) {
+			if idx < 0 || idx >= len(hits) {
+				return
+			}
+			w.MatchIdx = idx
+			ts.JumpToPage(ts.LogicalIndexOfSourcePage(hits[idx].PageIndex))
+		}
+		findCol := ui.Column(c.Key("floating-find-replace")).Absolute().Top(topOffset).Right(12).Width(372).MaxWidthPercent(92).
+			Padding(6, 8).Gap(6).Transition(uianim.FloatingDrop())
+		if cfg.GlassEffect {
+			liquidglass.ApplyInteractive(c, "floating-find-replace", findCol, t, liquidglass.KindStrong, 16)
+		} else {
+			findCol.Radius(10).Background(t.Surface).Border(1, t.Border).Shadow(0, 8, 24, 0, shadowCol)
+		}
+		findCol.Children(func() {
+			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInput(c.Key("fr-query"), &w.Query).Placeholder(i18n.T("搜索 PDF 内容…", "Search in PDF…")).
+					FontSize(fs).Radius(7).Grow(1)
+				if cfg.GlassEffect {
+					liquidglass.ApplyGlassInput(in, t.Dark, 7)
+				}
+				if w.findFocusNeeded {
+					in.AutoFocus()
+					in.Focus()
+					w.findFocusNeeded = false
+				}
+				if in.Changed() {
+					w.MatchIdx = 0
+					ts.RunSearch(w.Query)
+					hits, searchRev, _ = ts.CurrentSearchState()
+					w.lastPDFSearchRev = searchRev
+					if len(hits) > 0 {
+						jumpPDFHit(0)
+					}
+					c.AnimationFrame()
+				}
+				if in.Submitted() && len(hits) > 0 {
+					if c.Modifiers()&ui.Shift != 0 {
+						jumpPDFHit((w.MatchIdx - 1 + len(hits)) % len(hits))
+					} else {
+						jumpPDFHit((w.MatchIdx + 1) % len(hits))
+					}
+					c.AnimationFrame()
+				} else if in.Focused() && c.Shortcut(ui.Shift, ui.KeyEnter) && len(hits) > 0 {
+					jumpPDFHit((w.MatchIdx - 1 + len(hits)) % len(hits))
+					c.AnimationFrame()
+				}
+
+				if strings.TrimSpace(w.Query) != "" {
+					if len(hits) == 0 {
+						ui.Text(c, i18n.T("0 处", "0")).FontSize(fs - 1).TextColor(t.Warning).Padding(0, 3).Shrink(0)
+					} else {
+						ui.Text(c, fmt.Sprintf("%d/%d", w.MatchIdx+1, len(hits))).
+							FontSize(fs - 1).TextColor(t.TextMuted).Padding(0, 3).Shrink(0)
+					}
+				}
+
+				prevBtn := ui.Button(c.Key("fr-prev"), "").KeepFocus().Label(i18n.T("上一处", "Previous match")).
+					Size(26, 26).Padding(0).Radius(6).Center().
+					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
+					ui.Icon(c, icons.ChevronUp).FontSize(fs)
+				})
+				if prevBtn.Hovered() {
+					prevBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+				}
+				if prevBtn.Clicked() && len(hits) > 0 {
+					jumpPDFHit((w.MatchIdx - 1 + len(hits)) % len(hits))
+					c.AnimationFrame()
+				}
+
+				nextBtn := ui.Button(c.Key("fr-next"), "").KeepFocus().Label(i18n.T("下一处", "Next match")).
+					Size(26, 26).Padding(0).Radius(6).Center().
+					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
+					ui.Icon(c, icons.ChevronDown).FontSize(fs)
+				})
+				if nextBtn.Hovered() {
+					nextBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+				}
+				if nextBtn.Clicked() && len(hits) > 0 {
+					jumpPDFHit((w.MatchIdx + 1) % len(hits))
+					c.AnimationFrame()
+				}
+
+				closeBtn := ui.Button(c.Key("fr-close"), "").Label(i18n.T("关闭查找 (Esc)", "Close Find (Esc)")).
+					Size(26, 26).Padding(0).Radius(6).Center().
+					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
+					ui.Icon(c, icons.Close).FontSize(fs - 0.5)
+				})
+				if closeBtn.Hovered() {
+					closeBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+				}
+				if closeBtn.Clicked() {
+					w.closeFindOverlay()
+				}
+			})
+		})
 		return
 	}
 
@@ -691,11 +856,48 @@ func (w *WindowController) renderImageLightbox(c *ui.Context, cfg config.Config)
 	}
 	open := w.LiveUI.LightboxOpen
 	_, _ = uianim.Dialog(c, "lightbox-dialog", &open, ui.RGBA(0, 0, 0, 0.72), uianim.Backdrop(), uianim.ModalZoom(), func(modal, panel ui.Element) {
-		modal.Padding(32)
-		panel.MaxWidth(980).MaxHeight(720).Radius(14).Background(t.Background).
+		modal.Padding(20)
+		panel.WidthPercent(94).HeightPercent(92).Radius(14).Background(t.Background).
 			Border(1, t.Border).Shadow(0, 20, 48, 0, ui.RGBA(0, 0, 0, 0.55)).Padding(14).Gap(10)
 
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		pb := panel.LayoutBounds()
+		viewW := pb.W - 28
+		if viewW < 240 {
+			viewW = 960
+		}
+		viewH := pb.H - 72
+		if viewH < 180 {
+			viewH = 580
+		}
+
+		imgW := float32(w.LiveUI.LightboxW)
+		imgH := float32(w.LiveUI.LightboxH)
+		if imgW <= 0 || imgH <= 0 {
+			imgW, imgH = 720, 480
+		}
+		fitScale := min(max(float32(160), viewW-24)/imgW, max(float32(160), viewH-24)/imgH)
+		if fitScale < 0.1 {
+			fitScale = 0.1
+		} else if fitScale > 2.0 {
+			fitScale = 2.0
+		}
+		minZoom := min(float32(0.25), fitScale)
+		clampZoom := func(z float32) float32 {
+			if z < minZoom {
+				return minZoom
+			}
+			if z > 4.0 {
+				return 4.0
+			}
+			return z
+		}
+		zoom := w.LiveUI.LightboxZoom
+		if zoom <= 0 {
+			zoom = fitScale
+		}
+		zoom = clampZoom(zoom)
+
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 			title := w.LiveUI.LightboxTitle
 			if title == "" {
 				title = i18n.T("图片预览", "Image Preview")
@@ -703,7 +905,30 @@ func (w *WindowController) renderImageLightbox(c *ui.Context, cfg config.Config)
 			ui.Text(c, title).FontSize(fs + 0.5).Bold().TextColor(t.Text).SingleLine().Grow(1)
 			if w.LiveUI.LightboxW > 0 && w.LiveUI.LightboxH > 0 {
 				ui.Text(c, fmt.Sprintf("%d × %d", w.LiveUI.LightboxW, w.LiveUI.LightboxH)).
-					FontSize(fs - 1).TextColor(t.TextMuted)
+					FontSize(fs - 1).TextColor(t.TextMuted).Padding(0, 6, 0, 0)
+			}
+			zoomPct := int(math.Round(float64(zoom * 100)))
+			if ui.Button(c.Key("lb-zoom-out"), "-").KeepFocus().Label(i18n.T("缩小 (-25%)", "Zoom Out (-25%)")).
+				Size(24, 24).Padding(0).Radius(6).Center().Border(1, t.Border).Background(t.Surface).TextColor(t.Text).Clicked() {
+				w.LiveUI.LightboxZoom = clampZoom(zoom - 0.25)
+			}
+			if ui.Button(c.Key("lb-zoom-pct"), fmt.Sprintf("%d%%", zoomPct)).KeepFocus().Label(i18n.T("重置为适应窗口", "Reset to Fit")).
+				Height(24).Padding(0, 8).Radius(6).Border(1, t.Border).Background(t.Surface).TextColor(t.Text).FontSize(fs - 1.2).Clicked() {
+				w.LiveUI.LightboxZoom = 0
+				w.LiveUI.LightboxScroll = ui.ScrollState{}
+			}
+			if ui.Button(c.Key("lb-zoom-in"), "+").KeepFocus().Label(i18n.T("放大 (+25%)", "Zoom In (+25%)")).
+				Size(24, 24).Padding(0).Radius(6).Center().Border(1, t.Border).Background(t.Surface).TextColor(t.Text).Clicked() {
+				w.LiveUI.LightboxZoom = clampZoom(zoom + 0.25)
+			}
+			if ui.Button(c.Key("lb-zoom-1x"), "1:1").KeepFocus().Label(i18n.T("原始像素尺寸 (100%)", "Actual Size (100%)")).
+				Height(24).Padding(0, 8).Radius(6).Border(1, t.Border).Background(t.Surface).TextColor(t.TextMuted).FontSize(fs - 1.5).Clicked() {
+				w.LiveUI.LightboxZoom = 1.0
+			}
+			if ui.Button(c.Key("lb-zoom-fit"), i18n.T("适应", "Fit")).KeepFocus().Label(i18n.T("放大铺满视口", "Fit to Lightbox")).
+				Height(24).Padding(0, 8).Radius(6).Border(1, t.Border).Background(t.Surface).TextColor(t.TextMuted).FontSize(fs - 1.5).Clicked() {
+				w.LiveUI.LightboxZoom = 0
+				w.LiveUI.LightboxScroll = ui.ScrollState{}
 			}
 			closeBtn := ui.Button(c.Key("lb-close"), "").Label(i18n.T("关闭预览 (Esc)", "Close Preview (Esc)")).Padding(4, 6).Radius(7).
 				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
@@ -714,21 +939,80 @@ func (w *WindowController) renderImageLightbox(c *ui.Context, cfg config.Config)
 			}
 		})
 
-		imgW := float32(w.LiveUI.LightboxW)
-		imgH := float32(w.LiveUI.LightboxH)
-		if imgW <= 0 || imgH <= 0 {
-			imgW, imgH = 720, 480
+		effZoom := w.LiveUI.LightboxZoom
+		if effZoom <= 0 {
+			effZoom = fitScale
 		}
-		maxW, maxH := float32(900), float32(600)
-		scale := float32(1)
-		if imgW > maxW {
-			scale = maxW / imgW
+		effZoom = clampZoom(effZoom)
+		dispW := imgW * effZoom
+		dispH := imgH * effZoom
+		canvasW := max(viewW, dispW+24)
+		canvasH := max(viewH, dispH+24)
+		canPan := dispW+24 > viewW || dispH+24 > viewH
+
+		scrollWrap := ui.ScrollBoth(c.Key("lb-scroll")).TrackScroll(&w.LiveUI.LightboxScroll).
+			Grow(1).FillWidth().Radius(8).Background(t.Surface)
+		if w.LiveUI.LightboxPanning {
+			scrollWrap.Cursor(ui.CursorGrabbing)
+		} else if canPan {
+			scrollWrap.Cursor(ui.CursorGrab)
 		}
-		if imgH*scale > maxH {
-			scale = maxH / imgH
-		}
-		ui.Box(c).Center().Radius(8).Background(t.Surface).Padding(6).Clip().Children(func() {
-			ui.Image(c, w.LiveUI.LightboxSrc).Size(imgW*scale, imgH*scale).Fit(ui.Contain).Radius(6)
+		scrollWrap.HandleInput(func(ev ui.InputEvent) bool {
+			switch ev.Kind {
+			case ui.InputScroll:
+				if ev.DY != 0 {
+					next := effZoom
+					if ev.DY < 0 {
+						next *= 1.15
+					} else {
+						next /= 1.15
+					}
+					w.LiveUI.LightboxZoom = clampZoom(next)
+					c.AnimationFrame()
+					return true
+				}
+			case ui.InputPointerDown:
+				if ev.Button == 0 && ev.Clicks >= 2 {
+					if w.LiveUI.LightboxZoom == 1.0 {
+						w.LiveUI.LightboxZoom = 0
+						w.LiveUI.LightboxScroll = ui.ScrollState{}
+					} else {
+						w.LiveUI.LightboxZoom = 1.0
+					}
+					c.AnimationFrame()
+					return true
+				}
+				if ev.Button == 0 && canPan {
+					w.LiveUI.LightboxPanning = true
+					w.LiveUI.LightboxPanStartX = ev.X
+					w.LiveUI.LightboxPanStartY = ev.Y
+					w.LiveUI.LightboxPanScrollX = w.LiveUI.LightboxScroll.X
+					w.LiveUI.LightboxPanScrollY = w.LiveUI.LightboxScroll.Y
+					return true
+				}
+			case ui.InputPointerMove:
+				if w.LiveUI.LightboxPanning {
+					maxSX := max(float32(0), canvasW-viewW)
+					maxSY := max(float32(0), canvasH-viewH)
+					nx := max(float32(0), min(maxSX, w.LiveUI.LightboxPanScrollX-(ev.X-w.LiveUI.LightboxPanStartX)))
+					ny := max(float32(0), min(maxSY, w.LiveUI.LightboxPanScrollY-(ev.Y-w.LiveUI.LightboxPanStartY)))
+					w.LiveUI.LightboxScroll.X = nx
+					w.LiveUI.LightboxScroll.Y = ny
+					c.AnimationFrame()
+					return true
+				}
+			case ui.InputPointerUp:
+				if w.LiveUI.LightboxPanning {
+					w.LiveUI.LightboxPanning = false
+					return true
+				}
+			}
+			return false
+		})
+		scrollWrap.Children(func() {
+			ui.Box(c).Size(canvasW, canvasH).Center().Children(func() {
+				ui.Image(c, w.LiveUI.LightboxSrc).Size(dispW, dispH).Fit(ui.Contain).Radius(6)
+			})
 		})
 	})
 	if !open {

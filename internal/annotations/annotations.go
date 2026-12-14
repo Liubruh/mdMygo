@@ -1,18 +1,16 @@
 // Package annotations 管理论文/长文 Markdown 的高亮与富文本批注（支持段落高亮、数学公式与代码块评论、
-// 完整 Markdown/LaTeX/图片批注正文），以隐藏伴生文件 .mdmygo/<filename>.notes.json 无损持久化，
-// 绝不污染原始论文 .md 文档。
+// 完整 Markdown/LaTeX/图片批注正文），依托 annotstore 无损持久化，绝不污染原始论文 .md 文档。
 package annotations
 
 import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Liubruh/mdMygo/internal/annotstore"
 )
 
 // TargetKind 标识批注锚定的文档对象类型。
@@ -52,8 +50,12 @@ type Note struct {
 }
 
 type manifest struct {
-	Version int    `json:"version"`
-	Notes   []Note `json:"notes"`
+	Version   int                 `json:"version"`
+	DocID     string              `json:"docId,omitempty"`
+	Kind      annotstore.DocKind  `json:"kind,omitempty"`
+	DocMeta   *annotstore.DocMeta `json:"docMeta,omitempty"`
+	UpdatedAt time.Time           `json:"updatedAt,omitempty"`
+	Notes     []Note              `json:"notes"`
 }
 
 // NewID 生成唯一批注标识。
@@ -73,32 +75,24 @@ func NormalizeColor(c string) string {
 	}
 }
 
-// SidecarPath 返回文档对应的伴生批注 JSON 路径：<docDir>/.mdmygo/<docBase>.notes.json。
-// 该路径以点目录隐藏，不会出现在文件树中，也不会改动原论文 .md 文件，且随文件夹拷贝/同步迁移。
+// SidecarPath 返回当前文档对应的批注存储路径（文档库内为 .mdmygo/annotations/<docId>.json，外部文件为应用数据目录）。
 func SidecarPath(docPath string) string {
-	docPath = strings.TrimSpace(docPath)
-	if docPath == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(docPath)
-	if err == nil {
-		docPath = abs
-	}
-	return filepath.Join(filepath.Dir(docPath), ".mdmygo", filepath.Base(docPath)+".notes.json")
+	return annotstore.ResolveAnnotationPath(docPath, annotstore.KindMarkdown)
 }
 
-// Load 读取指定文档的伴生批注列表；若尚无批注文件则返回 nil, nil。
+// LegacySidecarPath 返回旧版 v1 同目录伴生路径：<docDir>/.mdmygo/<docBase>.notes.json。
+func LegacySidecarPath(docPath string) string {
+	return annotstore.LegacySidecarPath(docPath)
+}
+
+// Load 读取指定文档的批注列表（按 OS FileID / 指纹 / 路径匹配，并兼容旧版伴生文件）；若尚无批注则返回 nil, nil。
 func Load(docPath string) ([]Note, error) {
-	sidecar := SidecarPath(docPath)
-	if sidecar == "" {
-		return nil, nil
-	}
-	data, err := os.ReadFile(sidecar)
+	data, _, _, found, err := annotstore.ReadPayload(docPath, annotstore.KindMarkdown)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
 		return nil, err
+	}
+	if !found {
+		return nil, nil
 	}
 	var m manifest
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -117,44 +111,33 @@ func Load(docPath string) ([]Note, error) {
 	return m.Notes, nil
 }
 
-// Save 将文档批注原子写入伴生 JSON 文件；当批注清空时自动删除空文件。
+// Save 将文档批注原子写入批注存储（外部文件写入应用数据目录，库内文件写入库根 .mdmygo）；当批注清空时自动清理记录。
 func Save(docPath string, notes []Note) error {
-	sidecar := SidecarPath(docPath)
-	if sidecar == "" {
+	if strings.TrimSpace(docPath) == "" {
 		return nil
 	}
 	if len(notes) == 0 {
-		if err := os.Remove(sidecar); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(sidecar), 0o755); err != nil {
-		return err
+		return annotstore.DeletePayload(docPath, annotstore.KindMarkdown)
 	}
 	copied := make([]Note, len(notes))
 	copy(copied, notes)
 	SortNotes(copied)
 
-	payload, err := json.MarshalIndent(manifest{
-		Version: 1,
-		Notes:   copied,
-	}, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := sidecar + ".tmp"
-	if err := os.WriteFile(tmp, payload, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, sidecar); err != nil {
-		_ = os.Remove(sidecar)
-		if err2 := os.Rename(tmp, sidecar); err2 != nil {
-			_ = os.Remove(tmp)
-			return os.WriteFile(sidecar, payload, 0o644)
+	_, err := annotstore.WritePayload(docPath, annotstore.KindMarkdown, func(docID string, meta annotstore.DocMeta) ([]byte, error) {
+		payload, merr := json.MarshalIndent(manifest{
+			Version:   2,
+			DocID:     docID,
+			Kind:      annotstore.KindMarkdown,
+			DocMeta:   &meta,
+			UpdatedAt: time.Now().UTC(),
+			Notes:     copied,
+		}, "", "  ")
+		if merr != nil {
+			return nil, merr
 		}
-	}
-	return nil
+		return append(payload, '\n'), nil
+	})
+	return err
 }
 
 // SortNotes 按文档阅读顺序（行号 -> 字节偏移 -> 创建时间）排序批注。

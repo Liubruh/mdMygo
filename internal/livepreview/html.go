@@ -11,6 +11,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/themes"
+	"github.com/Liubruh/mdMygo/internal/uianim"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -1268,9 +1269,10 @@ func htmlDetailsBlock(
 
 			e.Padding(6, 0).Children(func() {
 				card := ui.Column(c.Key(fmt.Sprintf("details-%d", blk.Line))).FillWidth().
-					Background(t.Surface).Border(1, t.Border).Radius(8).Clip()
+					Background(t.Surface).Border(1, t.Border).Radius(8).Clip().
+					Transition(uianim.ColorFade())
 				if editingNow {
-					card.Border(1.2, t.Accent.Alpha(0.48))
+					card.Border(1, t.Accent.Alpha(0.48))
 					if card.PressedOutside() {
 						uiState.CloseDetailsEditor()
 						editingNow = false
@@ -1384,11 +1386,12 @@ func htmlDetailsBlock(
 						}
 					}
 
+					detLHPx, detLHMul := roundedLineMetrics(baseSize, 1.6)
 					if editingNow && uiState != nil && uiState.DetailsBodyEditor != nil {
 						ui.Box(c).FillWidth().Height(1).Background(t.Border.Alpha(0.65))
 						ed := uiState.DetailsBodyEditor
 						ed.Font = ui.Font{Family: fontFamily, Size: baseSize}
-						ed.LineHeight = 1.6
+						ed.LineHeight = detLHMul
 						ed.Theme = buildSubEditorTheme(themeSpec, t, t.Text, t.Accent, codeCol, t.Accent)
 						ed.SoftWrap = true
 						ed.FitContent = true
@@ -1413,7 +1416,8 @@ func htmlDetailsBlock(
 							ed.SetReplacements(subDec.Replacements)
 							ed.SetBlocks(subDec.Blocks)
 							ed.SetLineStyles(subDec.LineStyles)
-							ed.TextBackgrounds = subDec.TextBackgrounds
+							ed.TextBackgrounds = nil
+							uiState.DetailsCodeBgs = subDec.TextBackgrounds
 							uiState.DetailsBodyDecVer = curSubVer
 							uiState.DetailsBodyDecAnchor = curSel.Anchor
 							uiState.DetailsBodyDecCaret = curSel.Head
@@ -1434,13 +1438,18 @@ func htmlDetailsBlock(
 							return false
 						}
 
-						ui.Box(c).FillWidth().Padding(10, 14, 10, 6).Children(func() {
-							edEl := editor.View(c.Key(fmt.Sprintf("details-ed-%d", blk.Line)), ed).
-								FillWidth().FocusRingColor(ui.Transparent)
-							if uiState.DetailsNeedFocus {
-								edEl.Focus()
-								uiState.DetailsNeedFocus = false
-							}
+						ui.Box(c).FillWidth().Padding(10, 10, 10, 6).Children(func() {
+							pillWrap := ui.Box(c).FillWidth()
+							attachSubEditorCodePills(pillWrap, ed, uiState.DetailsCodeBgs)
+							pillWrap.Children(func() {
+								edEl := editor.View(c.Key(fmt.Sprintf("details-ed-%d", blk.Line)), ed).
+									FillWidth().FocusRingColor(ui.Transparent)
+								guardSubEditorFitContent(edEl, ed, &uiState.detailsFit, blk.Line, 0)
+								if uiState.DetailsNeedFocus {
+									edEl.Focus()
+									uiState.DetailsNeedFocus = false
+								}
+							})
 						})
 						if curVer := ed.Buffer.Version(); curVer != uiState.DetailsBodySyncVer {
 							uiState.DetailsBodySyncVer = curVer
@@ -1448,7 +1457,7 @@ func htmlDetailsBlock(
 						}
 					} else if openNow && len(liveSpec.BodyLines) > 0 {
 						ui.Box(c).FillWidth().Height(1).Background(t.Border.Alpha(0.65))
-						bodyCol := ui.Column(c.Key(fmt.Sprintf("details-body-%d", blk.Line))).FillWidth().Padding(10, 14).Gap(5)
+						bodyCol := ui.Column(c.Key(fmt.Sprintf("details-body-%d", blk.Line))).FillWidth().Padding(10, 14).Gap(0)
 						bindSelectableClickToEdit(bodyCol, press, blk.Line, 0, func(targetBodyIdx int, url string) {
 							if url != "" && onOpenLink != nil {
 								onOpenLink(url)
@@ -1460,12 +1469,16 @@ func htmlDetailsBlock(
 								c.AnimationFrame()
 							}
 						})
+						if uiState != nil {
+							recordSubEditorReadHeight(bodyCol, &uiState.detailsFit, blk.Line, 20)
+						}
 						bodyCol.Children(func() {
 							for idx := 0; idx < len(liveSpec.BodyLines); idx++ {
 								rowBodyIdx := idx
 								bl := liveSpec.BodyLines[idx]
 								tr := strings.TrimSpace(bl.Text)
 								if tr == "" {
+									ui.Box(c.Key(fmt.Sprintf("det-line-%d-%d", blk.Line, idx))).FillWidth().Height(detLHPx)
 									continue
 								}
 								if strings.HasPrefix(tr, "```") || strings.HasPrefix(tr, "~~~") {
@@ -1517,19 +1530,21 @@ func htmlDetailsBlock(
 								})
 								row.Children(func() {
 									if bullet != "" {
-										ui.Text(c, bullet).Font(fontFamily).FontSize(baseSize).TextColor(t.TextMuted).LineHeight(1.6).Shrink(0).Unselectable()
+										ui.Text(c, bullet).Font(fontFamily).FontSize(baseSize).TextColor(t.TextMuted).FixedLineHeight(detLHPx).Shrink(0).Unselectable()
 									}
 									_, linkURL := renderInlineMarkdownText(c, text, inlineRichOpts{
-										FontFamily:  fontFamily,
-										FontSize:    baseSize,
-										TextColor:   t.Text,
-										CodeColor:   codeCol,
-										CodeBg:      codeBg,
-										AccentColor: t.Accent,
-										BoldBase:    isHeading,
-										Align:       ui.Start,
-										LineHeight:  1.6,
-										DarkTheme:   t.Dark,
+										FontFamily:            fontFamily,
+										FontSize:              baseSize,
+										TextColor:             t.Text,
+										CodeColor:             codeCol,
+										CodeBg:                codeBg,
+										AccentColor:           t.Accent,
+										BoldBase:              isHeading,
+										Align:                 ui.Start,
+										LineHeight:            1.6,
+										FixedLineHeight:       detLHPx,
+										MatchEditorInlineCode: true,
+										DarkTheme:             t.Dark,
 									})
 									if linkURL != "" && len(parseInlineMarkdownSegs(text)) == 1 {
 										singleURL = linkURL

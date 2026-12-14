@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Liubruh/mdMygo/internal/annotations"
 	"github.com/Liubruh/mdMygo/internal/assets"
@@ -317,7 +318,7 @@ func TestRedesignedAnnotationSelectionBarAndLivePreviewPanel(t *testing.T) {
 	if _, ok := tester.Access("高亮并添加批注 (Ctrl+Alt+M)"); !ok {
 		t.Fatalf("expected floating selection bar Note icon button")
 	}
-	if !tester.HasText("批注") || !tester.HasText("自动保存 · Esc 退出") {
+	if _, ok := tester.Access("批注"); !ok || !tester.HasText("自动保存 · Esc 退出") {
 		t.Fatalf("expected redesigned floating selection bar and live-preview annotation panel to render")
 	}
 	if snapDir := os.Getenv("MDMYGO_SNAP_DIR"); snapDir != "" {
@@ -443,12 +444,15 @@ func TestUIOptimizationsV2BreadcrumbsFrontmatterFoldSidebarSearchAndDrawerBackli
 		t.Fatalf("expected backlinks tab in right drawer to list ref.md")
 	}
 
-	// 4. 验证左侧三合一边栏「搜索」页签内嵌全文搜索
-	ctrl.SetSidebarTab(config.SidebarSearch)
+	// 4. 验证已移除左侧边栏「搜索」页签，并由 Ctrl+Shift+F 工作区搜索承担跨文件全文检索
+	if _, ok := tester.AccessByRole(ui.RoleTab, "搜索"); ok {
+		t.Fatalf("expected docked sidebar search tab removed")
+	}
+	ctrl.OpenWorkspaceSearch()
 	ctrl.SetWorkspaceSearchQuery("增量回写")
 	tester.Frame()
-	if !tester.HasText("1 处命中") || !tester.HasText("arch.md") {
-		t.Fatalf("expected docked sidebar search to display workspace hit")
+	if !ctrl.WorkspaceSearchOpen || !tester.HasText("arch.md") {
+		t.Fatalf("expected Ctrl+Shift+F workspace search overlay to display hit in arch.md, open=%v texts=%v", ctrl.WorkspaceSearchOpen, tester.Texts())
 	}
 }
 
@@ -541,19 +545,24 @@ func TestTableColumnAndRowDragResizeWithoutSnapBack(t *testing.T) {
 	// 光标放在标题行，使表格以可视化渲染态展示
 	ctrl.Editor.Select(0, 0)
 
+	if !ctrl.currentConfig().GlassEffect {
+		t.Fatalf("expected default GlassEffect=true for Liquid Glass table popups")
+	}
+
 	tester := ui.NewTester(ctrl.View, 1100, 720)
 	tester.Frame()
 	tester.Frame()
 
 	_, okA := tester.Find("列甲")
 	rColB, okB := tester.Find("列乙")
+	rColC, okC := tester.Find("列丙")
 	_, okR := tester.Find("数据一")
-	if !okA || !okB || !okR {
-		t.Fatalf("expected rendered table cells in tester: okA=%v okB=%v okR=%v", okA, okB, okR)
+	if !okA || !okB || !okC || !okR {
+		t.Fatalf("expected rendered table cells in tester: okA=%v okB=%v okC=%v okR=%v", okA, okB, okC, okR)
 	}
 
-	// 1. 定位第 0 列与第 1 列之间的 8px 竖向分割线（cellBox 左 padding=12，分割线位于 rColB.X-20 .. rColB.X-12）
-	colDivX := rColB.X - 16
+	// 1. 拖拽第 0 列右边框（cellBox 左 padding=14，命中带位于 rColB.X-19 .. rColB.X-9）：仅第 0 列加宽，其余列宽不变、整体右移
+	colDivX := rColB.X - 14
 	colDivY := rColB.Y + rColB.H*0.5
 	tester.Move(colDivX, colDivY)
 	tester.Press(colDivX, colDivY)
@@ -564,14 +573,34 @@ func TestTableColumnAndRowDragResizeWithoutSnapBack(t *testing.T) {
 	tester.Frame()
 
 	lay := ctrl.activeTab().LiveUI.TableLayouts[2]
-	if lay == nil || len(lay.ColWeights) < 2 {
-		t.Fatalf("expected TableLayout for table at line 2, got %+v", lay)
+	if lay == nil || len(lay.ColWidths) < 2 {
+		t.Fatalf("expected TableLayout with ColWidths for table at line 2, got %+v", lay)
 	}
-	if lay.ColWeights[0] <= 1.15 || lay.ColWeights[1] >= 0.85 {
-		t.Fatalf("expected col 0 widened and col 1 narrowed after drag without snap-back, got weights=%v", lay.ColWeights)
+	if lay.ColWidths[0] < 140 {
+		t.Fatalf("expected col 0 widened independently without snap-back, got ColWidths=%v", lay.ColWidths)
+	}
+	if lay.ColWidths[1] != 0 {
+		t.Fatalf("expected col 1 width untouched (0=auto), got ColWidths=%v", lay.ColWidths)
+	}
+	rColC2, _ := tester.Find("列丙")
+	if rColC2.X-rColC.X < 80 {
+		t.Fatalf("expected downstream col 丙 to shift right by ~90px when col 0 widened, before=%.1f after=%.1f", rColC.X, rColC2.X)
 	}
 
-	// 2. 定位表头行底部的 7px 横向行高分割线（位于表头文字底与第一行数据文字顶之间的中点）
+	// 2. 双击第 0 列右边框应将第 0 列列宽贴合内容宽度
+	rColB2, _ := tester.Find("列乙")
+	dblX := rColB2.X - 14
+	dblY := rColB2.Y + rColB2.H*0.5
+	tester.ClickAt(dblX, dblY)
+	tester.Advance(50 * time.Millisecond)
+	tester.ClickAt(dblX, dblY)
+	tester.Frame()
+	tester.Frame()
+	if lay.ColWidths[0] <= 0 || lay.ColWidths[0] >= 140 {
+		t.Fatalf("expected double-click on col divider to fit width to content (<140), got ColWidths=%v", lay.ColWidths)
+	}
+
+	// 3. 定位表头行底部的横向行高分割线（位于表头文字底与第一行数据文字顶之间的中点）
 	rColA2, _ := tester.Find("列甲")
 	rRow02, _ := tester.Find("数据一")
 	rowDivX := rColA2.X + 20
@@ -586,6 +615,127 @@ func TestTableColumnAndRowDragResizeWithoutSnapBack(t *testing.T) {
 
 	if lay.RowHeights[-1] < 90 {
 		t.Fatalf("expected header row height increased after vertical drag without snap-back, got RowHeights=%v", lay.RowHeights)
+	}
+}
+
+func TestTablePillMenusAndRowColActions(t *testing.T) {
+	src := strings.Join([]string{
+		"# 胶囊菜单与原地操作测试",
+		"",
+		"| 名称 | 分数 |",
+		"| --- | --- |",
+		"| Ada | 10 |",
+		"| Alan | 2 |",
+	}, "\n")
+
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	ctrl := NewWindowController(docstore.New(src, "table_menu.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+	ctrl.Editor.Select(0, 0)
+
+	if !ctrl.currentConfig().GlassEffect {
+		t.Fatalf("expected default GlassEffect=true for Liquid Glass table popups")
+	}
+
+	tester := ui.NewTester(ctrl.View, 1100, 720)
+	tester.Frame()
+	tester.Frame()
+
+	// 1. 悬停并点击表头胶囊（或右键表头）打开列菜单，验证整列选中与排序
+	if err := tester.RightClick("分数"); err != nil {
+		t.Fatalf("right-click column header failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.LiveUI.TableSelKind != "col" || ctrl.LiveUI.TableSelIndex != 1 || !ctrl.LiveUI.TableMenuOpen {
+		t.Fatalf("expected col 1 selected and menu open, got sel=(%q,%d) open=%v", ctrl.LiveUI.TableSelKind, ctrl.LiveUI.TableSelIndex, ctrl.LiveUI.TableMenuOpen)
+	}
+	if !tester.HasText("升序排列") || !tester.HasText("自适应列宽") {
+		t.Fatalf("expected macOS-style column menu items visible")
+	}
+	if err := tester.Click("升序排列"); err != nil {
+		t.Fatalf("click Sort Ascending failed: %v", err)
+	}
+	tester.Frame()
+	mdAfterSort := ctrl.Editor.Buffer.String()
+	if strings.Index(mdAfterSort, "Alan") > strings.Index(mdAfterSort, "Ada") {
+		t.Fatalf("expected numeric ascending sort (2 before 10), got:\n%s", mdAfterSort)
+	}
+
+	// 2. 悬停数据行后点击行胶囊打开行菜单，执行复制行与下方插入行并保持可视化渲染态
+	if err := tester.RightClick("Alan"); err != nil {
+		t.Fatalf("right-click row cell failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.LiveUI.TableSelKind != "row" || ctrl.LiveUI.TableSelIndex != 0 || !ctrl.LiveUI.TableMenuOpen {
+		t.Fatalf("expected row 0 selected and menu open, got sel=(%q,%d) open=%v", ctrl.LiveUI.TableSelKind, ctrl.LiveUI.TableSelIndex, ctrl.LiveUI.TableMenuOpen)
+	}
+	if !tester.HasText("复制整行到下方") || !tester.HasText("下方插入行") {
+		t.Fatalf("expected macOS-style row menu items visible")
+	}
+	if err := tester.Click("复制整行到下方"); err != nil {
+		t.Fatalf("click Duplicate Row failed: %v", err)
+	}
+	tester.Frame()
+	if strings.Count(ctrl.Editor.Buffer.String(), "| Alan | 2 |") != 2 {
+		t.Fatalf("expected duplicated row in markdown buffer, got:\n%s", ctrl.Editor.Buffer.String())
+	}
+	if !tester.HasText("Ada") || tester.HasText("| --- |") {
+		t.Fatalf("expected table to remain rendered without reverting to raw markdown")
+	}
+
+	// 3. 通过顶部列胶囊按钮打开列菜单，执行左移/右移；通过左侧行胶囊按钮执行下方插入行
+	if err := tester.Click("选择第 2 列"); err != nil {
+		t.Fatalf("click column pill failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.LiveUI.TableSelKind != "col" || ctrl.LiveUI.TableSelIndex != 1 || !ctrl.LiveUI.TableMenuOpen {
+		t.Fatalf("expected col 1 selected via pill click, got sel=(%q,%d) open=%v", ctrl.LiveUI.TableSelKind, ctrl.LiveUI.TableSelIndex, ctrl.LiveUI.TableMenuOpen)
+	}
+	if err := tester.Click("向左移动"); err != nil {
+		t.Fatalf("click Move Left failed: %v", err)
+	}
+	tester.Frame()
+	if !strings.Contains(ctrl.Editor.Buffer.String(), "| 分数 | 名称 |") {
+		t.Fatalf("expected columns swapped after Move Left, got:\n%s", ctrl.Editor.Buffer.String())
+	}
+
+	if err := tester.Click("选择第 1 行"); err != nil {
+		t.Fatalf("click row pill failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.LiveUI.TableSelKind != "row" || ctrl.LiveUI.TableSelIndex != 0 || !ctrl.LiveUI.TableMenuOpen {
+		t.Fatalf("expected row 0 selected via pill click, got sel=(%q,%d) open=%v", ctrl.LiveUI.TableSelKind, ctrl.LiveUI.TableSelIndex, ctrl.LiveUI.TableMenuOpen)
+	}
+	linesBeforeInsert := ctrl.Editor.Buffer.LineCount()
+	if err := tester.Click("下方插入行"); err != nil {
+		t.Fatalf("click Add Row Below failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.Editor.Buffer.LineCount() != linesBeforeInsert+1 {
+		t.Fatalf("expected Add Row Below to insert 1 line, before=%d after=%d", linesBeforeInsert, ctrl.Editor.Buffer.LineCount())
+	}
+	if ctrl.LiveUI.CellEditor == nil || ctrl.LiveUI.TableRow != 1 {
+		t.Fatalf("expected newly inserted row 1 focused in cell editor, got row=%d editor=%v", ctrl.LiveUI.TableRow, ctrl.LiveUI.CellEditor != nil)
+	}
+
+	// 4. 关闭液态玻璃开关后立即重新打开列菜单，确认回退样式同样可正常渲染并操作
+	store.UpdateMemoryOnly(func(c *config.Config) {
+		c.GlassEffect = false
+	})
+	tester.Frame()
+	if err := tester.Click("选择第 1 列"); err != nil {
+		t.Fatalf("click col pill with GlassEffect=false failed: %v", err)
+	}
+	tester.Frame()
+	if !ctrl.LiveUI.TableMenuOpen || !tester.HasText("升序排列") {
+		t.Fatalf("expected column menu open and functional when GlassEffect=false")
+	}
+	if err := tester.Click("居中对齐"); err != nil {
+		t.Fatalf("click Center align with GlassEffect=false failed: %v", err)
+	}
+	tester.Frame()
+	if !strings.Contains(ctrl.Editor.Buffer.String(), ":---:") {
+		t.Fatalf("expected centered delimiter after clicking align with GlassEffect=false, got:\n%s", ctrl.Editor.Buffer.String())
 	}
 }
 

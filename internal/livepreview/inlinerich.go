@@ -18,10 +18,12 @@ type inlineRichOpts struct {
 	AccentColor     ui.Color
 	BoldBase        bool
 	Align           ui.Align
-	LineHeight      float32
-	BreakLongTokens bool        // 在表格等窄容器内为长行内代码/URL 注入零宽软断点，防止跨列溢出重叠
-	FindMatches     []FindMatch // Ctrl+F 查找高亮区间（相对原始 Markdown 文本 src 的字节偏移）
-	DarkTheme       bool        // 用于选择高对比度查找高亮底色
+	LineHeight            float32
+	FixedLineHeight       float32     // 以 DIP 为单位的固定行高（用于与子编辑器对齐）
+	MatchEditorInlineCode bool        // 与子编辑器统一行内代码字号与字体（点击引用/表格等卡片原地编辑时不放大跳变）
+	BreakLongTokens       bool        // 在表格等窄容器内为长行内代码/URL 注入零宽软断点，防止跨列溢出重叠
+	FindMatches           []FindMatch // Ctrl+F 查找高亮区间（相对原始 Markdown 文本 src 的字节偏移）
+	DarkTheme             bool        // 用于选择高对比度查找高亮底色
 }
 
 // insertSoftBreaks 在较长的无空格代码/标识符中于分隔符后插入零宽空格 U+200B，
@@ -595,10 +597,20 @@ func buildInlineRichSpans(src string, opts inlineRichOpts) ([]ui.Span, string) {
 			if seg.bgColor.A > 0 {
 				codeBg = seg.bgColor
 			}
+			codeFont := MonoFont
+			codeSize := max(float32(11), opts.FontSize*0.90)
+			padX := float32(4)
+			if opts.MatchEditorInlineCode {
+				if opts.FontFamily != "" {
+					codeFont = opts.FontFamily
+				}
+				codeSize = max(float32(11), opts.FontSize)
+				padX = 2
+			}
 			emitWithFindHighlights(ui.Span{
 				Text:          seg.text,
-				Font:          MonoFont,
-				Size:          max(float32(11), opts.FontSize*0.90),
+				Font:          codeFont,
+				Size:          codeSize,
 				Weight:        w,
 				Italic:        seg.italic,
 				Underline:     seg.underline || seg.url != "",
@@ -606,7 +618,7 @@ func buildInlineRichSpans(src string, opts inlineRichOpts) ([]ui.Span, string) {
 				Color:         codeCol,
 				Background:    codeBg,
 				Radius:        4,
-				PaddingX:      4,
+				PaddingX:      padX,
 				PaddingY:      1,
 			}, seg.rawStart, seg.rawEnd, exact)
 		case mdSpanMath:
@@ -708,7 +720,9 @@ func renderInlineMarkdownText(c *ui.Context, text string, opts inlineRichOpts) (
 	if opts.FontFamily != "" {
 		rt.Font(opts.FontFamily)
 	}
-	if opts.LineHeight > 0 {
+	if opts.FixedLineHeight > 0 {
+		rt.FixedLineHeight(opts.FixedLineHeight)
+	} else if opts.LineHeight > 0 {
 		rt.LineHeight(opts.LineHeight)
 	}
 	return rt, firstURL

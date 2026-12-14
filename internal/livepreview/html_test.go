@@ -692,3 +692,135 @@ func TestHTMLDetailsSelectableCopyAndClickToEdit(t *testing.T) {
 		t.Fatalf("expected details card to remain rendered with 完成 button after clicking Edit")
 	}
 }
+
+func TestHorizontalRuleNeverRevertsOnCaretOrClick(t *testing.T) {
+	md := strings.Join([]string{
+		"---",
+		"title: Demo",
+		"---",
+		"",
+		"前文段落",
+		"",
+		"---",
+		"",
+		"中间段落",
+		"",
+		"<hr />",
+		"",
+		"后文段落",
+	}, "\n")
+
+	st := &editor.State{Buffer: editor.NewBuffer(md)}
+	uiState := NewInteractiveState()
+
+	if HorizontalRuleAt(st.Buffer, 0) || HorizontalRuleAt(st.Buffer, 2) {
+		t.Fatalf("expected YAML frontmatter delimiters NOT to be classified as horizontal rules")
+	}
+	if !HorizontalRuleAt(st.Buffer, 6) || !HorizontalRuleAt(st.Buffer, 10) {
+		t.Fatalf("expected lines 6 (---) and 10 (<hr />) to be detected as horizontal rules")
+	}
+
+	// 将主光标直接放置到 --- 与 <hr /> 行，Compute 仍必须渲染可交互水平分隔线块并隐藏原始文本
+	for _, hrLine := range []int{6, 10} {
+		off := st.Buffer.Offset(editor.Pos{Line: hrLine, Col: 1})
+		st.Select(off, off)
+		dec := Compute(st, Options{BaseFontSize: 15, UIState: uiState})
+		hasHR := false
+		for _, blk := range dec.Blocks {
+			if blk.Line == hrLine && blk.Interactive && (blk.Label == "分隔线" || blk.Label == "Horizontal Rule") {
+				hasHR = true
+				break
+			}
+		}
+		if !hasHR {
+			t.Fatalf("expected line %d horizontal rule to remain rendered as interactive block when caret is on line", hrLine)
+		}
+		lineStart, lineEnd := linesByteRange(st.Buffer, hrLine, hrLine)
+		covered := false
+		for _, r := range dec.Replacements {
+			if r.Start <= lineStart && r.End >= lineEnd {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			t.Fatalf("expected raw line %q at line %d to remain hidden when caret is on line", st.Buffer.Line(hrLine), hrLine)
+		}
+	}
+
+	// 在 UI 中点击渲染后的分隔线，绝不退回显示 "---" 或 "<hr />" 源码
+	line4Off := st.Buffer.Offset(editor.Pos{Line: 4, Col: 0})
+	st.Select(line4Off, line4Off)
+	lastVer := uint64(0)
+	lastCaret := -1
+	lastUIRev := uint64(0)
+	applyDec := func() {
+		dec := Compute(st, Options{BaseFontSize: 15, UIState: uiState})
+		st.SetReplacements(dec.Replacements)
+		st.SetBlocks(dec.Blocks)
+		st.SetLineStyles(dec.LineStyles)
+	}
+	applyDec()
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		caret := st.Selection().Head
+		ver := st.Buffer.Version()
+		if ver != lastVer || caret != lastCaret || uiState.Rev != lastUIRev {
+			applyDec()
+			lastVer = ver
+			lastCaret = caret
+			lastUIRev = uiState.Rev
+		}
+		editor.View(c.Key("test-hr-ed"), st).Fill().Padding(16, 20)
+	}, 860, 620)
+	tester.Frame()
+
+	var hrBounds ui.Rect
+	for _, a := range tester.AccessAll() {
+		if (a.Name == "分隔线" || a.Name == "Horizontal Rule") && a.Bounds.W > 0 && a.Bounds.H > 0 {
+			hrBounds = a.Bounds
+			break
+		}
+	}
+	if hrBounds.W == 0 {
+		t.Fatalf("expected rendered horizontal rule access node visible, access=%+v", tester.AccessAll())
+	}
+	tester.ClickAt(hrBounds.X+hrBounds.W*0.5, hrBounds.Y+hrBounds.H*0.5)
+	tester.Frame()
+	if tester.HasText("---") || tester.HasText("<hr />") {
+		t.Fatalf("expected clicking horizontal rule NEVER to revert to raw Markdown/HTML source, texts=%v", tester.Texts())
+	}
+	start6 := st.Buffer.Offset(editor.Pos{Line: 6, Col: 0})
+	end6 := start6 + len(st.Buffer.Line(6))
+	covered6 := false
+	for _, r := range st.Replacements() {
+		if r.Start <= start6 && r.End >= end6 {
+			covered6 = true
+			break
+		}
+	}
+	if !covered6 {
+		t.Fatalf("expected line 6 (---) to remain hidden after clicking HR block, repls=%+v", st.Replacements())
+	}
+
+	// 悬停分隔线应显现简洁删除按钮，点击可直接删除该分隔线并保留前后段落
+	tester.Move(hrBounds.X+hrBounds.W*0.5, hrBounds.Y+hrBounds.H*0.5)
+	tester.Frame()
+	if _, ok := tester.Access("删除分隔线"); !ok {
+		if _, okEn := tester.Access("Delete horizontal rule"); !okEn {
+			t.Fatalf("expected hover delete button on horizontal rule")
+		}
+	}
+	if err := tester.Click("删除分隔线"); err != nil {
+		if errEn := tester.Click("Delete horizontal rule"); errEn != nil {
+			t.Fatalf("click delete horizontal rule button failed: %v / %v", err, errEn)
+		}
+	}
+	tester.Frame()
+	if HorizontalRuleAt(st.Buffer, 6) {
+		t.Fatalf("expected line 6 horizontal rule deleted after clicking delete button, got:\n%s", st.Buffer.String())
+	}
+	if !strings.Contains(st.Buffer.String(), "前文段落") || !strings.Contains(st.Buffer.String(), "中间段落") {
+		t.Fatalf("expected surrounding paragraphs preserved after deleting HR, got:\n%s", st.Buffer.String())
+	}
+}

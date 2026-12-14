@@ -26,6 +26,7 @@ func TestStoreSaveReloadAndNormalize(t *testing.T) {
 
 	if err := s.Update(func(c *Config) {
 		c.Theme = ThemeDark
+		c.SidebarTab = SidebarSearch // legacy value normalizes to SidebarOutline
 		c.FontSize = 99   // clamp to 24
 		c.UIFontSize = 40 // clamp to 18
 		c.FontFamily = "LXGW WenKai"
@@ -35,6 +36,9 @@ func TestStoreSaveReloadAndNormalize(t *testing.T) {
 	}
 	if !notified {
 		t.Fatalf("expected OnChange callback with normalized config")
+	}
+	if s.Get().SidebarTab != SidebarOutline {
+		t.Fatalf("expected legacy SidebarSearch normalized to SidebarOutline, got %q", s.Get().SidebarTab)
 	}
 
 	reloaded, err := LoadStore(path)
@@ -448,5 +452,50 @@ func TestCollapsedProjectsAndShelfCollapsedPersistence(t *testing.T) {
 	got := reloaded.Get()
 	if !got.ShelfCollapsed || len(got.CollapsedProjects) != 2 || got.CollapsedProjects[0] != "D:/projA" || got.CollapsedProjects[1] != "D:/projB" {
 		t.Fatalf("unexpected persisted sidebar collapse state: %+v", got)
+	}
+}
+
+func TestLibraryConfigSetActiveNormalizeCloneAndPersist(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	lib1 := filepath.Join(dir, "LibraryA")
+	lib2 := filepath.Join(dir, "LibraryB")
+
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(c *Config) {
+		c.SetActiveLibrary(lib1)
+		c.SetActiveLibrary(lib2)
+		c.SetActiveLibrary(lib1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := s.Get()
+	if got.ActiveLibraryRoot() != filepath.Clean(lib1) {
+		t.Fatalf("expected ActiveLibraryRoot=%q, got %q", lib1, got.ActiveLibraryRoot())
+	}
+	if len(got.Libraries) != 2 || got.Libraries[0] != filepath.Clean(lib1) || got.Libraries[1] != filepath.Clean(lib2) {
+		t.Fatalf("unexpected Libraries order/dedup: %+v", got.Libraries)
+	}
+	if got.PrimaryWorkspaceRoot() != filepath.Clean(lib1) {
+		t.Fatalf("expected PrimaryWorkspaceRoot=%q, got %q", lib1, got.PrimaryWorkspaceRoot())
+	}
+
+	cloned := got.Clone()
+	cloned.Libraries[0] = "mutated"
+	if got.Libraries[0] == "mutated" {
+		t.Fatalf("expected Clone to deep-copy Libraries")
+	}
+
+	reloaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := reloaded.Get()
+	if rc.ActiveLibraryRoot() != filepath.Clean(lib1) || len(rc.Libraries) != 2 {
+		t.Fatalf("unexpected reloaded library config: %+v", rc)
 	}
 }

@@ -616,6 +616,8 @@ func (w *WindowController) commitPDFNoteEdit(tab *EditorTab) {
 	}
 }
 
+type pdfFilterPillMatchKey struct{}
+
 func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.Config, tab *EditorTab, edTheme *editor.Theme, drawerW float32) {
 	if tab == nil || tab.PDF == nil {
 		return
@@ -646,7 +648,8 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 	if drawerW <= 0 {
 		drawerW = 336
 	}
-	isBacklinks := w.RightDrawerTab == "backlinks"
+	isBacklinks, curTab, drawerDir := w.resolveRightDrawerDir()
+	meaningfulCount := pdfMeaningfulNoteCount(ts.Annot.Items)
 
 	drawerCol := ui.Column(c.Key("pdf-annotation-drawer")).Width(drawerW).FillHeight().Shrink(0).
 		Clip().Transition(uianim.DrawerSlideRight())
@@ -657,91 +660,14 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 	}
 	w.rightDrawerHasFocus = drawerCol.FocusWithin()
 	drawerCol.Children(func() {
-		// 1. 顶部 Segmented 胶囊切换栏（批注 | 反向链接）
+		// 1. 顶部 Bencho 图标胶囊切换栏（批注 | 反向链接）+ 类型图标筛选条与 5 色圆点
 		ui.Column(c).FillWidth().Padding(10, 12, 8, 12).Gap(8).BorderWidth(0, 0, 1, 0).BorderColor(line).DragWindow().Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Box(c.Key("pdf-ann-seg-track")).Grow(1).Radius(8).
-					Background(pillTrackBg).Border(1, line).Children(func() {
-					ui.Row(c.Key("pdf-ann-seg-pill-layer")).Absolute().Fill().Padding(2.5).Gap(2).ZIndex(-1).PassThrough().Children(func() {
-						ui.Box(c.Key("pdf-ann-pill-slot-notes")).Grow(1).FillHeight().PassThrough().Children(func() {
-							if !isBacklinks {
-								pill := ui.Box(c.Key("pdf-ann-tab-bar-notes")).Fill().PassThrough().
-									Transition(uianim.SlidingPill(annTabMatchKey{}))
-								if cfg.GlassEffect {
-									liquidglass.ApplyActivePill(pill, t.Dark, 6)
-								} else {
-									pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
-										Shadow(0, 1, 3, 0, activePillShadow)
-								}
-							}
-						})
-						ui.Box(c.Key("pdf-ann-pill-slot-bl")).Grow(1).FillHeight().PassThrough().Children(func() {
-							if isBacklinks {
-								pill := ui.Box(c.Key("pdf-ann-tab-bar-bl")).Fill().PassThrough().
-									Transition(uianim.SlidingPill(annTabMatchKey{}))
-								if cfg.GlassEffect {
-									liquidglass.ApplyActivePill(pill, t.Dark, 6)
-								} else {
-									pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
-										Shadow(0, 1, 3, 0, activePillShadow)
-								}
-							}
-						})
-					})
-					ui.Row(c.Key("pdf-ann-seg-tabs")).FillWidth().Padding(2.5).Gap(2).ZIndex(1).Children(func() {
-						notesTab := ui.Row(c.Key("pdf-ann-tab-notes")).Grow(1).Padding(4, 6).Gap(5).Radius(6).
-							Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-							Background(ui.Transparent).Transition(uianim.ColorFade())
-						if isBacklinks && notesTab.Hovered() {
-							notesTab.Background(hoverBg)
-						}
-						notesTab.Children(func() {
-							lbl := ui.Text(c, i18n.T("批注", "Notes")).FontSize(fs - 0.2).SingleLine()
-							if !isBacklinks {
-								lbl.Bold().TextColor(t.Text)
-							} else {
-								lbl.TextColor(t.TextMuted)
-							}
-							cntBg := t.Border.Alpha(0.55)
-							cntCol := t.TextMuted
-							if !isBacklinks {
-								cntBg = t.Accent.Alpha(0.14)
-								cntCol = t.Accent
-							}
-							ui.Text(c, fmt.Sprintf("%d", pdfMeaningfulNoteCount(ts.Annot.Items))).FontSize(fs - 1.5).
-								Padding(1, 5).Radius(999).Background(cntBg).TextColor(cntCol)
-						})
-						if notesTab.Clicked() {
-							w.RightDrawerTab = "notes"
-						}
-
-						blTab := ui.Row(c.Key("pdf-ann-tab-bl")).Grow(1).Padding(4, 6).Gap(5).Radius(6).
-							Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-							Background(ui.Transparent).Transition(uianim.ColorFade())
-						if !isBacklinks && blTab.Hovered() {
-							blTab.Background(hoverBg)
-						}
-						blTab.Children(func() {
-							lbl := ui.Text(c, i18n.T("反向链接", "Backlinks")).FontSize(fs - 0.2).SingleLine()
-							if isBacklinks {
-								lbl.Bold().TextColor(t.Text)
-							} else {
-								lbl.TextColor(t.TextMuted)
-							}
-							cntBg := t.Border.Alpha(0.55)
-							cntCol := t.TextMuted
-							if isBacklinks {
-								cntBg = t.Accent.Alpha(0.14)
-								cntCol = t.Accent
-							}
-							ui.Text(c, fmt.Sprintf("%d", len(w.backlinks))).FontSize(fs - 1.5).
-								Padding(1, 5).Radius(999).Background(cntBg).TextColor(cntCol)
-						})
-						if blTab.Clicked() {
-							w.RightDrawerTab = "backlinks"
-						}
-					})
-				})
+				renderRightDrawerMainTabs(
+					c, "pdf-ann", fs, cfg.GlassEffect, line, hoverBg, pillTrackBg, activePillShadow,
+					meaningfulCount, len(w.backlinks), isBacklinks,
+					func(next string) { w.RightDrawerTab = next },
+				)
 
 				ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 					if !isBacklinks && len(ts.Annot.Items) > 0 {
@@ -753,7 +679,7 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 						if expBtn.Hovered() {
 							expBtn.Background(hoverBg).TextColor(t.Text)
 						}
-						expBtn.Children(func() { ui.Icon(c, icons.Copy).FontSize(13.5) })
+						expBtn.Children(func() { ui.Icon(c, icons.BenchoShare).FontSize(14.5) })
 						if expBtn.Clicked() {
 							w.commitPDFNoteEdit(tab)
 							ts.CommitPopoverNoteEdit()
@@ -768,7 +694,7 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 					if hideBtn.Hovered() {
 						hideBtn.Background(hoverBg).TextColor(t.Text)
 					}
-					hideBtn.Children(func() { ui.Icon(c, icons.EyeOff).FontSize(14) })
+					hideBtn.Children(func() { ui.Icon(c, icons.BenchoEyeOff).FontSize(14.5) })
 					if hideBtn.Clicked() {
 						w.commitPDFNoteEdit(tab)
 						ts.CommitPopoverNoteEdit()
@@ -781,7 +707,7 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 					if closeBtn.Hovered() {
 						closeBtn.Background(hoverBg).TextColor(t.Text)
 					}
-					closeBtn.Children(func() { ui.Icon(c, icons.Close).FontSize(13.5) })
+					closeBtn.Children(func() { ui.Icon(c, icons.BenchoX).FontSize(14.5) })
 					if closeBtn.Clicked() {
 						w.commitPDFNoteEdit(tab)
 						w.AnnotationPanelOpen = false
@@ -791,260 +717,230 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 
 			if !isBacklinks {
 				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-					filters := []struct{ id, lbl string }{
-						{"", i18n.T("全部", "All")},
-						{"markup", i18n.T("标记", "Markup")},
-						{"object", i18n.T("框选/便签", "Clip/Pin")},
-						{"ink", i18n.T("手写", "Ink")},
-					}
-					for _, fl := range filters {
-						f := fl
-						active := w.pdfFilterKind == f.id
-						b := ui.Button(c.Key("pdf-flt-"+f.id), f.lbl).KeepFocus().FontSize(fs - 0.5).Padding(3, 7).Radius(6).
-							Cursor(ui.CursorPointer).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-						if active {
-							b.Background(t.Accent.Alpha(0.13)).TextColor(t.Accent).Bold()
-						} else if b.Hovered() {
-							b.Background(hoverBg).TextColor(t.Text)
-						}
-						if b.Clicked() {
-							w.pdfFilterKind = f.id
-						}
-					}
+					renderDrawerIconFilterBar(
+						c, "pdf-flt", pdfFilterPillMatchKey{}, cfg.GlassEffect, line, hoverBg, pillTrackBg, activePillShadow,
+						[]drawerFilterIcon{
+							{"", i18n.T("全部", "All"), i18n.T("全部批注", "All Annotations"), icons.BenchoLayers},
+							{"markup", i18n.T("标记", "Markup"), i18n.T("文本标记", "Text Markup"), icons.PDFMarkup},
+							{"object", i18n.T("框选/便签", "Clip/Pin"), i18n.T("框选 / 便签 / 自由文本", "Clip / Pin / FreeText"), icons.BenchoSquareDashed},
+							{"ink", i18n.T("手写", "Ink"), i18n.T("手写与图形", "Ink & Shapes"), icons.BenchoPenLine},
+						},
+						w.pdfFilterKind,
+						func(id string) { w.pdfFilterKind = id },
+					)
 					ui.Spacer(c)
-					for _, cn := range pdfannot.AllColors {
-						colName := cn
-						active := w.NoteFilterColor == colName
-						cLbl := annotbar.ColorLabel(colName)
-						cb := ui.Button(c.Key("pdf-cflt-"+colName), "").KeepFocus().
-							Label(i18n.Tf("按%s筛选", "Filter by %s", cLbl)).Tooltip(i18n.Tf("按%s筛选", "Filter by %s", cLbl)).
-							Size(20, 20).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
-							Border(0, ui.Transparent).Background(ui.Transparent)
-						cb.Children(func() {
-							sz := float32(10)
-							bdrW := float32(0)
-							bdrCol := ui.Transparent
-							if active {
-								sz = 12
-								bdrW = 1.5
-								bdrCol = t.Text
-							} else if cb.Hovered() {
-								sz = 11.5
-							}
-							ui.Box(c).Size(sz, sz).Radius(999).Background(pdfview.HighlightAccentColor(colName)).Border(bdrW, bdrCol)
-						})
-						if cb.Clicked() {
-							if w.NoteFilterColor == colName {
-								w.NoteFilterColor = ""
-							} else {
-								w.NoteFilterColor = colName
-							}
-						}
-					}
+					renderDrawerColorFilterDots(c, "pdf-cflt-", pdfannot.AllColors, &w.NoteFilterColor, pdfview.HighlightAccentColor, annotbar.ColorLabel)
 				})
 			}
 		})
 
-		if isBacklinks {
-			if len(w.backlinks) == 0 {
-				ui.Column(c).Grow(1).FillWidth().Center().Padding(28).Gap(8).Children(func() {
-					ui.Icon(c, icons.Link).FontSize(22).TextColor(faintText.Alpha(0.55))
-					ui.Text(c, i18n.T("暂无反向链接", "No Backlinks")).FontSize(fs + 0.5).TextColor(t.TextMuted)
-					ui.Text(c, i18n.T("在 Markdown 笔记中点击「引用到笔记」或写入 [[PDF文件名]] 后，将自动显示关联关系。", "Notes referencing this PDF will appear here.")).
-						FontSize(fs - 1).TextColor(faintText).TextAlign(ui.Center).LineHeight(1.6)
-				})
-				return
-			}
-			ui.Scroll(c.Key("pdf-bl-scroll")).Grow(1).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Children(func() {
-					for i, item := range w.backlinks {
-						m := item
-						row := ui.Column(c.Key(fmt.Sprintf("pdf-bl-%d", i))).FillWidth().Padding(10, 14).Gap(4).
-							BorderWidth(0, 0, 1, 0).BorderColor(line).Cursor(ui.CursorPointer)
-						if row.Hovered() {
-							row.Background(hoverBg)
+		ui.Box(c.Key("pdf-ann-drawer-stage")).Grow(1).FillWidth().Clip().
+			ChildExit(uianim.TabSlideXExit(drawerDir)).Children(func() {
+			ui.Column(c.Key("pdf-ann-pane-" + curTab)).Absolute().Fill().
+				Transition(uianim.TabSlideX(drawerDir)).Children(func() {
+				if isBacklinks {
+					if len(w.backlinks) == 0 {
+						renderDrawerEmptyState(c, icons.BenchoLink, i18n.T("暂无反向链接", "No Backlinks"), fs, faintText)
+						return
+					}
+					renderDrawerBacklinksList(c, "pdf-bl-scroll", "pdf-bl", fs, line, hoverBg, faintText, w.backlinks, w.jumpToBacklinkMatch)
+					return
+				}
+
+				// 过滤并排序 PDF 批注列表（默认“全部”隐藏无文字评注的纯手写笔迹，避免一次书写刷屏）
+				var filtered []pdfannot.Annotation
+				for _, it := range ts.Annot.Items {
+					if w.NoteFilterColor != "" && pdfannot.NormalizeColor(it.Color) != w.NoteFilterColor {
+						continue
+					}
+					switch w.pdfFilterKind {
+					case "markup":
+						if it.Type != pdfannot.AnnHighlight {
+							continue
 						}
-						row.Children(func() {
-							ui.Text(c, m.RelPath).FontSize(fs - 0.2).Bold().TextColor(t.Accent).SingleLine()
-							ui.Text(c, strings.TrimSpace(m.LineText)).FontSize(fs - 0.8).TextColor(t.TextMuted).SingleLine()
-						})
-						if row.Clicked() {
-							w.jumpToBacklinkMatch(m)
+					case "object":
+						if it.Type != pdfannot.AnnArea && it.Type != pdfannot.AnnPin && it.Type != pdfannot.AnnFreeText {
+							continue
+						}
+					case "ink":
+						if it.Type != pdfannot.AnnInk && it.Type != pdfannot.AnnShape {
+							continue
+						}
+					default:
+						if it.Type == pdfannot.AnnInk && strings.TrimSpace(it.Body) == "" {
+							continue
 						}
 					}
-				})
-			})
-			return
-		}
-
-		// 过滤并排序 PDF 批注列表（默认“全部”隐藏无文字评注的纯手写笔迹，避免一次书写刷屏）
-		var filtered []pdfannot.Annotation
-		for _, it := range ts.Annot.Items {
-			if w.NoteFilterColor != "" && pdfannot.NormalizeColor(it.Color) != w.NoteFilterColor {
-				continue
-			}
-			switch w.pdfFilterKind {
-			case "markup":
-				if it.Type != pdfannot.AnnHighlight {
-					continue
+					filtered = append(filtered, it)
 				}
-			case "object":
-				if it.Type != pdfannot.AnnArea && it.Type != pdfannot.AnnPin && it.Type != pdfannot.AnnFreeText {
-					continue
+				pageOrder := make(map[string]int, len(ts.Annot.PageEdits))
+				for i, op := range ts.Annot.PageEdits {
+					pageOrder[op.PageUID] = i
 				}
-			case "ink":
-				if it.Type != pdfannot.AnnInk && it.Type != pdfannot.AnnShape {
-					continue
+				pdfannot.SortItems(filtered, pageOrder)
+
+				if len(filtered) == 0 {
+					renderDrawerEmptyState(c, icons.BenchoMessage, i18n.T("暂无 PDF 批注", "No PDF Annotations"), fs, faintText)
+					return
 				}
-			default:
-				if it.Type == pdfannot.AnnInk && strings.TrimSpace(it.Body) == "" {
-					continue
-				}
-			}
-			filtered = append(filtered, it)
-		}
-		pageOrder := make(map[string]int, len(ts.Annot.PageEdits))
-		for i, op := range ts.Annot.PageEdits {
-			pageOrder[op.PageUID] = i
-		}
-		pdfannot.SortItems(filtered, pageOrder)
 
-		if len(filtered) == 0 {
-			ui.Column(c).Grow(1).FillWidth().Center().Padding(28).Gap(8).Children(func() {
-				ui.Icon(c, icons.Comment).FontSize(22).TextColor(faintText.Alpha(0.55))
-				ui.Text(c, i18n.T("暂无 PDF 批注", "No PDF Annotations")).FontSize(fs + 0.5).TextColor(t.TextMuted)
-				ui.Text(c, i18n.T("划选文本即可高亮或加注，\n也可使用手写笔、框选、便签与自由文本。", "Select text to highlight or annotate,\nor use pen, area clip, pin, and free text.")).
-					FontSize(fs - 1).TextColor(faintText).TextAlign(ui.Center).LineHeight(1.6)
-			})
-			return
-		}
+				ui.Scroll(c.Key("pdf-ann-list-scroll")).Grow(1).FillWidth().Children(func() {
+					ui.Column(c).FillWidth().Children(func() {
+						for _, item := range filtered {
+							it := item
+							accent := pdfview.HighlightAccentColor(it.Color)
+							active := ts.ActiveAnnID == it.ID
+							editing := w.pdfEditingAnnID == it.ID && w.pdfNoteEditor != nil
+							pgNum := ts.PageIndexOfUID(it.PageUID) + 1
 
-		ui.Scroll(c.Key("pdf-ann-list-scroll")).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Children(func() {
-				for _, item := range filtered {
-					it := item
-					accent := pdfview.HighlightAccentColor(it.Color)
-					active := ts.ActiveAnnID == it.ID
-					editing := w.pdfEditingAnnID == it.ID && w.pdfNoteEditor != nil
-					pgNum := ts.PageIndexOfUID(it.PageUID) + 1
-
-					card := ui.Row(c.Key("pdf-ann-card-"+it.ID)).FillWidth().AlignItems(ui.Stretch).
-						BorderWidth(0, 0, 1, 0).BorderColor(line)
-					if active || editing {
-						if cfg.GlassEffect {
-							card.Background(liquidglass.FillStrong(t.Dark))
-						} else {
-							card.Background(t.Background)
-						}
-					} else if card.Hovered() {
-						card.Background(hoverBg)
-					}
-					if editing && !w.pdfNoteNeedFocus && card.PressedOutside() {
-						w.commitPDFNoteEdit(tab)
-						editing = false
-						for _, cur := range ts.Annot.Items {
-							if cur.ID == it.ID {
-								it.Body = cur.Body
-								break
-							}
-						}
-					}
-
-					card.Children(func() {
-						barCol := ui.Transparent
-						if active || editing {
-							barCol = accent
-						}
-						ui.Box(c).Width(2.5).FillHeight().Background(barCol)
-
-						ui.Column(c).Grow(1).MinWidth(0).Padding(11, 13, 11, 12).Gap(5).Children(func() {
-							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-								dotBtn := ui.Button(c.Key("pdf-dot-"+it.ID), "").KeepFocus().
-									Label(i18n.T("切换批注颜色", "Cycle Annotation Color")).Tooltip(i18n.T("点击切换高亮颜色", "Click to cycle color")).
-									Size(16, 16).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
-									Border(0, ui.Transparent).Background(ui.Transparent)
-								dotBtn.Children(func() { ui.Box(c).Size(8.5, 8.5).Radius(999).Background(accent) })
-								if dotBtn.Clicked() {
-									nextColor := pdfannot.AllColors[0]
-									for idx, cn := range pdfannot.AllColors {
-										if cn == pdfannot.NormalizeColor(it.Color) {
-											nextColor = pdfannot.AllColors[(idx+1)%len(pdfannot.AllColors)]
-											break
-										}
-									}
-									ts.SetAnnotationColor(it.ID, nextColor)
-								}
-
-								badgeBg := t.Surface
+							card := ui.Row(c.Key("pdf-ann-card-"+it.ID)).FillWidth().AlignItems(ui.Stretch).
+								BorderWidth(0, 0, 1, 0).BorderColor(line)
+							cardHovered := card.Hovered()
+							if active || editing {
 								if cfg.GlassEffect {
-									badgeBg = liquidglass.FillSubtle(t.Dark)
+									card.Background(liquidglass.FillStrong(t.Dark))
+								} else {
+									card.Background(t.Background)
 								}
-								ui.Text(c, pdfAnnTypeName(it)).FontSize(fs - 1.2).Padding(1, 5).Radius(4).
-									Background(badgeBg).TextColor(t.TextMuted)
-								ui.Text(c, fmt.Sprintf("p.%d", pgNum)).FontSize(fs - 1).Bold().TextColor(t.Accent)
-								ui.Spacer(c)
+							} else if cardHovered {
+								card.Background(hoverBg)
+							}
+							if editing && !w.pdfNoteNeedFocus && card.PressedOutside() {
+								w.commitPDFNoteEdit(tab)
+								editing = false
+								for _, cur := range ts.Annot.Items {
+									if cur.ID == it.ID {
+										it.Body = cur.Body
+										break
+									}
+								}
+							}
 
-								qBtn := ui.Button(c.Key("pdf-card-q-"+it.ID), "").KeepFocus().
-									Label(i18n.T("引用到笔记", "Quote to Notes")).Tooltip(i18n.T("引用到笔记", "Quote to Notes")).
-									Size(22, 22).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
-									Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-								if qBtn.Hovered() {
-									qBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
+							card.Children(func() {
+								barCol := ui.Transparent
+								if active || editing {
+									barCol = accent
 								}
-								qBtn.Children(func() { ui.Icon(c, icons.QuoteToNote).FontSize(13) })
-								if qBtn.Clicked() {
-									w.commitPDFNoteEdit(tab)
-									ts.CommitPopoverNoteEdit()
-									body := it.Body
-									for _, cur := range ts.Annot.Items {
-										if cur.ID == it.ID {
-											body = cur.Body
-											break
+								ui.Box(c).Width(2.5).Background(barCol).Shrink(0)
+
+								ui.Column(c).Grow(1).MinWidth(0).Padding(11, 13, 11, 12).Gap(5).Children(func() {
+									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Height(20).Children(func() {
+										dotBtn := ui.Button(c.Key("pdf-dot-"+it.ID), "").KeepFocus().
+											Label(i18n.T("切换批注颜色", "Cycle Annotation Color")).Tooltip(i18n.T("点击切换高亮颜色", "Click to cycle color")).
+											Size(16, 16).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
+											Border(0, ui.Transparent).Background(ui.Transparent)
+										dotBtn.Children(func() { ui.Box(c).Size(8.5, 8.5).Radius(999).Background(accent) })
+										if dotBtn.Clicked() {
+											nextColor := pdfannot.AllColors[0]
+											for idx, cn := range pdfannot.AllColors {
+												if cn == pdfannot.NormalizeColor(it.Color) {
+													nextColor = pdfannot.AllColors[(idx+1)%len(pdfannot.AllColors)]
+													break
+												}
+											}
+											ts.SetAnnotationColor(it.ID, nextColor)
 										}
-									}
-									w.QuotePDFToMarkdown(ts.Path, pgNum, it.Quote, body)
-								}
 
-								dBtn := ui.Button(c.Key("pdf-card-d-"+it.ID), "").KeepFocus().
-									Label(i18n.T("删除", "Delete")).Tooltip(i18n.T("删除批注", "Delete")).
-									Size(22, 22).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
-									Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-								if dBtn.Hovered() {
-									dBtn.Background(t.Danger.Alpha(0.14)).TextColor(t.Danger)
-								}
-								dBtn.Children(func() { ui.Icon(c, icons.Trash).FontSize(13) })
-								if dBtn.Clicked() {
-									if w.pdfEditingAnnID == it.ID {
-										w.pdfEditingAnnID = ""
-										w.pdfNoteEditor = nil
-									}
-									ts.DeleteAnnotation(it.ID)
-								}
-							})
+										typeLabel := pdfAnnTypeName(it)
+										ui.Box(c).Size(16, 16).Center().Label(typeLabel).Tooltip(typeLabel).Children(func() {
+											ui.Icon(c, pdfAnnTypeIcon(it)).FontSize(fs - 0.5).TextColor(t.TextMuted)
+										})
+										ui.Text(c, fmt.Sprintf("p.%d", pgNum)).FontSize(fs - 1).Bold().TextColor(t.Accent)
+										ui.Spacer(c)
 
-							if q := strings.Join(strings.Fields(it.Quote), " "); q != "" {
-								if r := []rune(q); len(r) > 160 {
-									q = string(r[:160]) + "…"
-								}
-								ui.Row(c).FillWidth().Padding(2, 0, 2, 8).BorderWidth(0, 0, 0, 2).BorderColor(accent).Children(func() {
-									ui.Text(c, q).FontSize(fs - 0.8).TextColor(t.TextMuted).LineHeight(1.45).Grow(1).MinWidth(0)
+										if cardHovered || active || editing {
+											qBtn := ui.Button(c.Key("pdf-card-q-"+it.ID), "").KeepFocus().
+												Label(i18n.T("引用到笔记", "Quote to Notes")).Tooltip(i18n.T("引用到笔记", "Quote to Notes")).
+												Size(22, 22).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
+												Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+											if qBtn.Hovered() {
+												qBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
+											}
+											qBtn.Children(func() { ui.Icon(c, icons.QuoteToNote).FontSize(13) })
+											if qBtn.Clicked() {
+												w.commitPDFNoteEdit(tab)
+												ts.CommitPopoverNoteEdit()
+												body := it.Body
+												for _, cur := range ts.Annot.Items {
+													if cur.ID == it.ID {
+														body = cur.Body
+														break
+													}
+												}
+												w.QuotePDFToMarkdown(ts.Path, pgNum, it.Quote, body)
+											}
+
+											dBtn := ui.Button(c.Key("pdf-card-d-"+it.ID), "").KeepFocus().
+												Label(i18n.T("删除", "Delete")).Tooltip(i18n.T("删除批注", "Delete")).
+												Size(22, 22).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
+												Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+											if dBtn.Hovered() {
+												dBtn.Background(t.Danger.Alpha(0.14)).TextColor(t.Danger)
+											}
+											dBtn.Children(func() { ui.Icon(c, icons.BenchoTrash).FontSize(13) })
+											if dBtn.Clicked() {
+												if w.pdfEditingAnnID == it.ID {
+													w.pdfEditingAnnID = ""
+													w.pdfNoteEditor = nil
+												}
+												ts.DeleteAnnotation(it.ID)
+											}
+										}
+									})
+
+									if q := strings.Join(strings.Fields(it.Quote), " "); q != "" {
+										if r := []rune(q); len(r) > 160 {
+											q = string(r[:160]) + "…"
+										}
+										ui.Row(c).FillWidth().Padding(2, 0, 2, 8).BorderWidth(0, 0, 0, 2).BorderColor(accent).Children(func() {
+											ui.Text(c, q).FontSize(fs - 0.8).TextColor(t.TextMuted).LineHeight(1.45).Grow(1).MinWidth(0)
+										})
+									}
+
+									edBg := t.Surface
+									if cfg.GlassEffect {
+										edBg = liquidglass.FillSubtle(t.Dark)
+									}
+									w.renderNoteBody(c, w.pdfNoteView(tab, it, editing, w.pdfNoteRenderOpts(cfg, ts.Path, fs+0.5), edTheme, edBg), fs, line, hoverBg, faintText)
 								})
+							})
+							if card.Clicked() && !editing && w.pdfEditingAnnID != it.ID {
+								ts.FlashAnnotation(it.ID)
 							}
-
-							edBg := t.Surface
-							if cfg.GlassEffect {
-								edBg = liquidglass.FillSubtle(t.Dark)
-							}
-							w.renderNoteBody(c, w.pdfNoteView(tab, it, editing, w.pdfNoteRenderOpts(cfg, ts.Path, fs+0.5), edTheme, edBg), fs, line, hoverBg, faintText)
-						})
+						}
 					})
-					if card.Clicked() && !editing && w.pdfEditingAnnID != it.ID {
-						ts.FlashAnnotation(it.ID)
-					}
-				}
+				})
 			})
 		})
 	})
+}
+
+func pdfAnnTypeIcon(it pdfannot.Annotation) *ui.SVG {
+	switch it.Type {
+	case pdfannot.AnnHighlight:
+		switch it.Style {
+		case pdfannot.StyleUnderline:
+			return icons.TextUnderline
+		case pdfannot.StyleWavy:
+			return icons.TextWavy
+		case pdfannot.StyleStrike:
+			return icons.TextStrike
+		default:
+			return icons.PDFMarkup
+		}
+	case pdfannot.AnnArea:
+		return icons.BenchoSquareDashed
+	case pdfannot.AnnPin:
+		return icons.PDFPin
+	case pdfannot.AnnInk:
+		return icons.BenchoPenLine
+	case pdfannot.AnnShape:
+		return icons.PDFShape
+	case pdfannot.AnnFreeText:
+		return icons.PDFText
+	default:
+		return icons.BenchoMessage
+	}
 }
 
 func pdfMeaningfulNoteCount(items []pdfannot.Annotation) int {

@@ -59,6 +59,8 @@ func main() {
 		})
 		cfg = store.Get()
 	}
+	app.EnsureInitialLibrary(store, config.DefaultLibraryPath())
+	cfg = store.Get()
 	i18n.Set(string(cfg.Language))
 	themes.LoadCustomThemeByID(string(cfg.Theme), "")
 
@@ -176,13 +178,13 @@ func main() {
 
 	// 7. 监听单实例二次启动与操作系统 OpenFile 事件：全部在当前同一窗口内原地切换
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
-		f, d, _ := parseSecondInstanceArgs(args, workingDir)
+		f, d, isExplicitFile := parseSecondInstanceArgs(args, workingDir)
 		if mainWin == nil {
 			return
 		}
 		mainWin.Update(func() {
 			if f != "" || d != "" {
-				ctrl.HandleExternalLaunch(f, d)
+				ctrl.HandleExternalLaunchWithMode(f, d, isExplicitFile)
 			} else {
 				mainWin.Show()
 				mainWin.Focus()
@@ -191,12 +193,12 @@ func main() {
 	})
 
 	mygo.App.OnOpenFile(func(path string) {
-		f, d, _ := parseLaunchArgs([]string{path})
+		f, d, isExplicitFile := parseLaunchArgs([]string{path})
 		if mainWin == nil {
 			return
 		}
 		mainWin.Update(func() {
-			ctrl.HandleExternalLaunch(f, d)
+			ctrl.HandleExternalLaunchWithMode(f, d, isExplicitFile)
 		})
 	})
 

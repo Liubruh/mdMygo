@@ -9,6 +9,15 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func assertAccessNames(t *testing.T, tester *ui.Tester, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		if _, ok := tester.Access(n); !ok {
+			t.Fatalf("expected accessible element %q, texts=%v", n, tester.Texts())
+		}
+	}
+}
+
 func TestAppLanguageSwitchSettingsAndPalette(t *testing.T) {
 	defer i18n.Set(string(config.LangZH))
 
@@ -16,12 +25,13 @@ func TestAppLanguageSwitchSettingsAndPalette(t *testing.T) {
 	tester := ui.NewTester(ctrl.View, 1180, 780)
 	tester.Frame()
 
-	// 1. 默认简体中文界面
+	// 1. 默认简体中文界面（侧边栏主标签为纯图标 + 本地化无障碍名）
 	if got := store.Get().Language; got != config.LangZH {
 		t.Fatalf("expected default language %q, got %q", config.LangZH, got)
 	}
-	if !tester.HasText("大纲") || !tester.HasText("文件") || !tester.HasText("搜索") {
-		t.Fatalf("expected Chinese sidebar tabs by default")
+	assertAccessNames(t, tester, "大纲", "文件")
+	if _, ok := tester.AccessByRole(ui.RoleTab, "搜索"); ok {
+		t.Fatalf("expected 搜索 tab removed from sidebar")
 	}
 
 	// 2. 通过 Ctrl+, 打开可视化设置画面，点击 English 切换界面语言
@@ -45,11 +55,12 @@ func TestAppLanguageSwitchSettingsAndPalette(t *testing.T) {
 		t.Fatalf("expected Settings view to switch to English immediately")
 	}
 
-	// 关闭设置画面，验证主界面侧边栏、状态栏与命令面板全部切换为英文
+	// 关闭设置画面，验证主界面侧边栏图标标签名切换为英文
 	ctrl.Settings.Close()
 	tester.Frame()
-	if !tester.HasText("Outline") || !tester.HasText("Files") || !tester.HasText("Search") {
-		t.Fatalf("expected sidebar tabs to render in English")
+	assertAccessNames(t, tester, "Outline", "Files")
+	if _, ok := tester.AccessByRole(ui.RoleTab, "Search"); ok {
+		t.Fatalf("expected Search tab removed from sidebar")
 	}
 
 	// 3. 验证命令面板（Ctrl+Shift+P）英文文案与「Switch Interface Language」二级钻取切回中文
@@ -77,7 +88,5 @@ func TestAppLanguageSwitchSettingsAndPalette(t *testing.T) {
 	if got := store.Get().Language; got != config.LangZH {
 		t.Fatalf("expected language to switch back to %q, got %q", config.LangZH, got)
 	}
-	if !tester.HasText("大纲") || !tester.HasText("文件") || !tester.HasText("搜索") {
-		t.Fatalf("expected sidebar tabs to return to Chinese")
-	}
+	assertAccessNames(t, tester, "大纲", "文件")
 }

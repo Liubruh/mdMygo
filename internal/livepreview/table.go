@@ -4,13 +4,15 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
+	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/themes"
+	"github.com/Liubruh/mdMygo/internal/uianim"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -49,6 +51,15 @@ func editableToCellMarkdown(s string) string {
 func splitCellVisualLines(s string) []string {
 	norm := cellMarkdownToEditable(s)
 	return strings.Split(norm, "\n")
+}
+
+func cellHasInlineMath(text string) bool {
+	for _, ln := range splitCellVisualLines(text) {
+		if len(findInlineMathSpans(ln)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseTable 将连续的 GFM 表格行解析为结构化 TableData。
@@ -242,24 +253,156 @@ func (td *TableData) InsertColAfter(col int) {
 	td.InsertColAt(pos, label)
 }
 
-// SortByCol 按指定列内容对数据行稳定排序。
+func parseTableSortNumber(s string) (float64, bool) {
+	t := strings.TrimSpace(s)
+	if t == "" || strings.ContainsRune(t, '_') {
+		return 0, false
+	}
+	neg := false
+	if strings.HasPrefix(t, "-") {
+		neg = true
+		t = strings.TrimSpace(t[1:])
+	} else if strings.HasPrefix(t, "+") {
+		t = strings.TrimSpace(t[1:])
+	}
+	for _, p := range []string{"$", "€", "£", "¥"} {
+		t = strings.TrimPrefix(t, p)
+	}
+	t = strings.TrimSpace(strings.TrimSuffix(t, "%"))
+	t = strings.ReplaceAll(t, ",", "")
+	if t == "" || strings.HasPrefix(t, "-") || strings.HasPrefix(t, "+") {
+		return 0, false
+	}
+	if neg {
+		t = "-" + t
+	}
+	v, err := strconv.ParseFloat(t, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+func moveSliceElem[T any](s []T, from, to int) {
+	if from < 0 || from >= len(s) || to < 0 || to >= len(s) || from == to {
+		return
+	}
+	v := s[from]
+	if from < to {
+		copy(s[from:to], s[from+1:to+1])
+	} else {
+		copy(s[to+1:from+1], s[to:from])
+	}
+	s[to] = v
+}
+
+// SortByCol 按指定列内容对数据行稳定排序（数字/货币/百分比优先按数值大小比较，其余按大小写不敏感字典序）。
 func (td *TableData) SortByCol(col int, asc bool) {
 	if col < 0 || col >= len(td.Headers) || len(td.Rows) <= 1 {
 		return
 	}
 	sort.SliceStable(td.Rows, func(i, j int) bool {
-		a, b := "", ""
+		rawA, rawB := "", ""
 		if col < len(td.Rows[i]) {
-			a = strings.ToLower(strings.TrimSpace(td.Rows[i][col]))
+			rawA = td.Rows[i][col]
 		}
 		if col < len(td.Rows[j]) {
-			b = strings.ToLower(strings.TrimSpace(td.Rows[j][col]))
+			rawB = td.Rows[j][col]
 		}
+		na, okA := parseTableSortNumber(rawA)
+		nb, okB := parseTableSortNumber(rawB)
+		if okA && okB {
+			if na != nb {
+				if asc {
+					return na < nb
+				}
+				return na > nb
+			}
+			return false
+		}
+		if okA != okB {
+			return okA
+		}
+		a := strings.ToLower(strings.TrimSpace(rawA))
+		b := strings.ToLower(strings.TrimSpace(rawB))
 		if asc {
 			return a < b
 		}
 		return a > b
 	})
+}
+
+// MoveCol 将列从 from 移动到 to（同步表头、对齐方式及所有数据行）。
+func (td *TableData) MoveCol(from, to int) bool {
+	cols := len(td.Headers)
+	if from < 0 || from >= cols || to < 0 || to >= cols || from == to {
+		return false
+	}
+	moveSliceElem(td.Headers, from, to)
+	if len(td.Aligns) == cols {
+		moveSliceElem(td.Aligns, from, to)
+	}
+	for i := range td.Rows {
+		if len(td.Rows[i]) < cols {
+			td.Rows[i] = padRow(td.Rows[i], cols)
+		}
+		moveSliceElem(td.Rows[i], from, to)
+	}
+	return true
+}
+
+// MoveRow 将数据行从 from 移动到 to。
+func (td *TableData) MoveRow(from, to int) bool {
+	if from < 0 || from >= len(td.Rows) || to < 0 || to >= len(td.Rows) || from == to {
+		return false
+	}
+	moveSliceElem(td.Rows, from, to)
+	return true
+}
+
+// DuplicateRow 复制指定数据行并插入到其正下方。
+func (td *TableData) DuplicateRow(idx int) bool {
+	if idx < 0 || idx >= len(td.Rows) {
+		return false
+	}
+	dup := append([]string(nil), td.Rows[idx]...)
+	pos := idx + 1
+	td.Rows = append(td.Rows, nil)
+	copy(td.Rows[pos+1:], td.Rows[pos:])
+	td.Rows[pos] = dup
+	return true
+}
+
+// CopyColText 返回指定整列文本（包含表头与各数据行，按换行符分隔）。
+func (td TableData) CopyColText(col int) string {
+	if col < 0 || col >= len(td.Headers) {
+		return ""
+	}
+	out := make([]string, 0, 1+len(td.Rows))
+	out = append(out, strings.ReplaceAll(cellMarkdownToEditable(td.Headers[col]), "\n", " "))
+	for _, row := range td.Rows {
+		val := ""
+		if col < len(row) {
+			val = strings.ReplaceAll(cellMarkdownToEditable(row[col]), "\n", " ")
+		}
+		out = append(out, val)
+	}
+	return strings.Join(out, "\n")
+}
+
+// CopyRowText 返回指定数据行的 Tab 分隔文本（TSV），便于粘贴到表格或电子表格工具。
+func (td TableData) CopyRowText(row int) string {
+	if row < 0 || row >= len(td.Rows) {
+		return ""
+	}
+	cols := len(td.Headers)
+	out := make([]string, cols)
+	for j := 0; j < cols; j++ {
+		if j < len(td.Rows[row]) {
+			out[j] = strings.ReplaceAll(cellMarkdownToEditable(td.Rows[row][j]), "\n", " ")
+		}
+	}
+	return strings.Join(out, "\t")
 }
 
 // FormatTableAligned 将 TableData 格式化为按列宽对齐的标准 GFM Markdown 表格源码。
@@ -506,14 +649,196 @@ func alignToUI(a TableAlign) ui.Align {
 }
 
 
+func clampFloat32(v, lo, hi float32) float32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func tableLayoutSignature(td TableData, fontFamily string, cellFont float32) string {
+	var sb strings.Builder
+	sb.WriteString(fontFamily)
+	sb.WriteByte('|')
+	sb.WriteString(strconv.FormatFloat(float64(cellFont), 'f', 2, 32))
+	for _, h := range td.Headers {
+		sb.WriteByte('\x00')
+		sb.WriteString(h)
+	}
+	for _, r := range td.Rows {
+		sb.WriteByte('\x01')
+		for _, cell := range r {
+			sb.WriteByte('\x00')
+			sb.WriteString(cell)
+		}
+	}
+	return sb.String()
+}
+
+func measureTableCellSingleLineW(c *ui.Context, text, fontFamily string, fontSize float32, bold bool) float32 {
+	visLines := splitCellVisualLines(text)
+	maxW := float32(0)
+	for _, ln := range visLines {
+		if strings.TrimSpace(ln) == "" {
+			continue
+		}
+		spans, _ := buildInlineRichSpans(ln, inlineRichOpts{
+			FontFamily:            fontFamily,
+			FontSize:              fontSize,
+			BoldBase:              bold,
+			MatchEditorInlineCode: true,
+		})
+		for i := range spans {
+			if spans[i].Font == "" && fontFamily != "" {
+				spans[i].Font = fontFamily
+			}
+			if spans[i].Size <= 0 {
+				spans[i].Size = fontSize
+			}
+		}
+		var w float32
+		if c != nil && len(spans) > 0 {
+			w, _ = c.MeasureText(0, spans...)
+		}
+		if w <= 0 {
+			units := float32(0)
+			for _, r := range ln {
+				if r >= 0x1100 && ((r <= 0x115f) || (r >= 0x2e80 && r <= 0xa4cf) || (r >= 0xac00 && r <= 0xd7a3) || (r >= 0xf900 && r <= 0xfaff) || (r >= 0xfe10 && r <= 0xfe6f) || (r >= 0xff00 && r <= 0xff60)) {
+					units += 2
+				} else if r >= ' ' {
+					units += 1
+				}
+			}
+			w = units * fontSize * 0.58
+			if bold {
+				w *= 1.06
+			}
+		}
+		if w > maxW {
+			maxW = w
+		}
+	}
+	return maxW
+}
+
+func resolveTableColumnWidths(c *ui.Context, td TableData, availW float32, fontFamily string, cellFont, padH float32, lay *TableLayout, bufVer uint64, lineIdx int) (colWidths []float32, fitWidths []float32) {
+	cols := len(td.Headers)
+	if cols == 0 {
+		return nil, nil
+	}
+	var sig string
+	if bufVer > 0 {
+		sig = fmt.Sprintf("v:%d:%d:%s:%.2f:%.1f", bufVer, lineIdx, fontFamily, cellFont, padH)
+	} else {
+		sig = tableLayoutSignature(td, fontFamily, cellFont)
+	}
+	var rawW, fitW []float32
+	if lay != nil && lay.autoSig == sig && len(lay.autoRawWidths) == cols && len(lay.autoFitWidths) == cols {
+		rawW = lay.autoRawWidths
+		fitW = lay.autoFitWidths
+	} else {
+		rawW = make([]float32, cols)
+		fitW = make([]float32, cols)
+		extraPad := padH*2 + 8
+		for j := 0; j < cols; j++ {
+			maxW := measureTableCellSingleLineW(c, td.Headers[j], fontFamily, cellFont, true) + extraPad
+			for _, row := range td.Rows {
+				if j < len(row) {
+					if cw := measureTableCellSingleLineW(c, row[j], fontFamily, cellFont, false) + extraPad; cw > maxW {
+						maxW = cw
+					}
+				}
+			}
+			if maxW < 60 {
+				maxW = 60
+			}
+			rawW[j] = float32(math.Ceil(float64(maxW)))
+			fitW[j] = clampFloat32(rawW[j], 60, 560)
+		}
+		if lay != nil {
+			lay.autoRawWidths = rawW
+			lay.autoFitWidths = fitW
+			lay.autoSig = sig
+		}
+	}
+
+	sumRaw := float32(0)
+	for _, w := range rawW {
+		sumRaw += w
+	}
+	autoW := make([]float32, cols)
+	if sumRaw <= availW {
+		copy(autoW, rawW)
+	} else {
+		maxAuto := clampFloat32(availW*0.44, 200, 320)
+		sumCapped := float32(0)
+		sumExcess := float32(0)
+		for j := 0; j < cols; j++ {
+			cw := rawW[j]
+			if cw > maxAuto {
+				cw = maxAuto
+				sumExcess += rawW[j] - maxAuto
+			}
+			autoW[j] = cw
+			sumCapped += cw
+		}
+		if sumCapped < availW && sumExcess > 0 {
+			slack := availW - sumCapped
+			for j := 0; j < cols; j++ {
+				if rawW[j] > autoW[j] {
+					extra := slack * (rawW[j] - autoW[j]) / sumExcess
+					if autoW[j]+extra > rawW[j] {
+						autoW[j] = rawW[j]
+					} else {
+						autoW[j] += extra
+					}
+				}
+			}
+		}
+	}
+
+	colWidths = make([]float32, cols)
+	for j := 0; j < cols; j++ {
+		if lay != nil && j < len(lay.ColWidths) && lay.ColWidths[j] > 0 {
+			colWidths[j] = lay.ColWidths[j]
+		} else {
+			colWidths[j] = autoW[j]
+		}
+	}
+	return colWidths, fitW
+}
+
+func drawPillDots(p *ui.Painter, r ui.Rect, vertical bool, col ui.Color) {
+	if col.A == 0 {
+		return
+	}
+	const dotSize = float32(2.2)
+	const pitch = float32(4.2)
+	cx := r.X + r.W*0.5
+	cy := r.Y + r.H*0.5
+	for _, offset := range []float32{-pitch, 0, pitch} {
+		dx, dy := offset, float32(0)
+		if vertical {
+			dx, dy = 0, offset
+		}
+		p.Fill(ui.Rect{
+			X: cx + dx - dotSize*0.5,
+			Y: cy + dy - dotSize*0.5,
+			W: dotSize,
+			H: dotSize,
+		}, col, dotSize*0.5)
+	}
+}
+
 // tableBlock 构建极简现代风可视化 Markdown 表格编辑器：
-//   - 阅读态极轻：仅保留横向细线与柔和表头底色，去除厚重外框、常驻竖线与灰色加号条；
-//   - 编辑态浮现图标化浮动工具栏（对齐 / 插入 / 删除 / 更多 / 维度计数），危险操作仅悬停变红；
-//   - 支持悬停呼出行/列选择手柄与上下文弹出菜单（整行/整列高亮、对齐、插入、排序、重置尺寸、删除）；
-//   - 全列边框（含最右侧外边）与全行底边均支持鼠标拖拽自由拉伸列宽与行高，拖拽时跨全表显示强调导引线与实时像素读数，双击恢复默认尺寸；
-//   - 边缘 "+" 仅在悬停/聚焦时以细线 + 圆形加号轻柔浮现，新增行/列后自动聚焦新首格/新表头，即点即写；
-//   - 单元格完整渲染行内 Markdown 与 <br> 多行折行编辑，支持 Tab / Enter / Shift+Enter / Ctrl+Enter / Esc 流畅导航。
-func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize float32, spec themes.Spec, uiState *InteractiveState, onModify func(), onOpenLink func(string), findMatches []FindMatch) editor.Block {
+//   - 阅读态零视觉噪音：透明表头与行底色、按内容自适应列宽（小表紧致贴合、宽表平滑横向滚动 + 边缘渐隐），仅以 1.5px 表头底线与极淡连续竖线分隔；
+//   - 悬停列顶/行左侧时轻柔浮现极简胶囊手柄，点击或右键呼出 macOS 风格上下文菜单，整列/整行以连续强调色圆角外框清晰标示；
+//   - 每列右边框支持独立拖拽像素级调宽（其余列宽纹丝不动）、双击自动适配内容宽度；每行底边支持上下拖拽调高与双击恢复；
+//   - 点击任意单元格原地展开可视化编辑器，全程保持渲染形态永不退回原始 Markdown 源码。
+func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize float32, spec themes.Spec, glassEffect bool, uiState *InteractiveState, onModify func(), onOpenLink func(string), findMatches []FindMatch) editor.Block {
 	b := st.Buffer
 	lines := make([]string, 0, last-first+1)
 	for i := first; i <= last; i++ {
@@ -525,30 +850,31 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 	if cellFont < 12.5 {
 		cellFont = 12.5
 	}
-	isActive := uiState != nil && uiState.TableLine == first
 	var lay *TableLayout
 	if uiState != nil {
 		lay = uiState.EnsureTableLayout(first, len(td.Headers))
 	}
-	estHeight := float32(48) // 上下边距 + 列手柄条 + 底部 "+" 区域
-	headerH := float32(38)
-	if lay != nil && lay.RowHeights[-1] > headerH {
-		headerH = lay.RowHeights[-1]
+	rowEstH := func(rIdx int) float32 {
+		if lay != nil {
+			if lay.MeasuredRowH != nil && lay.MeasuredRowH[rIdx] > 20 {
+				if lay.RowHeights != nil && lay.RowHeights[rIdx] > lay.MeasuredRowH[rIdx] {
+					return lay.RowHeights[rIdx]
+				}
+				return lay.MeasuredRowH[rIdx]
+			}
+			if lay.RowHeights != nil && lay.RowHeights[rIdx] > 38 {
+				return lay.RowHeights[rIdx]
+			}
+		}
+		return 38
 	}
-	estHeight += headerH + 7
+	estHeight := float32(30) + rowEstH(-1)
 	if len(td.Rows) == 0 {
-		estHeight += 36
+		estHeight += 38
 	} else {
 		for rIdx := range td.Rows {
-			rh := float32(38)
-			if lay != nil && lay.RowHeights[rIdx] > rh {
-				rh = lay.RowHeights[rIdx]
-			}
-			estHeight += rh + 7
+			estHeight += rowEstH(rIdx)
 		}
-	}
-	if isActive {
-		estHeight += 60 // 浮动图标工具栏 + 底部快捷键提示条
 	}
 
 	return editor.Block{
@@ -557,6 +883,9 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 		Interactive: true,
 		Label:       i18n.T("可视化表格", "Visual Table"),
 		Content: func(c *ui.Context, e ui.Element, blk editor.Block) {
+			if len(td.Headers) == 0 {
+				return
+			}
 			t := c.Theme()
 
 			// 若弹出菜单被外部点击或 Esc 自动关闭，同步清理整行/整列选中状态
@@ -565,6 +894,11 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 				uiState.TableMenuIndex = -1
 				uiState.TableSelKind = ""
 				uiState.TableSelIndex = -1
+				if uiState.CellEditor == nil {
+					uiState.TableLine = -1
+					uiState.TableRow = -2
+					uiState.TableCol = -1
+				}
 			}
 
 			locateTable := func() (startLine, endLine int, cur TableData, ok bool) {
@@ -616,14 +950,6 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 				writeTableText(startLine, endLine, FormatTable(cur))
 			}
 
-			formatAlignedTable := func() {
-				startLine, endLine, cur, ok := locateTable()
-				if !ok {
-					return
-				}
-				writeTableText(startLine, endLine, FormatTableAligned(cur))
-			}
-
 			deleteWholeTable := func() {
 				startLine, endLine, _, ok := locateTable()
 				if !ok {
@@ -658,28 +984,32 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 				liveLay = uiState.EnsureTableLayout(blk.Line, len(td.Headers))
 			}
 
-			// 统一极简设计色板（自动适配当前主题的亮/暗纸面与表头/斑马纹配色）
-			line := t.Border.Alpha(0.78)
+			// 极简编辑排版的统一自适应色板
+			line := t.Border.Alpha(0.72)
 			lineStrong := t.Border
-			headerBg := spec.TableHeaderBg
-			if headerBg.A == 0 {
-				headerBg = t.Surface
-			}
-			stripeBg := spec.TableStripeBg
 			popBg := t.Background
-			hoverBg := ui.RGBA(15, 23, 42, 0.05)
-			shadowCol := ui.RGBA(15, 23, 42, 0.08)
+			hoverBg := ui.RGBA(15, 23, 42, 0.06)
+			shadowCol := ui.RGBA(15, 23, 42, 0.12)
 			if t.Dark {
 				popBg = t.Surface
-				hoverBg = ui.RGBA(255, 255, 255, 0.06)
-				shadowCol = ui.RGBA(0, 0, 0, 0.42)
+				hoverBg = ui.RGBA(255, 255, 255, 0.08)
+				shadowCol = ui.RGBA(0, 0, 0, 0.45)
 			}
-			accentSoft := t.Accent.Alpha(0.11)
-			accentCross := t.Accent.Alpha(0.038)
-			accentCrossHdr := t.Accent.Alpha(0.075)
-			accentBorder := t.Accent.Alpha(0.68)
-			dangerSoft := t.Danger.Alpha(0.11)
+			accentSoft := t.Accent.Alpha(0.10)
+			accentBorder := t.Accent.Alpha(0.75)
 			faintText := t.TextMuted.Alpha(0.68)
+			menuDividerCol := line
+			if glassEffect {
+				menuDividerCol = liquidglass.HairlineBorder(t.Dark)
+			}
+			styleMenuPanel := func(key string, panel ui.Element) {
+				if glassEffect {
+					panel.Padding(5).Gap(1)
+					liquidglass.ApplyInteractiveHoverOnly(c, key, panel, t, liquidglass.KindStrong, 12)
+				} else {
+					panel.Padding(4).Gap(1).Radius(9).Background(popBg).Border(1, line).Shadow(0, 8, 24, 0, shadowCol)
+				}
+			}
 
 			codeCol := spec.TokInline
 			if codeCol.A == 0 {
@@ -690,13 +1020,37 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 				codeBg = codeCol.Alpha(0.11)
 			}
 
-			isCopied := uiState != nil && uiState.TableCopiedLine == blk.Line && c.Now().Before(uiState.TableCopiedUntil)
-			if isCopied {
-				c.AnimationFrame()
+			const (
+				leftRailW      = float32(18)
+				topHandleBandH = float32(10)
+				padLeft        = float32(4)
+				padRight       = float32(6)
+				padBottom      = float32(4)
+				cellPadV       = float32(10)
+				cellPadH       = float32(14)
+				minColW        = float32(56)
+				maxColW        = float32(900)
+			)
+
+			var fitWidths []float32
+
+			flushCellEdit := func() {
+				if uiState == nil || uiState.TableLine != blk.Line || uiState.CellEditor == nil || uiState.CellEditor.Buffer == nil {
+					return
+				}
+				ver := uiState.CellEditor.Buffer.Version()
+				if ver == uiState.CellEditorSyncVer {
+					return
+				}
+				uiState.CellEditorSyncVer = ver
+				val := editableToCellMarkdown(uiState.CellEditor.Buffer.String())
+				uiState.CellDraft = val
+				rEdit, cEdit := uiState.TableRow, uiState.TableCol
+				mutateTable(func(d *TableData) { d.SetCell(rEdit, cEdit, val) })
 			}
 
-			// 操作封装：同步 TableData 与 TableLayout 尺寸映射
 			doInsertRowAbove := func(row int) {
+				flushCellEdit()
 				target := max(0, row)
 				mutateTable(func(d *TableData) { d.InsertRowBefore(target) })
 				if liveLay != nil {
@@ -707,6 +1061,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 				}
 			}
 			doInsertRowBelow := func(row int) {
+				flushCellEdit()
 				target := row
 				if target < -1 {
 					target = len(td.Rows) - 1
@@ -720,30 +1075,45 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 					uiState.SelectTableCell(blk.Line, newPos, max(0, activeCol), "")
 				}
 			}
-			doInsertColLeft := func(col int) {
-				pos := max(0, col)
-				mutateTable(func(d *TableData) { d.InsertColAt(pos, "") })
+			doMoveRow := func(from, to int) {
+				flushCellEdit()
+				if from == to || from < 0 || to < 0 || from >= len(td.Rows) || to >= len(td.Rows) {
+					return
+				}
+				mutateTable(func(d *TableData) { d.MoveRow(from, to) })
 				if liveLay != nil {
-					liveLay.InsertCol(pos)
+					liveLay.MoveRow(from, to)
 				}
 				if uiState != nil {
-					uiState.SelectTableCell(blk.Line, -1, pos, "")
+					uiState.CloseTableEditor()
 				}
 			}
-			doInsertColRight := func(col int) {
-				pos := col + 1
-				if col < 0 || pos > len(td.Headers) {
-					pos = len(td.Headers)
+			doDuplicateRow := func(row int) {
+				flushCellEdit()
+				if row < 0 || row >= len(td.Rows) {
+					return
 				}
-				mutateTable(func(d *TableData) { d.InsertColAt(pos, "") })
+				mutateTable(func(d *TableData) { d.DuplicateRow(row) })
 				if liveLay != nil {
-					liveLay.InsertCol(pos)
+					liveLay.DuplicateRow(row)
 				}
 				if uiState != nil {
-					uiState.SelectTableCell(blk.Line, -1, pos, "")
+					uiState.CloseTableEditor()
+				}
+			}
+			doCopyRow := func(row int) {
+				flushCellEdit()
+				_, _, cur, ok := locateTable()
+				if !ok {
+					cur = td
+				}
+				c.WriteClipboard(cur.CopyRowText(row))
+				if uiState != nil {
+					uiState.CloseTableEditor()
 				}
 			}
 			doDeleteRow := func(row int) {
+				flushCellEdit()
 				if len(td.Rows) == 0 {
 					return
 				}
@@ -759,7 +1129,72 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 					uiState.CloseTableEditor()
 				}
 			}
+			doInsertColLeft := func(col int) {
+				flushCellEdit()
+				pos := max(0, col)
+				mutateTable(func(d *TableData) { d.InsertColAt(pos, "") })
+				if liveLay != nil {
+					liveLay.InsertCol(pos)
+				}
+				if uiState != nil {
+					uiState.SelectTableCell(blk.Line, -1, pos, "")
+				}
+			}
+			doInsertColRight := func(col int) {
+				flushCellEdit()
+				pos := col + 1
+				if col < 0 || pos > len(td.Headers) {
+					pos = len(td.Headers)
+				}
+				mutateTable(func(d *TableData) { d.InsertColAt(pos, "") })
+				if liveLay != nil {
+					liveLay.InsertCol(pos)
+				}
+				if uiState != nil {
+					uiState.SelectTableCell(blk.Line, -1, pos, "")
+				}
+			}
+			doMoveCol := func(from, to int) {
+				flushCellEdit()
+				if from == to || from < 0 || to < 0 || from >= len(td.Headers) || to >= len(td.Headers) {
+					return
+				}
+				mutateTable(func(d *TableData) { d.MoveCol(from, to) })
+				if liveLay != nil {
+					liveLay.MoveCol(from, to)
+				}
+				if uiState != nil {
+					uiState.CloseTableEditor()
+				}
+			}
+			doFitColWidth := func(col int) {
+				flushCellEdit()
+				if liveLay != nil && col >= 0 && col < len(fitWidths) {
+					if len(liveLay.ColWidths) != len(td.Headers) {
+						liveLay.ColWidths = make([]float32, len(td.Headers))
+					}
+					liveLay.ColWidths[col] = fitWidths[col]
+					liveLay.TableWidth = 0
+				}
+				if uiState != nil {
+					uiState.CloseTableEditor()
+					uiState.Rev++
+				}
+				c.AnimationFrame()
+			}
+			doCopyCol := func(col int) {
+				flushCellEdit()
+				_, _, cur, ok := locateTable()
+				if !ok {
+					cur = td
+				}
+				c.WriteClipboard(cur.CopyColText(col))
+				if uiState != nil {
+					uiState.CloseTableEditor()
+				}
+			}
 			doDeleteCol := func(col int) {
+				flushCellEdit()
 				if len(td.Headers) <= 1 {
 					return
 				}
@@ -776,83 +1211,93 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 				}
 			}
 			doApplyAlign := func(col int, a TableAlign) {
+				flushCellEdit()
 				if col >= 0 && col < len(td.Headers) {
 					mutateTable(func(d *TableData) { d.SetColAlign(col, a) })
 				} else {
 					mutateTable(func(d *TableData) { d.SetAllAlign(a) })
 				}
 			}
-			doSortCol := func(col int) {
+			doSortCol := func(col int, asc bool) {
+				flushCellEdit()
 				if col < 0 || col >= len(td.Headers) {
 					return
 				}
-				mutateTable(func(d *TableData) { d.SortByCol(col, true) })
+				mutateTable(func(d *TableData) { d.SortByCol(col, asc) })
+				if liveLay != nil {
+					clear(liveLay.RowHeights)
+					clear(liveLay.MeasuredRowH)
+				}
 				if uiState != nil {
-					uiState.TableMenuOpen = false
-					uiState.TableSelKind = ""
-					uiState.TableSelIndex = -1
+					uiState.CloseTableEditor()
 				}
 			}
 			doCopyMarkdown := func() {
+				flushCellEdit()
 				_, _, cur, ok := locateTable()
 				if !ok {
 					cur = td
 				}
 				c.WriteClipboard(FormatTableAligned(cur))
 				if uiState != nil {
-					uiState.TableCopiedLine = blk.Line
-					uiState.TableCopiedUntil = c.Now().Add(1400 * time.Millisecond)
-					uiState.TableMenuOpen = false
-					c.AnimationFrame()
+					uiState.CloseTableEditor()
 				}
 			}
 
-			// 弹出菜单通用项渲染器
-			renderMenuItem := func(key, label string, ic *ui.SVG, danger bool) bool {
-				item := ui.Row(c.Key(key)).FillWidth().Padding(5, 8).Gap(8).AlignItems(ui.Center).Radius(5).Cursor(ui.CursorPointer)
-				fg := t.Text
-				icCol := t.TextMuted
-				if danger {
-					fg = t.Danger
-					icCol = t.Danger
+			// macOS 风格纯文字上下文菜单行渲染器（悬停即以实体 Accent 蓝底反白显示，禁用项置灰不可点）
+			renderMacMenuItem := func(key, label string, disabled, danger bool) bool {
+				itemRadius := float32(6)
+				if glassEffect {
+					itemRadius = 7
 				}
-				if item.Hovered() {
+				item := ui.Row(c.Key(key)).FillWidth().Padding(5, 10).Radius(itemRadius).AlignItems(ui.Center)
+				if !disabled {
+					item.Cursor(ui.CursorPointer)
+				}
+				fg := t.Text
+				if disabled {
+					fg = faintText.Alpha(0.45)
+				} else if item.Hovered() {
 					if danger {
-						item.Background(dangerSoft)
+						item.Background(t.Danger)
+						fg = t.AccentText
 					} else {
-						item.Background(hoverBg)
+						item.Background(t.Accent)
+						fg = t.AccentText
 					}
+				} else if danger {
+					fg = t.Danger
 				}
 				item.Children(func() {
-					if ic != nil {
-						ui.Icon(c, ic).FontSize(13.5).TextColor(icCol)
-					}
 					ui.Text(c, label).FontSize(12.5).TextColor(fg)
 				})
+				if disabled {
+					return false
+				}
 				return item.Clicked()
 			}
 
-			const leftRailW = float32(18)
-
 			e.Padding(8, 0).Children(func() {
 				if isTableActive && c.Shortcut(0, ui.KeyEscape) {
-					if uiState.TableMenuOpen {
-						uiState.TableMenuOpen = false
-						uiState.TableMenuKind = ""
-						uiState.TableSelKind = ""
-						uiState.TableSelIndex = -1
-					} else {
-						uiState.CloseTableEditor()
+					flushCellEdit()
+					wasMenuOnly := uiState.TableMenuOpen
+					uiState.CloseTableEditor()
+					if !wasMenuOnly {
 						uiState.NeedMainEditorFocus = true
 					}
-					return
+					isTableActive = false
+					activeRow = -2
+					activeCol = -1
+					selKind = ""
+					selIdx = -1
 				}
 
-				tableWrap := ui.Column(c.Key(fmt.Sprintf("nt-wrap-%d", blk.Line))).FillWidth().Gap(4)
+				tableWrap := ui.Column(c.Key(fmt.Sprintf("nt-wrap-%d", blk.Line))).FillWidth()
 				tableHovered := tableWrap.Hovered()
 
 				// 仅在未打开弹出菜单且未在拖拽时，点击表格外部自动退出编辑态
-				if isTableActive && !uiState.TableMenuOpen && !isTableDragging && tableWrap.PressedOutside() {
+				if isTableActive && !uiState.TableMenuOpen && !uiState.TableCellPopoverOpen && !isTableDragging && tableWrap.PressedOutside() {
+					flushCellEdit()
 					uiState.CloseTableEditor()
 					isTableActive = false
 					activeRow = -2
@@ -861,677 +1306,246 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 					selIdx = -1
 				}
 
-				// 跨行共享列/行分割线悬停追踪（帧末根据本帧命中更新，保证整列/整行同步高亮）
+				// 跨行共享列/行分割线与单元格悬停追踪（帧末更新，保证行/列胶囊手柄即时响应）
 				nextHoverColDiv := -1
 				nextHoverRowDiv := -2
 				nextHoverRow := -2
 				nextHoverCol := -1
 
-				tableWrap.Children(func() {
-					// 1. 浮动图标工具栏（仅在编辑态呈现；非编辑态拖拽时以绝对定位浮标展示像素读数，避免推挤表格导致拖拽瞬间跳位）
-					if isTableActive {
-						ui.Row(c.Key(fmt.Sprintf("nt-bar-row-%d", blk.Line))).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-							ui.Box(c).Width(leftRailW).Shrink(0)
-							if isTableActive {
-								ui.Row(c.Key(fmt.Sprintf("nt-bar-%d", blk.Line))).Padding(3, 4).Gap(1).AlignItems(ui.Center).Radius(8).
-									Background(popBg).Border(1, line).Shadow(0, 4, 16, 0, shadowCol).Children(func() {
-									iconBtn := func(key, tip string, ic *ui.SVG, active, danger bool) ui.Element {
-										btn := ui.Button(c.Key(key), "").KeepFocus().Label(tip).Tooltip(tip).
-											Width(26).Height(26).Padding(0).Radius(5).Border(0, ui.Transparent).
-											AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer)
-										fg := t.TextMuted.Alpha(0.88)
-										bg := ui.Transparent
-										if active {
-											bg = accentSoft
-											fg = t.Accent
-										} else if btn.Hovered() {
-											if danger {
-												bg = dangerSoft
-												fg = t.Danger
-											} else {
-												bg = hoverBg
-												fg = t.Text
-											}
-										}
-										btn.Background(bg).TextColor(fg)
-										btn.Children(func() {
-											ui.Icon(c, ic).FontSize(14.5)
-										})
-										return btn
-									}
-									tbSep := func() {
-										ui.Box(c).Width(1).Height(15).Margin(0, 3).Background(line)
-									}
-
-									curAl := AlignLeft
-									alCol := activeCol
-									if selKind == "col" && selIdx >= 0 {
-										alCol = selIdx
-									}
-									if alCol >= 0 && alCol < len(td.Aligns) {
-										curAl = td.Aligns[alCol]
-									}
-									if iconBtn("tb-al-l", i18n.T("左对齐", "Align Left"), icons.AlignLeft, curAl == AlignLeft, false).Clicked() {
-										doApplyAlign(alCol, AlignLeft)
-									}
-									if iconBtn("tb-al-c", i18n.T("居中对齐", "Align Center"), icons.AlignCenter, curAl == AlignCenter, false).Clicked() {
-										doApplyAlign(alCol, AlignCenter)
-									}
-									if iconBtn("tb-al-r", i18n.T("右对齐", "Align Right"), icons.AlignRight, curAl == AlignRight, false).Clicked() {
-										doApplyAlign(alCol, AlignRight)
-									}
-									tbSep()
-
-									if iconBtn("tb-row-above", i18n.T("上方插入行", "Insert Row Above"), icons.RowInsertAbove, false, false).Clicked() {
-										target := max(0, activeRow)
-										if selKind == "row" && selIdx >= 0 {
-											target = selIdx
-										}
-										doInsertRowAbove(target)
-									}
-									if iconBtn("tb-row-below", i18n.T("下方插入行 (Ctrl+Enter)", "Insert Row Below (Ctrl+Enter)"), icons.RowInsertBelow, false, false).Clicked() {
-										target := activeRow
-										if selKind == "row" && selIdx >= 0 {
-											target = selIdx
-										}
-										doInsertRowBelow(target)
-									}
-									if iconBtn("tb-col-left", i18n.T("左侧插入列", "Insert Column Left"), icons.ColInsertLeft, false, false).Clicked() {
-										target := max(0, activeCol)
-										if selKind == "col" && selIdx >= 0 {
-											target = selIdx
-										}
-										doInsertColLeft(target)
-									}
-									if iconBtn("tb-col-right", i18n.T("右侧插入列", "Insert Column Right"), icons.ColInsertRight, false, false).Clicked() {
-										target := activeCol
-										if selKind == "col" && selIdx >= 0 {
-											target = selIdx
-										}
-										doInsertColRight(target)
-									}
-									tbSep()
-
-									if len(td.Rows) > 0 {
-										if iconBtn("tb-del-row", i18n.T("删除行", "Delete Row"), icons.RowDelete, false, true).Clicked() {
-											target := activeRow
-											if selKind == "row" && selIdx >= 0 {
-												target = selIdx
-											}
-											doDeleteRow(target)
-											return
-										}
-									}
-									if len(td.Headers) > 1 {
-										if iconBtn("tb-del-col", i18n.T("删除列", "Delete Column"), icons.ColDelete, false, true).Clicked() {
-											target := activeCol
-											if selKind == "col" && selIdx >= 0 {
-												target = selIdx
-											}
-											doDeleteCol(target)
-											return
-										}
-									}
-									tbSep()
-
-									moreOpen := uiState.TableMenuOpen && uiState.TableMenuKind == "more"
-									moreBtn := iconBtn("tb-more", i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, moreOpen, false)
-									if moreBtn.Clicked() {
-										if moreOpen {
-											uiState.TableMenuOpen = false
-											uiState.TableMenuKind = ""
-										} else {
-											uiState.TableSelKind = ""
-											uiState.TableSelIndex = -1
-											uiState.TableMenuOpen = true
-											uiState.TableMenuKind = "more"
-											uiState.TableMenuIndex = -1
-										}
-									}
-									if uiState.TableMenuOpen && uiState.TableMenuKind == "more" {
-										ui.PopoverBase(c, moreBtn, &uiState.TableMenuOpen, func(panel ui.Element) {
-											panel.MinWidth(168).Padding(4).Gap(1).Radius(9).
-												Background(popBg).Border(1, line).Shadow(0, 8, 24, 0, shadowCol).Children(func() {
-												sortCol := max(0, activeCol)
-												if renderMenuItem("tm-sort", i18n.T("按当前列升序", "Sort Column Ascending"), icons.SortAsc, false) {
-													doSortCol(sortCol)
-												}
-												if renderMenuItem("tm-fmt", i18n.T("格式化源码对齐", "Format Markdown Table"), icons.Table, false) {
-													formatAlignedTable()
-													uiState.TableMenuOpen = false
-												}
-												copyIc := icons.Copy
-												copyLbl := i18n.T("复制为 Markdown", "Copy as Markdown")
-												if isCopied {
-													copyIc = icons.Check
-													copyLbl = i18n.T("已复制 Markdown", "Copied Markdown")
-												}
-												if renderMenuItem("tm-copy", copyLbl, copyIc, false) {
-													doCopyMarkdown()
-												}
-												if renderMenuItem("tm-reset-sz", i18n.T("重置列宽与行高", "Reset Column Widths & Row Heights"), icons.ResetSize, false) {
-													if liveLay != nil {
-														liveLay.Reset()
-														uiState.Rev++
-													}
-													uiState.TableMenuOpen = false
-												}
-												ui.Box(c).Height(1).Margin(3, 4).Background(line)
-												if renderMenuItem("tm-del-tbl", i18n.T("删除表格", "Delete Table"), icons.Trash, true) {
-													uiState.TableMenuOpen = false
-													deleteWholeTable()
-												}
-											})
-										})
-									}
-
-									ui.Text(c, fmt.Sprintf("%d × %d", len(td.Rows)+1, len(td.Headers))).
-										FontSize(11).TextColor(faintText).Padding(0, 6, 0, 4)
-								})
+				measuredRowH := func(rIdx int) float32 {
+					if liveLay != nil {
+						if liveLay.MeasuredRowH != nil && liveLay.MeasuredRowH[rIdx] > 20 {
+							if liveLay.RowHeights != nil && liveLay.RowHeights[rIdx] > liveLay.MeasuredRowH[rIdx] {
+								return liveLay.RowHeights[rIdx]
 							}
-
-							// 拖拽列宽 / 行高时的实时像素读数胶囊
-							if isTableDragging && uiState.DragLivePx > 0 {
-								dimLbl := i18n.Tf("列宽 %dpx", "Width %dpx", uiState.DragLivePx)
-								if uiState.DragKind == "row" {
-									dimLbl = i18n.Tf("行高 %dpx", "Height %dpx", uiState.DragLivePx)
-								}
-								ui.Row(c).Padding(3, 8).Radius(6).Background(accentSoft).Border(1, t.Accent.Alpha(0.35)).Children(func() {
-									ui.Text(c, dimLbl).FontSize(11).TextColor(t.Accent)
-								})
-							}
-						})
+							return liveLay.MeasuredRowH[rIdx]
+						}
+						if liveLay.RowHeights != nil && liveLay.RowHeights[rIdx] > 38 {
+							return liveLay.RowHeights[rIdx]
+						}
 					}
+					return 38
+				}
 
-					// 2. 表格主体区域（左侧 18px 行手柄区 + 横向滚动极简表格 + 右侧悬停圆形 "+" 加列区）
-					// 必须固定 Key，防止工具栏或悬浮读数浮标显隐时引起子元素索引漂移而中断拖拽按压态
+				tableWrap.Children(func() {
 					ui.Row(c.Key(fmt.Sprintf("nt-body-%d", blk.Line))).FillWidth().Gap(0).AlignItems(ui.Stretch).Children(func() {
-						// 左侧行手柄轨道（与表头行及数据行精确垂直居中对齐）
+						// 1. 左侧行胶囊手柄轨道（仅悬停该行、悬停手柄、行内编辑或整行选中时显现）
 						ui.Column(c.Key(fmt.Sprintf("nt-lrail-%d", blk.Line))).Width(leftRailW).Shrink(0).Children(func() {
-							// 顶部列手柄条 + 顶横线 + 表头实测高度占位
-							actualHdrH := headerH
-							if liveLay != nil && liveLay.MeasuredRowH != nil && liveLay.MeasuredRowH[-1] > 20 {
-								actualHdrH = liveLay.MeasuredRowH[-1]
-							}
-							ui.Box(c).FillWidth().Height(14 + 1 + actualHdrH + 7)
-
-							// 每个数据行的左侧 6 点拖拽选择手柄
+							ui.Box(c).FillWidth().Height(topHandleBandH + measuredRowH(-1))
 							for rIdx := range td.Rows {
-								rh := float32(38)
-								if liveLay != nil && liveLay.MeasuredRowH != nil && liveLay.MeasuredRowH[rIdx] > 20 {
-									rh = liveLay.MeasuredRowH[rIdx]
-								} else if liveLay != nil && liveLay.RowHeights[rIdx] > rh {
-									rh = liveLay.RowHeights[rIdx]
+								rowNum := rIdx
+								rh := measuredRowH(rowNum)
+								rSelected := selKind == "row" && selIdx == rowNum
+								rHovered := uiState != nil && uiState.HoverCellLine == blk.Line && uiState.HoverCellRow == rowNum
+								rActive := isTableActive && selKind == "" && activeRow == rowNum
+
+								rSlot := ui.Row(c.Key(fmt.Sprintf("trg-slot-%d-%d", blk.Line, rowNum))).
+									FillWidth().Height(rh).AlignItems(ui.Center).Justify(ui.End).Padding(0, 2, 0, 0)
+								slotHov := rSlot.Hovered()
+								if slotHov {
+									nextHoverRow = rowNum
 								}
-								rSelected := selKind == "row" && selIdx == rIdx
-								rHovered := uiState != nil && uiState.HoverCellLine == blk.Line && uiState.HoverCellRow == rIdx
-								rActive := isTableActive && selKind == "" && activeRow == rIdx
-								rGripSlot := ui.Row(c.Key(fmt.Sprintf("trg-slot-%d-%d", blk.Line, rIdx))).
-									FillWidth().Height(rh + 7).AlignItems(ui.Center).Justify(ui.Start)
-								rGripSlot.Children(func() {
-									gripBtn := ui.Button(c.Key(fmt.Sprintf("trg-%d-%d", blk.Line, rIdx)), "").
-										KeepFocus().Label(i18n.Tf("选择第 %d 行", "Select Row %d", rIdx+1)).Tooltip(i18n.T("选择整行", "Select Row")).
-										Width(13).Height(22).Padding(0).Radius(4).Cursor(ui.CursorPointer).
-										AlignItems(ui.Center).Justify(ui.Center)
-									showGrip := rSelected || rHovered || rActive || gripBtn.Hovered()
-									if rSelected {
-										gripBtn.Background(t.Accent).Border(1, t.Accent).TextColor(t.AccentText)
-									} else if gripBtn.Hovered() {
-										gripBtn.Background(popBg).Border(1, accentBorder).TextColor(t.Accent)
-									} else if showGrip {
-										gripBtn.Background(popBg).Border(1, line).TextColor(faintText)
-									} else {
-										gripBtn.Background(ui.Transparent).Border(0, ui.Transparent).TextColor(ui.Transparent)
+
+								rSlot.Children(func() {
+									rowPill := ui.Button(c.Key(fmt.Sprintf("trg-%d-%d", blk.Line, rowNum)), "").
+										KeepFocus().Label(i18n.Tf("选择第 %d 行", "Select Row %d", rowNum+1)).Tooltip(i18n.T("行操作菜单", "Row Options")).
+										Width(10).Height(22).Padding(0).Radius(999).Cursor(ui.CursorPointer).
+										AlignItems(ui.Center).Justify(ui.Center).Transition(uianim.ColorFade())
+									pillHov := rowPill.Hovered()
+									if pillHov {
+										nextHoverRow = rowNum
 									}
-									gripBtn.Children(func() {
-										if showGrip {
-											ui.Icon(c, icons.GripDotsVertical).FontSize(11)
+									showPill := rSelected || rHovered || rActive || slotHov || pillHov
+
+									dotCol := ui.Transparent
+									if rSelected {
+										rowPill.Background(t.Accent).Border(1, t.Accent)
+										dotCol = t.AccentText
+									} else if pillHov {
+										rowPill.Background(popBg).Border(1, accentBorder)
+										dotCol = t.Accent
+									} else if showPill {
+										rowPill.Background(popBg).Border(1, line)
+										dotCol = faintText
+									} else {
+										rowPill.Background(ui.Transparent).Border(0, ui.Transparent)
+									}
+									rowPill.DrawOver(func(p *ui.Painter, r ui.Rect) {
+										if showPill {
+											drawPillDots(p, r, true, dotCol)
 										}
 									})
-									if gripBtn.Clicked() && uiState != nil {
+									if rowPill.Clicked() && uiState != nil {
 										if rSelected && uiState.TableMenuOpen {
-											uiState.TableMenuOpen = false
-											uiState.TableSelKind = ""
-											uiState.TableSelIndex = -1
+											uiState.CloseTableEditor()
 										} else {
-											uiState.SelectTableAxis(blk.Line, "row", rIdx)
+											uiState.SelectTableAxis(blk.Line, "row", rowNum)
 										}
 									}
-									if uiState != nil && uiState.TableLine == blk.Line &&
-										uiState.TableMenuOpen && uiState.TableMenuKind == "row" && uiState.TableMenuIndex == rIdx {
-										rowNum := rIdx
-										ui.PopoverBase(c, gripBtn, &uiState.TableMenuOpen, func(panel ui.Element) {
-											panel.AttachTo(gripBtn, ui.AnchorEnd, ui.AnchorStart).MarginStart(6).
-												MinWidth(156).Padding(4).Gap(1).Radius(9).
-												Background(popBg).Border(1, line).Shadow(0, 8, 24, 0, shadowCol).Children(func() {
-												if renderMenuItem("rm-above", i18n.T("上方插入行", "Insert Row Above"), icons.RowInsertAbove, false) {
-													doInsertRowAbove(rowNum)
-												}
-												if renderMenuItem("rm-below", i18n.T("下方插入行", "Insert Row Below"), icons.RowInsertBelow, false) {
-													doInsertRowBelow(rowNum)
-												}
-												if liveLay != nil && liveLay.RowHeights[rowNum] > 0 {
-													if renderMenuItem("rm-reset-h", i18n.T("重置行高", "Reset Row Height"), icons.ResetSize, false) {
-														delete(liveLay.RowHeights, rowNum)
-														uiState.TableMenuOpen = false
-														uiState.TableSelKind = ""
-														uiState.Rev++
-													}
-												}
-												ui.Box(c).Height(1).Margin(3, 4).Background(line)
-												if renderMenuItem("rm-del", i18n.T("删除行", "Delete Row"), icons.Trash, true) {
-													doDeleteRow(rowNum)
-												}
-											})
-										})
-									}
 								})
+
+								if uiState != nil && uiState.TableLine == blk.Line &&
+									uiState.TableMenuOpen && uiState.TableMenuKind == "row" && uiState.TableMenuIndex == rowNum {
+									ui.PopoverBase(c, rSlot, &uiState.TableMenuOpen, func(panel ui.Element) {
+										panel.Margin(4, 0, 0, 0).MarginStart(14).MinWidth(168)
+										styleMenuPanel(fmt.Sprintf("tbl-rmenu-%d-%d", blk.Line, rowNum), panel)
+										panel.Children(func() {
+											if renderMacMenuItem("rm-above", i18n.T("上方插入行", "Add Row Above"), false, false) {
+												doInsertRowAbove(rowNum)
+											}
+											if renderMacMenuItem("rm-below", i18n.T("下方插入行", "Add Row Below"), false, false) {
+												doInsertRowBelow(rowNum)
+											}
+											ui.Box(c).Height(1).Margin(3, 6).Background(menuDividerCol)
+											if renderMacMenuItem("rm-up", i18n.T("向上移动", "Move Up"), rowNum <= 0, false) {
+												doMoveRow(rowNum, rowNum-1)
+											}
+											if renderMacMenuItem("rm-down", i18n.T("向下移动", "Move Down"), rowNum >= len(td.Rows)-1, false) {
+												doMoveRow(rowNum, rowNum+1)
+											}
+											ui.Box(c).Height(1).Margin(3, 6).Background(menuDividerCol)
+											if renderMacMenuItem("rm-dup", i18n.T("复制整行到下方", "Duplicate Row"), false, false) {
+												doDuplicateRow(rowNum)
+											}
+											if renderMacMenuItem("rm-copy", i18n.T("复制行内容", "Copy Row"), false, false) {
+												doCopyRow(rowNum)
+											}
+											ui.Box(c).Height(1).Margin(3, 6).Background(menuDividerCol)
+											if renderMacMenuItem("rm-del", i18n.T("删除行", "Delete Row"), false, true) {
+												doDeleteRow(rowNum)
+											}
+										})
+									})
+								}
 							}
 						})
 
-						// 中间表格区（支持超宽自动横向滚动）
-						scrollHost := ui.ScrollHorizontal(c.Key(fmt.Sprintf("nt-hscroll-%d", blk.Line))).
-							Grow(1).MinWidth(0).Scrollbars(true)
-						availW := scrollHost.LayoutBounds().W
-						if availW < 200 {
+						// 2. 中间内容自适应横向滚动表格区
+						scrollWrap := ui.Box(c.Key(fmt.Sprintf("nt-scrollwrap-%d", blk.Line))).Grow(1).MinWidth(0)
+						availW := scrollWrap.LayoutBounds().W - padLeft - padRight
+						if availW < 180 {
 							availW = 660
 						}
-						minTableW := float32(len(td.Headers)) * 108
-						targetTableW := max(availW, minTableW)
-						if liveLay != nil && liveLay.TableWidth >= 180 {
-							targetTableW = max(liveLay.TableWidth, float32(len(td.Headers))*64)
+
+						var bufVer uint64
+						if st != nil && st.Buffer != nil {
+							bufVer = st.Buffer.Version()
 						}
-						gridW := targetTableW
-
-						colWeightAt := func(j int) float32 {
-							if liveLay != nil && j >= 0 && j < len(liveLay.ColWeights) && liveLay.ColWeights[j] > 0.12 {
-								return liveLay.ColWeights[j]
-							}
-							return 1.0
+						var colWidths []float32
+						colWidths, fitWidths = resolveTableColumnWidths(c, td, availW, fontFamily, cellFont, cellPadH, liveLay, bufVer, blk.Line)
+						cols := len(colWidths)
+						colLeftX := make([]float32, cols)
+						colRightX := make([]float32, cols)
+						gridContentW := float32(0)
+						for j, cw := range colWidths {
+							colLeftX[j] = gridContentW
+							gridContentW += cw
+							colRightX[j] = gridContentW
 						}
-						totalColWeight := func() float32 {
-							sum := float32(0)
-							for j := range td.Headers {
-								sum += colWeightAt(j)
-							}
-							if sum <= 0 {
-								return float32(max(1, len(td.Headers)))
-							}
-							return sum
+						totalGridW := gridContentW + padLeft + padRight
+
+						var scrollState *ui.ScrollState
+						if liveLay != nil {
+							scrollState = liveLay.Scroll
+						}
+						if scrollState == nil {
+							scrollState = &ui.ScrollState{}
 						}
 
-						showSubtleCols := isTableActive || tableHovered || isTableDragging
+						scrollWrap.Children(func() {
+							scrollHost := ui.ScrollHorizontal(c.Key(fmt.Sprintf("nt-hscroll-%d", blk.Line))).
+								FillWidth().TrackScroll(scrollState).Scrollbars(true)
 
-						scrollHost.Children(func() {
-							tableBody := ui.Column(c.Key(fmt.Sprintf("nt-grid-%d", blk.Line))).Width(targetTableW).Shrink(0)
-							tableBody.Children(func() {
-								// 列手柄条（每列上方居中，仅悬停或选中时清晰显现）
-								ui.Row(c.Key(fmt.Sprintf("nt-cgrip-bar-%d", blk.Line))).FillWidth().Height(14).AlignItems(ui.Center).Children(func() {
-									for j := range td.Headers {
-										colIdx := j
-										cSelected := selKind == "col" && selIdx == colIdx
-										cHovered := uiState != nil && uiState.HoverCellLine == blk.Line && uiState.HoverCellCol == colIdx
-										cActive := isTableActive && selKind == "" && activeCol == colIdx
-										slot := ui.Row(c.Key(fmt.Sprintf("tcg-slot-%d-%d", blk.Line, colIdx))).
-											Grow(colWeightAt(colIdx)).Width(0).MinWidth(0).FillHeight().
-											AlignItems(ui.Center).Justify(ui.Center)
-										slot.Children(func() {
-											gripBtn := ui.Button(c.Key(fmt.Sprintf("tcg-%d-%d", blk.Line, colIdx)), "").
-												KeepFocus().Label(i18n.Tf("选择第 %d 列", "Select Column %d", colIdx+1)).Tooltip(i18n.T("选择整列", "Select Column")).
-												Width(22).Height(13).Padding(0).Radius(4).Cursor(ui.CursorPointer).
-												AlignItems(ui.Center).Justify(ui.Center)
-											showGrip := cSelected || cHovered || cActive || gripBtn.Hovered()
-											if cSelected {
-												gripBtn.Background(t.Accent).Border(1, t.Accent).TextColor(t.AccentText)
-											} else if gripBtn.Hovered() {
-												gripBtn.Background(popBg).Border(1, accentBorder).TextColor(t.Accent)
-											} else if showGrip {
-												gripBtn.Background(popBg).Border(1, line).TextColor(faintText)
-											} else {
-												gripBtn.Background(ui.Transparent).Border(0, ui.Transparent).TextColor(ui.Transparent)
-											}
-											gripBtn.Children(func() {
-												if showGrip {
-													ui.Icon(c, icons.GripDots).FontSize(11)
-												}
-											})
-											if gripBtn.Clicked() && uiState != nil {
-												if cSelected && uiState.TableMenuOpen {
-													uiState.TableMenuOpen = false
-													uiState.TableSelKind = ""
-													uiState.TableSelIndex = -1
-												} else {
-													uiState.SelectTableAxis(blk.Line, "col", colIdx)
-												}
-											}
-											if uiState != nil && uiState.TableLine == blk.Line &&
-												uiState.TableMenuOpen && uiState.TableMenuKind == "col" && uiState.TableMenuIndex == colIdx {
-												cNum := colIdx
-												ui.PopoverBase(c, gripBtn, &uiState.TableMenuOpen, func(panel ui.Element) {
-													panel.MinWidth(168).Padding(4).Gap(1).Radius(9).
-														Background(popBg).Border(1, line).Shadow(0, 8, 24, 0, shadowCol).Children(func() {
-														ui.Text(c, i18n.T("对齐方式", "Alignment")).FontSize(10.5).TextColor(faintText).Padding(3, 8, 2, 8)
-														curColAl := AlignLeft
-														if cNum < len(td.Aligns) {
-															curColAl = td.Aligns[cNum]
-														}
-														ui.Row(c).FillWidth().Gap(3).Padding(2, 4).Children(func() {
-															alBtn := func(k string, ic *ui.SVG, a TableAlign, tip string) {
-																b := ui.Button(c.Key(k), "").KeepFocus().Label(tip).Tooltip(tip).
-																	Grow(1).Height(25).Padding(0).Radius(5).Border(0, ui.Transparent).
-																	AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer)
-																if curColAl == a {
-																	b.Background(accentSoft).TextColor(t.Accent)
-																} else if b.Hovered() {
-																	b.Background(hoverBg).TextColor(t.Text)
-																} else {
-																	b.Background(hoverBg.Alpha(0.6)).TextColor(t.TextMuted)
-																}
-																b.Children(func() { ui.Icon(c, ic).FontSize(14) })
-																if b.Clicked() {
-																	doApplyAlign(cNum, a)
-																}
-															}
-															alBtn("cm-al-l", icons.AlignLeft, AlignLeft, i18n.T("左对齐", "Left"))
-															alBtn("cm-al-c", icons.AlignCenter, AlignCenter, i18n.T("居中", "Center"))
-															alBtn("cm-al-r", icons.AlignRight, AlignRight, i18n.T("右对齐", "Right"))
-														})
-														ui.Box(c).Height(1).Margin(3, 4).Background(line)
-														if renderMenuItem("cm-left", i18n.T("左侧插入列", "Insert Column Left"), icons.ColInsertLeft, false) {
-															doInsertColLeft(cNum)
-														}
-														if renderMenuItem("cm-right", i18n.T("右侧插入列", "Insert Column Right"), icons.ColInsertRight, false) {
-															doInsertColRight(cNum)
-														}
-														if renderMenuItem("cm-sort", i18n.T("按此列升序", "Sort Column Ascending"), icons.SortAsc, false) {
-															doSortCol(cNum)
-														}
-														if renderMenuItem("cm-reset-w", i18n.T("重置列宽", "Reset Column Width"), icons.ResetSize, false) {
-															if liveLay != nil {
-																for k := range liveLay.ColWeights {
-																	liveLay.ColWeights[k] = 1.0
-																}
-																liveLay.TableWidth = 0
-																uiState.Rev++
-															}
-															uiState.TableMenuOpen = false
-															uiState.TableSelKind = ""
-														}
-														if len(td.Headers) > 1 {
-															ui.Box(c).Height(1).Margin(3, 4).Background(line)
-															if renderMenuItem("cm-del", i18n.T("删除列", "Delete Column"), icons.Trash, true) {
-																doDeleteCol(cNum)
-															}
-														}
-													})
-												})
-											}
-										})
-										// 对应列分隔线占位，保证列手柄居中对齐每列
-										ui.Box(c).Width(8).Shrink(0)
-									}
-								})
+							scrollHost.Children(func() {
+								tableGrid := ui.Column(c.Key(fmt.Sprintf("nt-grid-%d", blk.Line))).
+									Width(totalGridW).Shrink(0).Padding(topHandleBandH, padRight, padBottom, padLeft)
 
-								// 顶边横线（极简水平线条美学：仅保留横线，无厚重外框）
-								ui.Box(c).FillWidth().Height(1).Background(lineStrong)
+								var hdrRowEl ui.Element
+								rowEls := make([]ui.Element, len(td.Rows))
 
-								// 列宽拖拽分隔线（基于 Dragged() 窗口坐标增量驱动，彻底消除分割线自身位移导致的坐标回弹问题）
-								renderColDivider := func(rowKey string, colIdx int, isOuterRight bool, rowBg ui.Color) {
-									divKey := fmt.Sprintf("tcd-%d-%s-%d", blk.Line, rowKey, colIdx)
-									div := ui.Box(c.Key(divKey)).KeepFocus().
-										Width(8).FillHeight().Shrink(0).Cursor(ui.CursorResizeColumn)
-									if rowBg.A > 0 {
-										div.Background(rowBg)
-									}
-
-									if uiState != nil && liveLay != nil {
-										dx, _, held := div.Dragged()
-										if div.DoubleClicked() {
-											for i := range liveLay.ColWeights {
-												liveLay.ColWeights[i] = 1.0
-											}
-											liveLay.TableWidth = 0
-											uiState.DragTableLine = -1
-											uiState.DragKind = ""
-											uiState.DragHandleKey = ""
-											uiState.DragAccum = 0
-											uiState.DragLivePx = 0
-											uiState.Rev++
-										} else if held {
-											if uiState.DragHandleKey != divKey {
-												uiState.DragTableLine = blk.Line
-												uiState.DragIndex = colIdx
-												uiState.DragHandleKey = divKey
-												uiState.DragAccum = 0
-												uiState.DragTableW = gridW
-												uiState.DragStartSumW = totalColWeight()
-												if isOuterRight {
-													uiState.DragKind = "col-end"
-													uiState.DragStartA = liveLay.ColWeights[colIdx]
-												} else {
-													uiState.DragKind = "col"
-													uiState.DragStartA = liveLay.ColWeights[colIdx]
-													if colIdx+1 < len(liveLay.ColWeights) {
-														uiState.DragStartB = liveLay.ColWeights[colIdx+1]
-													}
-												}
-												uiState.DragLivePx = int(math.Round(float64(gridW * liveLay.ColWeights[colIdx] / max(float32(0.5), uiState.DragStartSumW))))
-												isTableDragging = true
-											}
-											if dx != 0 {
-												uiState.DragAccum += dx
-												if !isOuterRight && uiState.DragKind == "col" && colIdx+1 < len(liveLay.ColWeights) {
-													sumW := max(float32(0.5), uiState.DragStartSumW)
-													tblW := max(float32(160), uiState.DragTableW)
-													deltaWeight := uiState.DragAccum / tblW * sumW
-													minW := max(float32(0.22), 64.0/tblW*sumW)
-													pairSum := uiState.DragStartA + uiState.DragStartB
-													if minW*2 > pairSum {
-														minW = pairSum * 0.25
-													}
-													nextA := uiState.DragStartA + deltaWeight
-													if nextA < minW {
-														nextA = minW
-													}
-													if pairSum-nextA < minW {
-														nextA = pairSum - minW
-													}
-													liveLay.ColWeights[colIdx] = nextA
-													liveLay.ColWeights[colIdx+1] = pairSum - nextA
-													uiState.DragLivePx = int(math.Round(float64(tblW * nextA / sumW)))
-													c.AnimationFrame()
-												} else if isOuterRight && uiState.DragKind == "col-end" && colIdx < len(liveLay.ColWeights) {
-													W0 := max(float32(180), uiState.DragTableW)
-													S0 := max(float32(0.5), uiState.DragStartSumW)
-													oldLastPx := W0 * (uiState.DragStartA / S0)
-													othersPx := W0 - oldLastPx
-													nextLastPx := oldLastPx + uiState.DragAccum
-													if nextLastPx < 64 {
-														nextLastPx = 64
-													}
-													maxTotal := max(availW*2.4, float32(len(td.Headers))*340)
-													W1 := othersPx + nextLastPx
-													if W1 > maxTotal {
-														W1 = maxTotal
-														nextLastPx = W1 - othersPx
-													}
-													// 精确保持前几列像素宽度不变，仅拉伸/收缩最后一列
-													nextLastWeight := uiState.DragStartA + S0*(W1-W0)/W0
-													if nextLastWeight < 0.15 {
-														nextLastWeight = 0.15
-													}
-													liveLay.ColWeights[colIdx] = nextLastWeight
-													liveLay.TableWidth = W1
-													uiState.DragLivePx = int(math.Round(float64(nextLastPx)))
-													c.AnimationFrame()
-												}
-											}
-										} else if uiState.DragHandleKey == divKey {
-											uiState.DragTableLine = -1
-											uiState.DragKind = ""
-											uiState.DragHandleKey = ""
-											uiState.DragAccum = 0
-											uiState.DragLivePx = 0
-											uiState.Rev++
+								tableGrid.Children(func() {
+									// 单元格渲染器
+									cellLHPx, cellLHMul := roundedLineMetrics(cellFont, 1.45)
+									renderCell := func(rowIdx, colIdx int, text string, isHeader bool) {
+										al := AlignLeft
+										if colIdx < len(td.Aligns) {
+											al = td.Aligns[colIdx]
 										}
-									}
+										editing := uiState != nil && uiState.TableLine == blk.Line &&
+											uiState.TableSelKind == "" &&
+											uiState.TableRow == rowIdx && uiState.TableCol == colIdx
+										usePopEd := editing && uiState.CellUsePopover && uiState.TableCellPopoverOpen
+										useInlineEd := editing && !usePopEd
 
-									if div.Hovered() {
-										nextHoverColDiv = colIdx
-									}
-									isDraggingThis := uiState != nil && uiState.DragTableLine == blk.Line &&
-										((!isOuterRight && uiState.DragKind == "col" && uiState.DragIndex == colIdx) ||
-											(isOuterRight && uiState.DragKind == "col-end" && uiState.DragIndex == colIdx))
-									isHoveredAcross := uiState != nil && uiState.HoverColDivLine == blk.Line && uiState.HoverColDivIdx == colIdx
-
-									lineCol := ui.Transparent
-									lineW := float32(1)
-									if isDraggingThis || isHoveredAcross || div.Hovered() {
-										lineCol = t.Accent.Alpha(0.85)
-										lineW = 2
-									} else if !isOuterRight && showSubtleCols {
-										lineCol = line.Alpha(0.85)
-									}
-									div.Draw(func(p *ui.Painter, r ui.Rect) {
-										if lineCol.A == 0 {
-											return
-										}
-										cx := r.X + (r.W-lineW)*0.5
-										if isOuterRight {
-											cx = r.X + r.W - lineW
-										}
-										p.Fill(ui.Rect{X: cx, Y: r.Y, W: lineW, H: r.H}, lineCol, 0)
-									})
-								}
-
-								// 行高拖拽底边（表头及所有数据行（含末行）均支持上下拖拽拉伸与双击重置，基于 Dragged() 增量避免回弹）
-								renderRowDivider := func(rowIdx int, rowEl ui.Element, strong bool) {
-									rdivKey := fmt.Sprintf("trd-%d-%d", blk.Line, rowIdx)
-									rdiv := ui.Box(c.Key(rdivKey)).KeepFocus().
-										FillWidth().Height(7).Cursor(ui.CursorResizeRow)
-
-									if uiState != nil && liveLay != nil {
-										curH := rowEl.LayoutBounds().H
-										if curH < 32 {
-											curH = 38
-										}
-										_, dy, held := rdiv.Dragged()
-										if rdiv.DoubleClicked() {
-											delete(liveLay.RowHeights, rowIdx)
-											uiState.DragTableLine = -1
-											uiState.DragKind = ""
-											uiState.DragHandleKey = ""
-											uiState.DragAccum = 0
-											uiState.DragLivePx = 0
-											uiState.Rev++
-										} else if held {
-											if uiState.DragHandleKey != rdivKey {
-												initH := liveLay.RowHeights[rowIdx]
-												if initH < 32 {
-													initH = curH
-												}
-												uiState.DragTableLine = blk.Line
-												uiState.DragKind = "row"
-												uiState.DragIndex = rowIdx
-												uiState.DragHandleKey = rdivKey
-												uiState.DragAccum = 0
-												uiState.DragStartA = initH
-												uiState.DragLivePx = int(math.Round(float64(initH)))
-												isTableDragging = true
-											}
-											if dy != 0 {
-												uiState.DragAccum += dy
-												nextH := uiState.DragStartA + uiState.DragAccum
-												if nextH < 32 {
-													nextH = 32
-												} else if nextH > 360 {
-													nextH = 360
-												}
-												liveLay.RowHeights[rowIdx] = nextH
-												uiState.DragLivePx = int(math.Round(float64(nextH)))
-												c.AnimationFrame()
-											}
-										} else if uiState.DragHandleKey == rdivKey {
-											uiState.DragTableLine = -1
-											uiState.DragKind = ""
-											uiState.DragHandleKey = ""
-											uiState.DragAccum = 0
-											uiState.DragLivePx = 0
-											uiState.Rev++
-										}
-									}
-
-									if rdiv.Hovered() {
-										nextHoverRowDiv = rowIdx
-									}
-									isDraggingThis := uiState != nil && uiState.DragTableLine == blk.Line &&
-										uiState.DragKind == "row" && uiState.DragIndex == rowIdx
-									isHoveredThis := rdiv.Hovered() || (uiState != nil && uiState.HoverRowDivLine == blk.Line && uiState.HoverRowDivIdx == rowIdx)
-									lineCol := line
-									if strong {
-										lineCol = lineStrong
-									}
-									lineH := float32(1)
-									if isDraggingThis || isHoveredThis {
-										lineCol = t.Accent.Alpha(0.85)
-										lineH = 2
-									}
-									rdiv.Draw(func(p *ui.Painter, r ui.Rect) {
-										cy := r.Y + (r.H-lineH)*0.5
-										p.Fill(ui.Rect{X: r.X, Y: cy, W: r.W, H: lineH}, lineCol, 0)
-									})
-								}
-
-								// 单元格渲染器
-								renderCell := func(rowIdx, colIdx int, text string, isHeader bool) {
-									al := AlignLeft
-									if colIdx < len(td.Aligns) {
-										al = td.Aligns[colIdx]
-									}
-									editing := uiState != nil && uiState.TableLine == blk.Line &&
-										uiState.TableSelKind == "" &&
-										uiState.TableRow == rowIdx && uiState.TableCol == colIdx
-									isAxisSelected := isTableActive &&
-										((selKind == "row" && rowIdx == selIdx) || (selKind == "col" && colIdx == selIdx))
-									isCross := isTableActive && selKind == "" && !editing &&
-										(rowIdx == activeRow || colIdx == activeCol)
-
-									cellKey := fmt.Sprintf("tc-%d-%d-%d", blk.Line, rowIdx, colIdx)
-									padV, padH := float32(9), float32(12)
-									if editing {
-										padV, padH = 7, 8
-									}
-									cellBox := ui.Row(c.Key(cellKey)).Grow(colWeightAt(colIdx)).Width(0).MinWidth(0).Padding(padV, padH).
-										AlignItems(ui.Center).Justify(alignToUI(al)).Clip()
-									if cellBox.Hovered() {
-										nextHoverRow = rowIdx
-										nextHoverCol = colIdx
-									}
-									if editing {
-										cellBox.Background(t.Background).Border(1.5, accentBorder).Radius(2)
-									} else if isAxisSelected {
-										cellBox.Background(accentSoft)
-									} else if isCross {
-										if isHeader {
-											cellBox.Background(accentCrossHdr)
+										cellKey := fmt.Sprintf("tc-%d-%d-%d", blk.Line, rowIdx, colIdx)
+										cellKeyID := blk.Line*100000 + (rowIdx+2)*1000 + colIdx
+										cellBox := ui.Row(c.Key(cellKey)).Width(colWidths[colIdx]).Shrink(0).MinWidth(0).
+											Border(0, ui.Transparent).Background(ui.Transparent).
+											AlignItems(ui.Start).Justify(alignToUI(al)).Clip().
+											Transition(uianim.ColorFade())
+										if useInlineEd {
+											// editor.View 无行号槽时内置 textX=8px 与右侧 4px 留白，扣减后与阅读态严格 0px 对齐
+											cellBox.Padding(cellPadV, max(0, cellPadH-4), cellPadV, max(0, cellPadH-8))
 										} else {
-											cellBox.Background(accentCross)
+											cellBox.Padding(cellPadV, cellPadH)
 										}
-									}
+										if cellBox.Hovered() {
+											nextHoverRow = rowIdx
+											nextHoverCol = colIdx
+											if !editing && uiState != nil {
+												recordSubEditorReadHeight(cellBox, &uiState.cellFit, cellKeyID, cellPadV*2)
+											}
+										}
 
-									var linkInCell string
-									cellBox.Children(func() {
-										if editing {
+										var cellEd *editor.State
+										var popEdActive bool
+										setupCellEd := func(inlineMode bool) {
 											if uiState.CellEditor == nil || uiState.CellEditor.Buffer == nil {
 												uiState.SelectTableCell(blk.Line, rowIdx, colIdx, text)
 											}
-											cellEd := uiState.CellEditor
-											cellTheme := *editor.DefaultTheme(t)
-											cellTheme.Background = TransparentEditorColor
-											cellTheme.ActiveLine = TransparentEditorColor
-											cellEd.Font = ui.Font{Family: fontFamily, Size: cellFont}
-											cellEd.LineHeight = 1.45
-											cellEd.Theme = &cellTheme
+											cellEd = uiState.CellEditor
+											headerW := 0
+											if isHeader && inlineMode {
+												headerW = 700
+											}
+											if inlineMode {
+												cellTheme := buildSubEditorTheme(spec, t, t.Text, t.Accent, codeCol, t.Accent)
+												cellEd.Theme = cellTheme
+												cellEd.Font = ui.Font{Family: fontFamily, Size: cellFont, Weight: headerW}
+												cellEd.LineHeight = cellLHMul
+
+												curSubVer := cellEd.Buffer.Version()
+												curSel := cellEd.Selection()
+												if curSubVer != uiState.CellDecVer || curSel.Anchor != uiState.CellDecAnchor || curSel.Head != uiState.CellDecHead {
+													subDec := Compute(cellEd, Options{
+														FontFamily:        fontFamily,
+														BaseFontSize:      cellFont,
+														ThemeSpec:         spec,
+														CompactBlankLines: false,
+														SubEditor:         true,
+														InlineOnly:        true,
+														OnOpenLink:        onOpenLink,
+													})
+													cellEd.SetReplacements(subDec.Replacements)
+													cellEd.SetBlocks(subDec.Blocks)
+													cellEd.SetLineStyles(subDec.LineStyles)
+													cellEd.TextBackgrounds = nil
+													uiState.CellCodeBgs = subDec.TextBackgrounds
+													uiState.CellDecVer = curSubVer
+													uiState.CellDecAnchor = curSel.Anchor
+													uiState.CellDecHead = curSel.Head
+												}
+											} else {
+												popTheme := buildSubEditorTheme(spec, t, t.Text, t.Accent, codeCol, t.Accent)
+												cellEd.Theme = popTheme
+												cellEd.Font = ui.Font{Family: MonoFont, Size: max(float32(12), cellFont-0.5)}
+												cellEd.LineHeight = 1.5
+												cellEd.SetReplacements(nil)
+												cellEd.SetBlocks(nil)
+												cellEd.SetLineStyles(nil)
+												cellEd.TextBackgrounds = nil
+												uiState.CellCodeBgs = nil
+											}
 											cellEd.SoftWrap = true
 											cellEd.FitContent = true
 											cellEd.NoScrollbars = true
@@ -1542,31 +1556,41 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 
 											rCur, cCur := rowIdx, colIdx
 											moveToNextRow := func() {
+												flushCellEdit()
+												_, _, curTD, ok := locateTable()
+												if !ok {
+													curTD = td
+												}
 												nextRow := rCur + 1
-												if nextRow >= len(td.Rows) {
+												if nextRow >= len(curTD.Rows) {
 													mutateTable(func(d *TableData) { d.AddRow() })
 													if liveLay != nil {
-														liveLay.InsertRow(len(td.Rows))
+														liveLay.InsertRow(len(curTD.Rows))
 													}
-													uiState.SelectTableCell(blk.Line, len(td.Rows), cCur, "")
+													uiState.SelectTableCell(blk.Line, len(curTD.Rows), cCur, "")
 												} else {
 													nextVal := ""
-													if cCur < len(td.Rows[nextRow]) {
-														nextVal = td.Rows[nextRow][cCur]
+													if cCur < len(curTD.Rows[nextRow]) {
+														nextVal = curTD.Rows[nextRow][cCur]
 													}
 													uiState.SelectTableCell(blk.Line, nextRow, cCur, nextVal)
 												}
 											}
 											moveByTab := func(prev bool) {
-												cols := len(td.Headers)
-												if cols == 0 {
+												flushCellEdit()
+												_, _, curTD, ok := locateTable()
+												if !ok {
+													curTD = td
+												}
+												numCols := len(curTD.Headers)
+												if numCols == 0 {
 													return
 												}
 												nr, nc := rCur, cCur
 												if prev {
 													nc--
 													if nc < 0 {
-														nc = cols - 1
+														nc = numCols - 1
 														nr--
 														if nr < -1 {
 															return
@@ -1574,24 +1598,24 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 													}
 												} else {
 													nc++
-													if nc >= cols {
+													if nc >= numCols {
 														nc = 0
 														nr++
-														if nr >= len(td.Rows) {
+														if nr >= len(curTD.Rows) {
 															mutateTable(func(d *TableData) { d.AddRow() })
 															if liveLay != nil {
-																liveLay.InsertRow(len(td.Rows))
+																liveLay.InsertRow(len(curTD.Rows))
 															}
-															uiState.SelectTableCell(blk.Line, len(td.Rows), 0, "")
+															uiState.SelectTableCell(blk.Line, len(curTD.Rows), 0, "")
 															return
 														}
 													}
 												}
 												nextVal := ""
-												if nr == -1 && nc < len(td.Headers) {
-													nextVal = td.Headers[nc]
-												} else if nr >= 0 && nr < len(td.Rows) && nc < len(td.Rows[nr]) {
-													nextVal = td.Rows[nr][nc]
+												if nr == -1 && nc < len(curTD.Headers) {
+													nextVal = curTD.Headers[nc]
+												} else if nr >= 0 && nr < len(curTD.Rows) && nc < len(curTD.Rows[nr]) {
+													nextVal = curTD.Rows[nr][nc]
 												}
 												uiState.SelectTableCell(blk.Line, nr, nc, nextVal)
 											}
@@ -1604,16 +1628,15 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 												}
 												if ev.Kind == ui.InputKeyDown {
 													if ev.Key == ui.KeyEscape {
+														flushCellEdit()
 														uiState.CloseTableEditor()
 														uiState.NeedMainEditorFocus = true
 														return true
 													}
-													// Ctrl+Enter / Cmd+Enter 在当前行下方插入新行并聚焦
 													if ev.Key == ui.KeyEnter && (ev.Mods == ui.Ctrl || ev.Mods == ui.Super) {
 														doInsertRowBelow(rCur)
 														return true
 													}
-													// Enter 提交并移至下一行同列；Shift+Enter 在单元格内换行（同步为 <br>）
 													if ev.Key == ui.KeyEnter && ev.Mods == 0 {
 														moveToNextRow()
 														return true
@@ -1625,304 +1648,746 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 												}
 												return false
 											}
-
-											edEl := editor.View(c.Key(cellKey+"-ed"), cellEd).
-												Grow(1).FillWidth().FocusRingColor(ui.Transparent)
-											if uiState.CellNeedFocus {
-												edEl.Focus()
-												uiState.CellNeedFocus = false
-											}
-											if ver := cellEd.Buffer.Version(); ver != uiState.CellEditorSyncVer {
-												uiState.CellEditorSyncVer = ver
-												val := editableToCellMarkdown(cellEd.Buffer.String())
-												uiState.CellDraft = val
-												mutateTable(func(d *TableData) { d.SetCell(rCur, cCur, val) })
-											}
-											return
+										}
+										if editing {
+											setupCellEd(useInlineEd)
+											popEdActive = usePopEd
 										}
 
-										// 空单元格也保持最小点击高度，方便直接点击空表头或空数据格
-										if strings.TrimSpace(text) == "" {
-											ph := " "
-											if isHeader && isTableActive {
-												ph = i18n.T("列名", "Column")
-											}
-											ui.Text(c, ph).Font(fontFamily).FontSize(cellFont).TextColor(faintText.Alpha(0.45))
-											return
+										displayText := text
+										if usePopEd && cellEd != nil && cellEd.Buffer != nil {
+											displayText = editableToCellMarkdown(cellEd.Buffer.String())
 										}
 
-										cellFindsFor := func(cellText string, rowIdx, colIdx int) []FindMatch {
-											if len(findMatches) == 0 || st == nil || st.Buffer == nil {
-												return nil
-											}
-											bufLine := blk.Line
-											if rowIdx >= 0 {
-												bufLine = blk.Line + 2 + rowIdx
-											}
-											if bufLine < 0 || bufLine >= st.Buffer.LineCount() {
-												return nil
-											}
-											rawLine := strings.TrimRight(st.Buffer.Line(bufLine), "\r")
-											lineBase := st.Buffer.Offset(editor.Pos{Line: bufLine, Col: 0})
-											cellStartCol, cellEndCol, ok := locateTableCellSpan(rawLine, colIdx)
-											if !ok {
-												return nil
-											}
-											absLo := lineBase + cellStartCol
-											absHi := lineBase + cellEndCol
-											var out []FindMatch
-											for _, m := range findMatches {
-												if m.End <= absLo || m.Start >= absHi {
-													continue
+										var linkInCell string
+										cellBox.Children(func() {
+											if useInlineEd && cellEd != nil {
+												pillWrap := ui.Box(c).Grow(1).FillWidth()
+												attachSubEditorCodePills(pillWrap, cellEd, uiState.CellCodeBgs)
+												pillWrap.Children(func() {
+													edEl := editor.View(c.Key(cellKey+"-ed"), cellEd).
+														Grow(1).FillWidth().FocusRingColor(ui.Transparent)
+													fallbackCellH := float32(0)
+													if liveLay != nil && liveLay.MeasuredRowH[rowIdx] > cellPadV*2 {
+														fallbackCellH = liveLay.MeasuredRowH[rowIdx] - cellPadV*2
+													}
+													guardSubEditorFitContent(edEl, cellEd, &uiState.cellFit, cellKeyID, fallbackCellH)
+													if uiState.CellNeedFocus {
+														edEl.Focus()
+														uiState.CellNeedFocus = false
+													}
+												})
+												if ver := cellEd.Buffer.Version(); ver != uiState.CellEditorSyncVer {
+													uiState.CellEditorSyncVer = ver
+													val := editableToCellMarkdown(cellEd.Buffer.String())
+													uiState.CellDraft = val
+													mutateTable(func(d *TableData) { d.SetCell(rowIdx, colIdx, val) })
 												}
-												s := max(m.Start, absLo) - absLo
-												e := min(m.End, absHi) - absLo
-												if e > s && e <= len(cellText) {
-													out = append(out, FindMatch{Start: s, End: e, Active: m.Active})
-												}
+												return
 											}
-											return out
-										}
-										cellFinds := cellFindsFor(text, rowIdx, colIdx)
-										visLines := splitCellVisualLines(text)
-										if len(visLines) <= 1 {
-											_, linkInCell = renderInlineMarkdownText(c, text, inlineRichOpts{
-												FontFamily:      fontFamily,
-												FontSize:        cellFont,
-												TextColor:       t.Text,
-												CodeColor:       codeCol,
-												CodeBg:          codeBg,
-												AccentColor:     t.Accent,
-												BoldBase:        isHeader,
-												Align:           alignToUI(al),
-												LineHeight:      1.45,
-												BreakLongTokens: true,
-												FindMatches:     cellFinds,
-												DarkTheme:       t.Dark,
-											})
-										} else {
-											ui.Column(c).Grow(1).MinWidth(0).FillWidth().Gap(2).Children(func() {
-												searchFrom := 0
-												for _, ln := range visLines {
-													var subFinds []FindMatch
-													if len(cellFinds) > 0 && ln != "" {
-														if relIdx := strings.Index(text[searchFrom:], ln); relIdx >= 0 {
-															lo := searchFrom + relIdx
-															hi := lo + len(ln)
-															searchFrom = hi
-															for _, cf := range cellFinds {
-																if cf.End <= lo || cf.Start >= hi {
-																	continue
-																}
-																s := max(cf.Start, lo) - lo
-																e := min(cf.End, hi) - lo
-																if e > s {
-																	subFinds = append(subFinds, FindMatch{Start: s, End: e, Active: cf.Active})
+
+											if strings.TrimSpace(displayText) == "" {
+												ph := " "
+												if isHeader && isTableActive {
+													ph = i18n.T("列名", "Column")
+												}
+												ui.Text(c, ph).Font(fontFamily).FontSize(cellFont).FixedLineHeight(cellLHPx).TextColor(faintText.Alpha(0.45))
+												return
+											}
+
+											cellFindsFor := func(cellText string, rowIdx, colIdx int) []FindMatch {
+												if len(findMatches) == 0 || st == nil || st.Buffer == nil {
+													return nil
+												}
+												bufLine := blk.Line
+												if rowIdx >= 0 {
+													bufLine = blk.Line + 2 + rowIdx
+												}
+												if bufLine < 0 || bufLine >= st.Buffer.LineCount() {
+													return nil
+												}
+												rawLine := strings.TrimRight(st.Buffer.Line(bufLine), "\r")
+												lineBase := st.Buffer.Offset(editor.Pos{Line: bufLine, Col: 0})
+												cellStartCol, cellEndCol, ok := locateTableCellSpan(rawLine, colIdx)
+												if !ok {
+													return nil
+												}
+												absLo := lineBase + cellStartCol
+												absHi := lineBase + cellEndCol
+												var out []FindMatch
+												for _, m := range findMatches {
+													if m.End <= absLo || m.Start >= absHi {
+														continue
+													}
+													s := max(m.Start, absLo) - absLo
+													e := min(m.End, absHi) - absLo
+													if e > s && e <= len(cellText) {
+														out = append(out, FindMatch{Start: s, End: e, Active: m.Active})
+													}
+												}
+												return out
+											}
+											cellFinds := cellFindsFor(displayText, rowIdx, colIdx)
+											visLines := splitCellVisualLines(displayText)
+											if len(visLines) <= 1 {
+												_, linkInCell = renderInlineMarkdownText(c, displayText, inlineRichOpts{
+													FontFamily:            fontFamily,
+													FontSize:              cellFont,
+													TextColor:             t.Text,
+													CodeColor:             codeCol,
+													CodeBg:                codeBg,
+													AccentColor:           t.Accent,
+													BoldBase:              isHeader,
+													Align:                 alignToUI(al),
+													LineHeight:            1.45,
+													FixedLineHeight:       cellLHPx,
+													MatchEditorInlineCode: true,
+													BreakLongTokens:       true,
+													FindMatches:           cellFinds,
+													DarkTheme:             t.Dark,
+												})
+											} else {
+												ui.Column(c).Grow(1).MinWidth(0).FillWidth().Gap(0).Children(func() {
+													searchFrom := 0
+													for _, ln := range visLines {
+														var subFinds []FindMatch
+														if len(cellFinds) > 0 && ln != "" {
+															if relIdx := strings.Index(displayText[searchFrom:], ln); relIdx >= 0 {
+																lo := searchFrom + relIdx
+																hi := lo + len(ln)
+																searchFrom = hi
+																for _, cf := range cellFinds {
+																	if cf.End <= lo || cf.Start >= hi {
+																		continue
+																	}
+																	s := max(cf.Start, lo) - lo
+																	e := min(cf.End, hi) - lo
+																	if e > s {
+																		subFinds = append(subFinds, FindMatch{Start: s, End: e, Active: cf.Active})
+																	}
 																}
 															}
 														}
+														_, l := renderInlineMarkdownText(c, ln, inlineRichOpts{
+															FontFamily:            fontFamily,
+															FontSize:              cellFont,
+															TextColor:             t.Text,
+															CodeColor:             codeCol,
+															CodeBg:                codeBg,
+															AccentColor:           t.Accent,
+															BoldBase:              isHeader,
+															Align:                 alignToUI(al),
+															LineHeight:            1.45,
+															FixedLineHeight:       cellLHPx,
+															MatchEditorInlineCode: true,
+															BreakLongTokens:       true,
+															FindMatches:           subFinds,
+															DarkTheme:             t.Dark,
+														})
+														if linkInCell == "" && l != "" {
+															linkInCell = l
+														}
 													}
-													_, l := renderInlineMarkdownText(c, ln, inlineRichOpts{
-														FontFamily:      fontFamily,
-														FontSize:        cellFont,
-														TextColor:       t.Text,
-														CodeColor:       codeCol,
-														CodeBg:          codeBg,
-														AccentColor:     t.Accent,
-														BoldBase:        isHeader,
-														Align:           alignToUI(al),
-														LineHeight:      1.45,
-														BreakLongTokens: true,
-														FindMatches:     subFinds,
-														DarkTheme:       t.Dark,
+												})
+											}
+										})
+										if popEdActive && cellEd != nil {
+											popOpen := uiState.TableCellPopoverOpen
+											ui.PopoverBase(c, cellBox, &popOpen, func(panel ui.Element) {
+												panel.Margin(4, 0, 0, 0).MinWidth(clampFloat32(colWidths[colIdx], 240, 440)).MaxWidth(480).
+													Transition(uianim.MicroPop())
+												styleMenuPanel(fmt.Sprintf("tbl-cellpop-%d-%d-%d", blk.Line, rowIdx, colIdx), panel)
+												panel.Children(func() {
+													ui.Column(c).FillWidth().Padding(4, 6).Gap(5).Children(func() {
+														inBox := ui.Box(c).FillWidth().Padding(5, 4).Radius(6).
+															Background(t.Background).Border(1, t.Border.Alpha(0.75))
+														inBox.Children(func() {
+															edEl := editor.View(c.Key(cellKey+"-ed"), cellEd).
+																FillWidth().FocusRingColor(ui.Transparent)
+															if uiState.CellNeedFocus {
+																edEl.Focus()
+																uiState.CellNeedFocus = false
+															}
+														})
+														if ver := cellEd.Buffer.Version(); ver != uiState.CellEditorSyncVer {
+															uiState.CellEditorSyncVer = ver
+															val := editableToCellMarkdown(cellEd.Buffer.String())
+															uiState.CellDraft = val
+															mutateTable(func(d *TableData) { d.SetCell(rowIdx, colIdx, val) })
+														}
+														ui.Text(c, i18n.T("实时预览 · Tab 下一格 · Esc 完成", "Live preview · Tab next · Esc done")).
+															FontSize(10.5).TextColor(faintText)
 													})
-													if linkInCell == "" && l != "" {
-														linkInCell = l
+												})
+											})
+											if !popOpen && uiState.TableLine == blk.Line && uiState.TableRow == rowIdx && uiState.TableCol == colIdx {
+												flushCellEdit()
+												uiState.CloseTableEditor()
+											}
+										}
+										if !editing && uiState != nil {
+											rIdx, cIdx, hdr, cellText, cellLink := rowIdx, colIdx, isHeader, text, linkInCell
+											cellKeyTag := (rIdx+2)*10000 + cIdx
+											cellBox.Selectable()
+											cellBox.HandleInput(func(ev ui.InputEvent) bool {
+												if ev.Kind == ui.InputPointerDown && ev.Button == 1 {
+													return true
+												}
+												if ev.Kind == ui.InputPointerUp && ev.Button == 1 && !ev.Canceled {
+													flushCellEdit()
+													CollapseMainEditorSelection(st, uiState)
+													if hdr {
+														uiState.SelectTableAxis(blk.Line, "col", cIdx)
+													} else {
+														uiState.SelectTableAxis(blk.Line, "row", rIdx)
+													}
+													return true
+												}
+												return false
+											})
+											cellBox.ObserveInput(func(ev ui.InputEvent) {
+												switch ev.Kind {
+												case ui.InputPointerDown:
+													if ev.Button == 0 && ev.Mods == 0 && ev.Clicks == 1 {
+														uiState.cellPress = htmlBlockPressState{
+															active:     true,
+															blockLine:  blk.Line,
+															targetLine: cellKeyTag,
+															url:        cellLink,
+															x:          ev.X,
+															y:          ev.Y,
+														}
+													} else {
+														uiState.cellPress.active = false
+													}
+												case ui.InputPointerUp:
+													if !uiState.cellPress.active || uiState.cellPress.blockLine != blk.Line || uiState.cellPress.targetLine != cellKeyTag {
+														return
+													}
+													p := uiState.cellPress
+													uiState.cellPress.active = false
+													if ev.Canceled || ev.Button != 0 || ev.Mods != 0 {
+														return
+													}
+													dx, dy := ev.X-p.x, ev.Y-p.y
+													if dx*dx+dy*dy <= 16 {
+														if p.url != "" && onOpenLink != nil && len(parseInlineMarkdownSegs(cellText)) == 1 {
+															onOpenLink(p.url)
+															return
+														}
+														flushCellEdit()
+														CollapseMainEditorSelection(st, uiState)
+														uiState.SelectTableCell(blk.Line, rIdx, cIdx, cellText)
 													}
 												}
 											})
 										}
-									})
-									if !editing && cellBox.Clicked() {
-										if linkInCell != "" && onOpenLink != nil && len(parseInlineMarkdownSegs(text)) == 1 {
-											onOpenLink(linkInCell)
-											return
-										}
-										if uiState != nil {
-											CollapseMainEditorSelection(st, uiState)
-											uiState.SelectTableCell(blk.Line, rowIdx, colIdx, text)
-										}
 									}
-								}
 
-								// 表头行 + 可拖拽行高底边
-								hdrRow := ui.Row(c.Key(fmt.Sprintf("tr-%d-hdr", blk.Line))).FillWidth().Background(headerBg).AlignItems(ui.Stretch)
-								if liveLay != nil && liveLay.RowHeights[-1] > 0 {
-									hdrRow.MinHeight(liveLay.RowHeights[-1])
-								}
-								hdrRowBg := ui.Transparent
-								if isTableActive && selKind == "" && activeRow == -1 {
-									hdrRowBg = accentCrossHdr
-								}
-								hdrRow.Children(func() {
-									for j, h := range td.Headers {
-										renderCell(-1, j, h, true)
-										renderColDivider("h", j, j == len(td.Headers)-1, hdrRowBg)
+									// 表头行（透明底色，仅靠加粗字体与底线区隔）
+									hdrRowEl = ui.Row(c.Key(fmt.Sprintf("tr-%d-hdr", blk.Line))).FillWidth().AlignItems(ui.Stretch)
+									if liveLay != nil && liveLay.RowHeights[-1] > 0 {
+										hdrRowEl.MinHeight(liveLay.RowHeights[-1])
 									}
-								})
-								if liveLay != nil {
-									if liveLay.MeasuredRowH == nil {
-										liveLay.MeasuredRowH = make(map[int]float32)
-									}
-									if mh := hdrRow.LayoutBounds().H; mh > 20 {
-										liveLay.MeasuredRowH[-1] = mh
-									}
-								}
-								renderRowDivider(-1, hdrRow, true)
-
-								// 数据行 + 每行可拖拽行高底边
-								if len(td.Rows) == 0 {
-									ui.Row(c).FillWidth().Padding(10, 12).Justify(ui.Center).Children(func() {
-										ui.Text(c, i18n.T("点击下方「+」添加一行", "Click \"+\" below to add a row")).FontSize(12).TextColor(faintText)
+									hdrRowEl.Children(func() {
+										for j, h := range td.Headers {
+											renderCell(-1, j, h, true)
+										}
 									})
-								} else {
-									for rIdx, row := range td.Rows {
-										r := ui.Row(c.Key(fmt.Sprintf("tr-%d-%d", blk.Line, rIdx))).FillWidth().AlignItems(ui.Stretch)
-										if rIdx%2 == 1 && stripeBg.A > 0 {
-											r.Background(stripeBg)
+									if liveLay != nil {
+										if liveLay.MeasuredRowH == nil {
+											liveLay.MeasuredRowH = make(map[int]float32)
 										}
-										if liveLay != nil && liveLay.RowHeights[rIdx] > 0 {
-											r.MinHeight(liveLay.RowHeights[rIdx])
+										if mh := hdrRowEl.LayoutBounds().H; mh > 20 {
+											if math.Abs(float64(mh-liveLay.MeasuredRowH[-1])) > 0.5 {
+												c.AnimationFrame()
+											}
+											liveLay.MeasuredRowH[-1] = mh
 										}
-										rowDivBg := ui.Transparent
-										if isTableActive && selKind == "row" && selIdx == rIdx {
-											rowDivBg = accentSoft
-										} else if isTableActive && selKind == "" && activeRow == rIdx {
-											rowDivBg = accentCross
+									}
+
+									// 数据行（透明无斑马纹，行间零间距以保证竖线与选框完全连续）
+									if len(td.Rows) == 0 {
+										emptyRow := ui.Row(c.Key(fmt.Sprintf("tr-%d-empty", blk.Line))).FillWidth().
+											Padding(10, 14).Justify(ui.Center).Cursor(ui.CursorPointer)
+										emptyRow.Children(func() {
+											ui.Text(c, i18n.T("点击此处添加第一行", "Click to add a row")).FontSize(12).TextColor(faintText)
+										})
+										if emptyRow.Clicked() {
+											doInsertRowBelow(-1)
 										}
-										r.Children(func() {
-											for j, cellText := range row {
-												renderCell(rIdx, j, cellText, false)
-												renderColDivider(fmt.Sprintf("r%d", rIdx), j, j == len(td.Headers)-1, rowDivBg)
+									} else {
+										for rIdx, row := range td.Rows {
+											rowEl := ui.Row(c.Key(fmt.Sprintf("tr-%d-%d", blk.Line, rIdx))).FillWidth().AlignItems(ui.Stretch)
+											if liveLay != nil && liveLay.RowHeights[rIdx] > 0 {
+												rowEl.MinHeight(liveLay.RowHeights[rIdx])
+											}
+											rowEl.Children(func() {
+												for j := 0; j < cols; j++ {
+													cellText := ""
+													if j < len(row) {
+														cellText = row[j]
+													}
+													renderCell(rIdx, j, cellText, false)
+												}
+											})
+											rowEls[rIdx] = rowEl
+											if liveLay != nil {
+												if liveLay.MeasuredRowH == nil {
+													liveLay.MeasuredRowH = make(map[int]float32)
+												}
+												if mh := rowEl.LayoutBounds().H; mh > 20 {
+													if math.Abs(float64(mh-liveLay.MeasuredRowH[rIdx])) > 0.5 {
+														c.AnimationFrame()
+													}
+													liveLay.MeasuredRowH[rIdx] = mh
+												}
+											}
+										}
+									}
+
+									// 计算各行底线 Y 坐标用于放置零占位的绝对定位行高/列宽拖拽热区
+									curHdrH := hdrRowEl.LayoutBounds().H
+									if curHdrH <= 20 {
+										curHdrH = measuredRowH(-1)
+									} else if liveLay != nil && liveLay.RowHeights[-1] > curHdrH {
+										curHdrH = liveLay.RowHeights[-1]
+									}
+									cumY := topHandleBandH + curHdrH
+									rowBottomY := make([]float32, len(td.Rows)+1)
+									rowBottomY[0] = cumY
+									for rIdx := range td.Rows {
+										rh := float32(0)
+										if rowEls[rIdx] != (ui.Element{}) {
+											rh = rowEls[rIdx].LayoutBounds().H
+										}
+										if rh <= 20 {
+											rh = measuredRowH(rIdx)
+										} else if liveLay != nil && liveLay.RowHeights[rIdx] > rh {
+											rh = liveLay.RowHeights[rIdx]
+										}
+										cumY += rh
+										rowBottomY[rIdx+1] = cumY
+									}
+									estGridContentH := max(float32(38), cumY-topHandleBandH)
+
+									// 行高拖拽底边热区（位于各行底线居中 6px，不产生行间距断层）
+									bindRowResizeHit := func(rowIdx int, yPos float32, refH float32) {
+										rdivKey := fmt.Sprintf("trd-%d-%d", blk.Line, rowIdx)
+										rdiv := ui.Box(c.Key(rdivKey)).KeepFocus().Absolute().
+											Left(padLeft).Top(yPos - 3).Width(gridContentW).Height(6).
+											ZIndex(2).Cursor(ui.CursorResizeRow)
+
+										if uiState != nil && liveLay != nil {
+											_, dy, held := rdiv.Dragged()
+											if rdiv.DoubleClicked() {
+												delete(liveLay.RowHeights, rowIdx)
+												uiState.DragTableLine = -1
+												uiState.DragKind = ""
+												uiState.DragHandleKey = ""
+												uiState.DragAccum = 0
+												uiState.DragLivePx = 0
+												uiState.Rev++
+											} else if held {
+												if uiState.DragHandleKey != rdivKey {
+													initH := liveLay.RowHeights[rowIdx]
+													if initH < 32 {
+														initH = refH
+													}
+													uiState.DragTableLine = blk.Line
+													uiState.DragKind = "row"
+													uiState.DragIndex = rowIdx
+													uiState.DragHandleKey = rdivKey
+													uiState.DragAccum = 0
+													uiState.DragStartA = initH
+													uiState.DragLivePx = int(math.Round(float64(initH)))
+													isTableDragging = true
+												}
+												if dy != 0 {
+													uiState.DragAccum += dy
+													nextH := clampFloat32(uiState.DragStartA+uiState.DragAccum, 32, 360)
+													liveLay.RowHeights[rowIdx] = nextH
+													uiState.DragLivePx = int(math.Round(float64(nextH)))
+													c.AnimationFrame()
+												}
+											} else if uiState.DragHandleKey == rdivKey {
+												uiState.DragTableLine = -1
+												uiState.DragKind = ""
+												uiState.DragHandleKey = ""
+												uiState.DragAccum = 0
+												uiState.DragLivePx = 0
+												uiState.Rev++
+											}
+										}
+										if rdiv.Hovered() {
+											nextHoverRowDiv = rowIdx
+										}
+									}
+									bindRowResizeHit(-1, rowBottomY[0], curHdrH)
+									for rIdx := range td.Rows {
+										rh := rowBottomY[rIdx+1] - rowBottomY[rIdx]
+										bindRowResizeHit(rIdx, rowBottomY[rIdx+1], rh)
+									}
+
+									// 列宽独立拖拽热区（每列右边框 10px 命中带，双击恢复该列内容自适应宽度）
+									for j := 0; j < cols; j++ {
+										colIdx := j
+										divKey := fmt.Sprintf("tcd-%d-%d", blk.Line, colIdx)
+										div := ui.Box(c.Key(divKey)).KeepFocus().Absolute().
+											Left(padLeft + colRightX[colIdx] - 5).Top(topHandleBandH).
+											Width(10).Height(estGridContentH).ZIndex(3).Cursor(ui.CursorResizeColumn)
+
+										if uiState != nil && liveLay != nil {
+											dx, _, held := div.Dragged()
+											if div.DoubleClicked() {
+												doFitColWidth(colIdx)
+												uiState.DragTableLine = -1
+												uiState.DragKind = ""
+												uiState.DragHandleKey = ""
+												uiState.DragAccum = 0
+												uiState.DragLivePx = 0
+											} else if held {
+												if uiState.DragHandleKey != divKey {
+													uiState.DragTableLine = blk.Line
+													uiState.DragKind = "col"
+													uiState.DragIndex = colIdx
+													uiState.DragHandleKey = divKey
+													uiState.DragAccum = 0
+													uiState.DragStartA = colWidths[colIdx]
+													uiState.DragLivePx = int(math.Round(float64(colWidths[colIdx])))
+													isTableDragging = true
+												}
+												if dx != 0 {
+													uiState.DragAccum += dx
+													nextW := clampFloat32(uiState.DragStartA+uiState.DragAccum, minColW, maxColW)
+													if len(liveLay.ColWidths) != cols {
+														liveLay.ColWidths = make([]float32, cols)
+													}
+													liveLay.ColWidths[colIdx] = nextW
+													uiState.DragLivePx = int(math.Round(float64(nextW)))
+													c.AnimationFrame()
+												}
+											} else if uiState.DragHandleKey == divKey {
+												uiState.DragTableLine = -1
+												uiState.DragKind = ""
+												uiState.DragHandleKey = ""
+												uiState.DragAccum = 0
+												uiState.DragLivePx = 0
+												uiState.Rev++
+											}
+										}
+										if div.Hovered() {
+											nextHoverColDiv = colIdx
+										}
+									}
+
+									// 顶部列胶囊手柄（居中骑跨在每列表头上边，仅悬停该列表头、编辑该列表头或选中该列时显现）
+									for j := 0; j < cols; j++ {
+										colIdx := j
+										cSelected := selKind == "col" && selIdx == colIdx
+										cHovered := uiState != nil && uiState.HoverCellLine == blk.Line && uiState.HoverCellRow == -1 && uiState.HoverCellCol == colIdx
+										cActive := isTableActive && selKind == "" && activeRow == -1 && activeCol == colIdx
+
+										pillWrap := ui.Row(c.Key(fmt.Sprintf("tcg-slot-%d-%d", blk.Line, colIdx))).Absolute().
+											Left(padLeft + colLeftX[colIdx] + colWidths[colIdx]*0.5 - 13).
+											Top(topHandleBandH - 7).Width(26).Height(14).ZIndex(4).
+											AlignItems(ui.Center).Justify(ui.Center)
+										wrapHov := pillWrap.Hovered()
+										if wrapHov {
+											nextHoverRow = -1
+											nextHoverCol = colIdx
+										}
+
+										pillWrap.Children(func() {
+											colPill := ui.Button(c.Key(fmt.Sprintf("tcg-%d-%d", blk.Line, colIdx)), "").
+												KeepFocus().Label(i18n.Tf("选择第 %d 列", "Select Column %d", colIdx+1)).Tooltip(i18n.T("列操作菜单", "Column Options")).
+												Width(22).Height(10).Padding(0).Radius(999).Cursor(ui.CursorPointer).
+												AlignItems(ui.Center).Justify(ui.Center).Transition(uianim.ColorFade())
+											pillHov := colPill.Hovered()
+											if pillHov {
+												nextHoverRow = -1
+												nextHoverCol = colIdx
+											}
+											showPill := cSelected || cHovered || cActive || wrapHov || pillHov
+
+											dotCol := ui.Transparent
+											if cSelected {
+												colPill.Background(t.Accent).Border(1, t.Accent)
+												dotCol = t.AccentText
+											} else if pillHov {
+												colPill.Background(popBg).Border(1, accentBorder)
+												dotCol = t.Accent
+											} else if showPill {
+												colPill.Background(popBg).Border(1, line)
+												dotCol = faintText
+											} else {
+												colPill.Background(ui.Transparent).Border(0, ui.Transparent)
+											}
+											colPill.DrawOver(func(p *ui.Painter, r ui.Rect) {
+												if showPill {
+													drawPillDots(p, r, false, dotCol)
+												}
+											})
+
+											if colPill.Clicked() && uiState != nil {
+												if cSelected && uiState.TableMenuOpen {
+													uiState.CloseTableEditor()
+												} else {
+													uiState.SelectTableAxis(blk.Line, "col", colIdx)
+												}
+											}
+
+											if uiState != nil && uiState.TableLine == blk.Line &&
+												uiState.TableMenuOpen && uiState.TableMenuKind == "col" && uiState.TableMenuIndex == colIdx {
+												cNum := colIdx
+												ui.PopoverBase(c, colPill, &uiState.TableMenuOpen, func(panel ui.Element) {
+													panel.Margin(6, 0, 0, 0).MinWidth(186)
+													styleMenuPanel(fmt.Sprintf("tbl-cmenu-%d-%d", blk.Line, cNum), panel)
+													panel.Children(func() {
+														if renderMacMenuItem("cm-sort-asc", i18n.T("升序排列", "Sort Ascending"), false, false) {
+															doSortCol(cNum, true)
+														}
+														if renderMacMenuItem("cm-sort-desc", i18n.T("降序排列", "Sort Descending"), false, false) {
+															doSortCol(cNum, false)
+														}
+														ui.Box(c).Height(1).Margin(3, 6).Background(menuDividerCol)
+														if renderMacMenuItem("cm-left", i18n.T("左侧插入列", "Add Column Before"), false, false) {
+															doInsertColLeft(cNum)
+														}
+														if renderMacMenuItem("cm-right", i18n.T("右侧插入列", "Add Column After"), false, false) {
+															doInsertColRight(cNum)
+														}
+														ui.Box(c).Height(1).Margin(3, 6).Background(menuDividerCol)
+														if renderMacMenuItem("cm-mv-l", i18n.T("向左移动", "Move Left"), cNum <= 0, false) {
+															doMoveCol(cNum, cNum-1)
+														}
+														if renderMacMenuItem("cm-mv-r", i18n.T("向右移动", "Move Right"), cNum >= len(td.Headers)-1, false) {
+															doMoveCol(cNum, cNum+1)
+														}
+														ui.Box(c).Height(1).Margin(3, 6).Background(menuDividerCol)
+														curColAl := AlignLeft
+														if cNum < len(td.Aligns) {
+															curColAl = td.Aligns[cNum]
+														}
+														alRow := ui.Row(c).FillWidth().Gap(3)
+														if glassEffect {
+															alRow.Margin(2, 4).Padding(2).Radius(7).
+																Background(liquidglass.FillSubtle(t.Dark)).
+																Border(1, liquidglass.HairlineBorder(t.Dark))
+														} else {
+															alRow.Padding(2, 4)
+														}
+														alRow.Children(func() {
+															alBtn := func(k string, ic *ui.SVG, a TableAlign, tip string) {
+																b := ui.Button(c.Key(k), "").KeepFocus().Label(tip).Tooltip(tip).
+																	Grow(1).Height(24).Padding(0).Radius(5).Border(0, ui.Transparent).
+																	AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer)
+																if glassEffect {
+																	if curColAl == a {
+																		liquidglass.ApplyActivePill(b, t.Dark, 5).TextColor(t.Accent)
+																	} else if b.Hovered() {
+																		b.Background(liquidglass.FillSubtle(t.Dark)).TextColor(t.Text)
+																	} else {
+																		b.Background(ui.Transparent).TextColor(t.TextMuted)
+																	}
+																} else {
+																	if curColAl == a {
+																		b.Background(accentSoft).TextColor(t.Accent)
+																	} else if b.Hovered() {
+																		b.Background(hoverBg).TextColor(t.Text)
+																	} else {
+																		b.Background(hoverBg.Alpha(0.55)).TextColor(t.TextMuted)
+																	}
+																}
+																b.Children(func() { ui.Icon(c, ic).FontSize(13.5) })
+																if b.Clicked() {
+																	doApplyAlign(cNum, a)
+																}
+															}
+															alBtn("cm-al-l", icons.AlignLeft, AlignLeft, i18n.T("左对齐", "Left"))
+															alBtn("cm-al-c", icons.AlignCenter, AlignCenter, i18n.T("居中对齐", "Center"))
+															alBtn("cm-al-r", icons.AlignRight, AlignRight, i18n.T("右对齐", "Right"))
+														})
+														ui.Box(c).Height(1).Margin(3, 6).Background(menuDividerCol)
+														if renderMacMenuItem("cm-fit", i18n.T("自适应列宽", "Fit Width to Content"), false, false) {
+															doFitColWidth(cNum)
+														}
+														if renderMacMenuItem("cm-copy-col", i18n.T("复制整列", "Copy Column"), false, false) {
+															doCopyCol(cNum)
+														}
+														if renderMacMenuItem("cm-copy-md", i18n.T("复制为 Markdown", "Copy Table as Markdown"), false, false) {
+															doCopyMarkdown()
+														}
+														ui.Box(c).Height(1).Margin(3, 6).Background(menuDividerCol)
+														if renderMacMenuItem("cm-del-col", i18n.T("删除列", "Delete Column"), len(td.Headers) <= 1, true) {
+															doDeleteCol(cNum)
+														}
+														if renderMacMenuItem("cm-del-tbl", i18n.T("删除表格", "Delete Table"), false, true) {
+															deleteWholeTable()
+														}
+													})
+												})
 											}
 										})
-										if liveLay != nil {
-											if liveLay.MeasuredRowH == nil {
-												liveLay.MeasuredRowH = make(map[int]float32)
-											}
-											if mh := r.LayoutBounds().H; mh > 20 {
-												liveLay.MeasuredRowH[rIdx] = mh
-											}
-										}
-										renderRowDivider(rIdx, r, rIdx == len(td.Rows)-1)
 									}
+								})
+
+								// 在 tableGrid 顶层一次绘制所有连续分割线、拖拽高亮导引线与整行/整列选中外框（零断层、零滞后）
+								tableGrid.DrawOver(func(p *ui.Painter, r ui.Rect) {
+									if r.W <= 0 || r.H <= 0 {
+										return
+									}
+									tableLeft := r.X + padLeft
+									tableTop := r.Y + topHandleBandH
+									tableBottom := r.Y + r.H - padBottom
+									if tableBottom <= tableTop {
+										return
+									}
+
+									hdrH := float32(0)
+									if hdrRowEl != (ui.Element{}) {
+										hdrH = hdrRowEl.LayoutBounds().H
+									}
+									if hdrH <= 20 {
+										hdrH = measuredRowH(-1)
+									} else if liveLay != nil && liveLay.RowHeights[-1] > hdrH {
+										hdrH = liveLay.RowHeights[-1]
+									}
+									hdrBottom := min(tableBottom, tableTop+hdrH)
+
+									rowYs := make([]float32, len(rowEls)+1)
+									rowYs[0] = hdrBottom
+									yCur := hdrBottom
+									for i := range rowEls {
+										var rh float32
+										if i == len(rowEls)-1 {
+											yCur = tableBottom
+											rowYs[i+1] = yCur
+											continue
+										}
+										if rowEls[i] != (ui.Element{}) {
+											rh = rowEls[i].LayoutBounds().H
+										}
+										if rh <= 20 {
+											rh = measuredRowH(i)
+										} else if liveLay != nil && liveLay.RowHeights[i] > rh {
+											rh = liveLay.RowHeights[i]
+										}
+										yCur = min(tableBottom, yCur+rh)
+										rowYs[i+1] = yCur
+									}
+
+									// 1. 连续垂直列分隔线（仅内部列间展示极淡 1px 细线；悬停或拖拽某列边框时整列亮起 2px 强调导引线）
+									showActiveCols := isTableActive || tableHovered || isTableDragging
+									for j := 0; j < cols; j++ {
+										x := tableLeft + colRightX[j]
+										isDragCol := isTableDragging && uiState.DragKind == "col" && uiState.DragIndex == j
+										isHovCol := uiState != nil && uiState.HoverColDivLine == blk.Line && uiState.HoverColDivIdx == j
+										if isDragCol || isHovCol {
+											p.Fill(ui.Rect{X: x - 1, Y: tableTop, W: 2, H: tableBottom - tableTop}, t.Accent.Alpha(0.90), 0)
+										} else if j < cols-1 {
+											colAlpha := float32(0.32)
+											if showActiveCols {
+												colAlpha = 0.55
+											}
+											p.Fill(ui.Rect{X: x - 0.5, Y: tableTop, W: 1, H: tableBottom - tableTop}, t.Border.Alpha(colAlpha), 0)
+										}
+									}
+
+									// 2. 表头底线（1.5px 清晰线）与各数据行水平分隔线
+									isRowDragOrHov := func(rowIdx int) bool {
+										if isTableDragging && uiState.DragKind == "row" && uiState.DragIndex == rowIdx {
+											return true
+										}
+										return uiState != nil && uiState.HoverRowDivLine == blk.Line && uiState.HoverRowDivIdx == rowIdx
+									}
+									if isRowDragOrHov(-1) {
+										p.Fill(ui.Rect{X: tableLeft, Y: hdrBottom - 1, W: gridContentW, H: 2}, t.Accent.Alpha(0.90), 0)
+									} else {
+										p.Fill(ui.Rect{X: tableLeft, Y: hdrBottom - 0.75, W: gridContentW, H: 1.5}, lineStrong, 0)
+									}
+									for i := range rowEls {
+										yb := rowYs[i+1]
+										if isRowDragOrHov(i) {
+											p.Fill(ui.Rect{X: tableLeft, Y: yb - 1, W: gridContentW, H: 2}, t.Accent.Alpha(0.90), 0)
+										} else {
+											p.Fill(ui.Rect{X: tableLeft, Y: yb - 0.5, W: gridContentW, H: 1}, line.Alpha(0.70), 0)
+										}
+									}
+
+									// 3. 整列或整行选中时的连续圆角强调框
+									if selKind == "col" && selIdx >= 0 && selIdx < cols {
+										selRect := ui.Rect{
+											X: tableLeft + colLeftX[selIdx] + 0.75,
+											Y: tableTop + 0.75,
+											W: max(0, colWidths[selIdx]-1.5),
+											H: max(0, tableBottom-tableTop-1.5),
+										}
+										p.Fill(selRect, accentSoft, 5)
+										p.Stroke(selRect, t.Accent, 5, 1.5)
+									} else if selKind == "row" && selIdx >= 0 && selIdx < len(rowEls) {
+										rt := rowYs[selIdx]
+										rb := rowYs[selIdx+1]
+										selRect := ui.Rect{
+											X: tableLeft + 0.75,
+											Y: rt + 0.75,
+											W: max(0, gridContentW-1.5),
+											H: max(0, rb-rt-1.5),
+										}
+										p.Fill(selRect, accentSoft, 5)
+										p.Stroke(selRect, t.Accent, 5, 1.5)
+									}
+								})
+							})
+
+							// 横向溢出时左右边缘平滑渐隐提示
+							scrollWrap.DrawOver(func(p *ui.Painter, r ui.Rect) {
+								if scrollState == nil || scrollState.MaxX <= 2 || r.W <= 32 {
+									return
+								}
+								fadeW := float32(28)
+								y := r.Y + topHandleBandH
+								h := max(0, r.H-topHandleBandH)
+								if h <= 0 {
+									return
+								}
+								if scrollState.X < scrollState.MaxX-1 {
+									p.FillGradient(ui.Rect{X: r.X + r.W - fadeW, Y: y, W: fadeW, H: h}, ui.LinearGradient{
+										From:  t.Background.Alpha(0),
+										To:    t.Background.Alpha(0.95),
+										Angle: 90,
+									}, 0)
+									p.Fill(ui.Rect{X: r.X + r.W - 1, Y: y, W: 1, H: h}, t.Border.Alpha(0.45), 0)
+								}
+								if scrollState.X > 1 {
+									p.FillGradient(ui.Rect{X: r.X, Y: y, W: fadeW, H: h}, ui.LinearGradient{
+										From:  t.Background.Alpha(0.95),
+										To:    t.Background.Alpha(0),
+										Angle: 90,
+									}, 0)
+									p.Fill(ui.Rect{X: r.X, Y: y, W: 1, H: h}, t.Border.Alpha(0.45), 0)
 								}
 							})
-						})
 
-						// 右侧极简悬停 "+" 加列热区（非聚焦且未悬停时隐藏，悬停浮现细线 + 圆形加号）
-						addColZone := ui.Row(c.Key(fmt.Sprintf("nt-edge-col-%d", blk.Line))).
-							Width(22).Shrink(0).Padding(14, 0, 0, 0).AlignItems(ui.Center).Justify(ui.Center).
-							Cursor(ui.CursorPointer).Label(i18n.T("新增一列", "Add Column")).Tooltip(i18n.T("新增一列", "Add Column"))
-						colZoneHover := addColZone.Hovered()
-						showEdgePlus := tableHovered || isTableActive || colZoneHover
-						addColZone.Draw(func(p *ui.Painter, r ui.Rect) {
-							if !colZoneHover {
-								return
-							}
-							lineX := r.X + r.W*0.5 - 1
-							p.Fill(ui.Rect{X: lineX, Y: r.Y + 14, W: 2, H: max(0, r.H-14)}, t.Accent.Alpha(0.35), 1)
-						})
-						addColZone.Children(func() {
-							if !showEdgePlus {
-								return
-							}
-							circle := ui.Row(c).Width(18).Height(18).Radius(999).AlignItems(ui.Center).Justify(ui.Center)
-							if colZoneHover {
-								circle.Background(t.Accent).Border(1, t.Accent)
-							} else {
-								circle.Background(popBg).Border(1, lineStrong)
-							}
-							circle.Children(func() {
-								icCol := t.TextMuted
-								if colZoneHover {
-									icCol = t.AccentText
+							// 拖拽调整列宽/行高时的轻量像素读数浮标（绝不推挤表格布局）
+							if isTableDragging && uiState.DragLivePx > 0 {
+								dimLbl := i18n.Tf("列宽 %dpx", "Width %dpx", uiState.DragLivePx)
+								if uiState.DragKind == "row" {
+									dimLbl = i18n.Tf("行高 %dpx", "Height %dpx", uiState.DragLivePx)
 								}
-								ui.Icon(c, icons.Plus).FontSize(10).TextColor(icCol)
-							})
-						})
-						if addColZone.Clicked() {
-							doInsertColRight(len(td.Headers) - 1)
-						}
-					})
-
-					// 3. 底部极简悬停 "+" 加行热区（与表格本体左右对齐）
-					ui.Row(c.Key(fmt.Sprintf("nt-edge-row-wrap-%d", blk.Line))).FillWidth().Padding(0, 22, 0, leftRailW).Children(func() {
-						addRowZone := ui.Row(c.Key(fmt.Sprintf("nt-edge-row-%d", blk.Line))).
-							FillWidth().Height(22).AlignItems(ui.Center).Justify(ui.Center).
-							Cursor(ui.CursorPointer).Label(i18n.T("新增一行", "Add Row")).Tooltip(i18n.T("新增一行", "Add Row"))
-						rowZoneHover := addRowZone.Hovered()
-						showEdgePlus := tableHovered || isTableActive || rowZoneHover
-						addRowZone.Draw(func(p *ui.Painter, r ui.Rect) {
-							if !rowZoneHover {
-								return
-							}
-							lineY := r.Y + r.H*0.5 - 1
-							p.Fill(ui.Rect{X: r.X, Y: lineY, W: r.W, H: 2}, t.Accent.Alpha(0.35), 1)
-						})
-						addRowZone.Children(func() {
-							if !showEdgePlus {
-								return
-							}
-							circle := ui.Row(c).Width(18).Height(18).Radius(999).AlignItems(ui.Center).Justify(ui.Center)
-							if rowZoneHover {
-								circle.Background(t.Accent).Border(1, t.Accent)
-							} else {
-								circle.Background(popBg).Border(1, lineStrong)
-							}
-							circle.Children(func() {
-								icCol := t.TextMuted
-								if rowZoneHover {
-									icCol = t.AccentText
+								badge := ui.Row(c.Key(fmt.Sprintf("nt-drag-badge-%d", blk.Line))).Absolute().Right(8).Top(12).
+									Padding(3, 9).ZIndex(5).PassThrough()
+								if glassEffect {
+									liquidglass.Apply(badge, t, liquidglass.KindCapsule, 999)
+								} else {
+									badge.Radius(6).Background(popBg).Border(1, t.Accent.Alpha(0.55))
 								}
-								ui.Icon(c, icons.Plus).FontSize(10).TextColor(icCol)
-							})
-						})
-						if addRowZone.Clicked() {
-							doInsertRowBelow(len(td.Rows) - 1)
-						}
-					})
-
-					// 4. 编辑态底部轻量快捷键提示
-					if isTableActive {
-						ui.Row(c.Key(fmt.Sprintf("nt-hint-%d", blk.Line))).FillWidth().Padding(2, 0, 0, leftRailW).Gap(12).AlignItems(ui.Center).Children(func() {
-							hintChip := func(kbd, desc string) {
-								ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-									ui.Row(c).Padding(1, 5).Radius(4).Border(1, lineStrong).Children(func() {
-										ui.Text(c, kbd).FontSize(10).TextColor(t.TextMuted)
-									})
-									ui.Text(c, desc).FontSize(10.5).TextColor(faintText)
+								badge.Children(func() {
+									ui.Text(c, dimLbl).FontSize(11).Bold().TextColor(t.Accent)
 								})
 							}
-							hintChip("Tab", i18n.T("下一格", "Next cell"))
-							hintChip("Enter", i18n.T("下一行", "Next row"))
-							hintChip("Ctrl+Enter", i18n.T("下方插入行", "Insert row"))
-							hintChip("Esc", i18n.T("退出", "Exit"))
-							ui.Text(c, i18n.T("拖拽边框调列宽/行高 · 双击重置", "Drag borders to resize · Double-click to reset")).FontSize(10.5).TextColor(faintText.Alpha(0.8))
 						})
-					}
-
-					// 非编辑态拖拽列宽 / 行高时的悬浮像素读数浮标（置于表格主体之后，避免影响子元素索引且浮于顶层）
-					if !isTableActive && isTableDragging && uiState.DragLivePx > 0 {
-						dimLbl := i18n.Tf("列宽 %dpx", "Width %dpx", uiState.DragLivePx)
-						if uiState.DragKind == "row" {
-							dimLbl = i18n.Tf("行高 %dpx", "Height %dpx", uiState.DragLivePx)
-						}
-						ui.Row(c.Key(fmt.Sprintf("nt-drag-badge-%d", blk.Line))).Absolute().Left(leftRailW).Top(-2).
-							Padding(2, 8).Radius(6).Background(popBg).Border(1, t.Accent.Alpha(0.55)).PassThrough().Children(func() {
-							ui.Text(c, dimLbl).FontSize(11).Bold().TextColor(t.Accent)
-						})
-					}
+					})
 				})
 
 				// 更新跨行悬停导引状态

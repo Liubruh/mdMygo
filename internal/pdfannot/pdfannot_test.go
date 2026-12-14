@@ -6,7 +6,23 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Liubruh/mdMygo/internal/annotstore"
 )
+
+func TestMain(m *testing.M) {
+	tmp, err := os.MkdirTemp("", "mdmygo-pdfannot-test-*")
+	if err == nil {
+		annotstore.SetExternalRoot(tmp)
+	}
+	code := m.Run()
+	annotstore.SetExternalRoot("")
+	annotstore.SetLibraryRoot("")
+	if tmp != "" {
+		_ = os.RemoveAll(tmp)
+	}
+	os.Exit(code)
+}
 
 func TestMergeLineRectsSubscriptAndMultiLine(t *testing.T) {
 	// Line 1: "with d" + subscript "model" + "-dimensional"
@@ -69,6 +85,13 @@ func TestSidecarStoreRoundTripAndCleanup(t *testing.T) {
 	if err := Save(pdfPath, st); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
+	savedSidecar := SidecarPath(pdfPath)
+	if savedSidecar == "" || !strings.HasPrefix(strings.ToLower(savedSidecar), strings.ToLower(annotstore.ExternalRoot())) {
+		t.Fatalf("expected external PDF sidecar in %s, got %s", annotstore.ExternalRoot(), savedSidecar)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".mdmygo")); !os.IsNotExist(err) {
+		t.Fatalf("expected NO .mdmygo folder created in external dir %s, got err=%v", dir, err)
+	}
 
 	loaded, err := Load(pdfPath)
 	if err != nil {
@@ -84,8 +107,11 @@ func TestSidecarStoreRoundTripAndCleanup(t *testing.T) {
 	if err := Save(pdfPath, loaded); err != nil {
 		t.Fatalf("Save empty cleanup failed: %v", err)
 	}
-	if _, err := os.Stat(SidecarPath(pdfPath)); !os.IsNotExist(err) {
+	if _, err := os.Stat(savedSidecar); !os.IsNotExist(err) {
 		t.Fatalf("expected empty sidecar file removed, got err=%v", err)
+	}
+	if got := SidecarPath(pdfPath); got != "" {
+		t.Fatalf("expected SidecarPath empty after cleanup, got %q", got)
 	}
 }
 
@@ -151,5 +177,97 @@ func TestSaveSortsByDefaultPageEditsOrder(t *testing.T) {
 	}
 	if len(loaded.Items) != 2 || loaded.Items[0].ID != "earlier" || loaded.Items[1].ID != "later" {
 		t.Fatalf("expected items sorted pg-0 before pg-1 even when default PageEdits stripped, got %+v", loaded.Items)
+	}
+}
+
+func TestPDFAnnotationsMoveCopyAndPageEditsPersistence(t *testing.T) {
+	dir := t.TempDir()
+	pdfPath := filepath.Join(dir, "attention.pdf")
+	pdfBytes := []byte("%PDF-1.4\n% move & copy test payload with enough unique bytes\n%%EOF\n")
+	if err := os.WriteFile(pdfPath, pdfBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	st := DocumentState{
+		Version: 1,
+		PageEdits: []PageEditOp{
+			{PageUID: "pg-0", SourcePage: 0, Rotation: 90},
+			{PageUID: "note-1", SourcePage: -1, PaperBg: "lined"},
+		},
+		Items: []Annotation{
+			{
+				ID:        "hl-move",
+				PageUID:   "pg-0",
+				Type:      AnnHighlight,
+				Style:     StyleHighlight,
+				Color:     ColorGreen,
+				Rects:     []NormRect{{X: 0.1, Y: 0.2, W: 0.4, H: 0.03}},
+				Quote:     "Attention",
+				Body:      "Move safe",
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+			{
+				ID:        "ink-note",
+				PageUID:   "note-1",
+				Type:      AnnInk,
+				Color:     ColorPink,
+				Points:    []InkPoint{{X: 0.1, Y: 0.1, W: 2}, {X: 0.2, Y: 0.2, W: 2}},
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		},
+	}
+	if err := Save(pdfPath, st); err != nil {
+		t.Fatal(err)
+	}
+
+	// Move & rename PDF (remove old path, keep L1/L2) -> recovers items + PageEdits.
+	movedDir := t.TempDir()
+	movedPDF := filepath.Join(movedDir, "attention-renamed.pdf")
+	if err := os.Rename(pdfPath, movedPDF); err != nil {
+		if err := os.WriteFile(movedPDF, pdfBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(pdfPath)
+	}
+	loadedMoved, err := Load(movedPDF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loadedMoved.Items) != 2 || len(loadedMoved.PageEdits) != 2 || loadedMoved.PageEdits[0].Rotation != 90 || loadedMoved.PageEdits[1].SourcePage != -1 {
+		t.Fatalf("expected moved PDF to preserve Items + PageEdits, got %+v", loadedMoved)
+	}
+
+	// Copy PDF (new fileID, identical content) -> L2 fingerprint recovers Items + PageEdits.
+	copiedPDF := filepath.Join(t.TempDir(), "attention-copy.pdf")
+	if err := os.WriteFile(copiedPDF, pdfBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loadedCopied, err := Load(copiedPDF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loadedCopied.Items) != 2 || len(loadedCopied.PageEdits) != 2 {
+		t.Fatalf("expected copied PDF to preserve Items + PageEdits via L2, got %+v", loadedCopied)
+	}
+
+	// Legacy v1 sidecar fallback.
+	legacyDir := t.TempDir()
+	legacyPDF := filepath.Join(legacyDir, "old.pdf")
+	if err := os.WriteFile(legacyPDF, []byte("%PDF-1.4\nlegacy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacySidecar := LegacySidecarPath(legacyPDF)
+	if err := os.MkdirAll(filepath.Dir(legacySidecar), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacySidecar, []byte(`{"version":1,"items":[{"id":"leg-hl","pageUid":"pg-0","type":"highlight","color":"purple","body":"legacy pdf note"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loadedLegacy, err := Load(legacyPDF)
+	if err != nil || len(loadedLegacy.Items) != 1 || loadedLegacy.Items[0].Body != "legacy pdf note" {
+		t.Fatalf("expected legacy PDF fallback, got err=%v state=%+v", err, loadedLegacy)
 	}
 }

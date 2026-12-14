@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Liubruh/mdMygo/internal/annotstore"
 )
 
 // AnnType 标识 PDF 批注对象的语义类型。
@@ -116,9 +118,13 @@ type PageEditOp struct {
 
 // DocumentState 是单个 PDF 文档的完整伴生持久化状态。
 type DocumentState struct {
-	Version   int          `json:"version"`
-	PageEdits []PageEditOp `json:"pageEdits,omitempty"`
-	Items     []Annotation `json:"items"`
+	Version   int                 `json:"version"`
+	DocID     string              `json:"docId,omitempty"`
+	Kind      annotstore.DocKind  `json:"kind,omitempty"`
+	DocMeta   *annotstore.DocMeta `json:"docMeta,omitempty"`
+	UpdatedAt time.Time           `json:"updatedAt,omitempty"`
+	PageEdits []PageEditOp        `json:"pageEdits,omitempty"`
+	Items     []Annotation        `json:"items"`
 }
 
 // NewID 生成带前缀的唯一批注标识。
@@ -182,7 +188,14 @@ func NormalizeRotation(deg int) int {
 // CloneState 对 DocumentState 执行深拷贝，供 Undo/Redo 与异步落盘使用。
 func CloneState(st DocumentState) DocumentState {
 	out := DocumentState{
-		Version: st.Version,
+		Version:   st.Version,
+		DocID:     st.DocID,
+		Kind:      st.Kind,
+		UpdatedAt: st.UpdatedAt,
+	}
+	if st.DocMeta != nil {
+		dm := *st.DocMeta
+		out.DocMeta = &dm
 	}
 	if len(st.PageEdits) > 0 {
 		out.PageEdits = make([]PageEditOp, len(st.PageEdits))

@@ -15,6 +15,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/livepreview"
+	"github.com/Liubruh/mdMygo/internal/search"
 	"github.com/Liubruh/mdMygo/internal/themes"
 	"github.com/Liubruh/mdMygo/internal/uianim"
 
@@ -23,7 +24,238 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-type annTabMatchKey struct{}
+type (
+	annTabMatchKey      struct{}
+	mdFilterPillMatchKey struct{}
+)
+
+type drawerFilterIcon struct {
+	id    string
+	label string
+	tip   string
+	icon  *ui.SVG
+}
+
+func (w *WindowController) resolveRightDrawerDir() (isBacklinks bool, curTab string, dir float32) {
+	isBacklinks = w.RightDrawerTab == "backlinks"
+	curTab = "notes"
+	if isBacklinks {
+		curTab = "backlinks"
+	}
+	if w.lastRightDrawerTab != "" && w.lastRightDrawerTab != curTab {
+		if curTab == "backlinks" {
+			w.rightDrawerDir = 1
+		} else {
+			w.rightDrawerDir = -1
+		}
+	}
+	if w.rightDrawerDir == 0 {
+		w.rightDrawerDir = 1
+	}
+	w.lastRightDrawerTab = curTab
+	return isBacklinks, curTab, w.rightDrawerDir
+}
+
+func renderRightDrawerMainTabs(
+	c *ui.Context, keyPrefix string, fs float32, glass bool,
+	line, hoverBg, pillTrackBg, activePillShadow ui.Color,
+	notesCount, backlinksCount int, isBacklinks bool, onSelect func(tab string),
+) {
+	t := c.Theme()
+	ui.Box(c.Key(keyPrefix+"-seg-track")).Grow(1).Radius(8).
+		Background(pillTrackBg).Border(1, line).Children(func() {
+		ui.Row(c.Key(keyPrefix+"-seg-pill-layer")).Absolute().Fill().Padding(2.5).Gap(2).ZIndex(-1).PassThrough().Children(func() {
+			ui.Box(c.Key(keyPrefix+"-pill-slot-notes")).Grow(1).Basis(0).MinWidth(0).FillHeight().PassThrough().Children(func() {
+				if !isBacklinks {
+					pill := ui.Box(c.Key(keyPrefix+"-tab-bar-notes")).Fill().PassThrough().
+						Transition(uianim.SlidingPill(annTabMatchKey{}))
+					if glass {
+						liquidglass.ApplyActivePill(pill, t.Dark, 6)
+					} else {
+						pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
+							Shadow(0, 1, 3, 0, activePillShadow)
+					}
+				}
+			})
+			ui.Box(c.Key(keyPrefix+"-pill-slot-backlinks")).Grow(1).Basis(0).MinWidth(0).FillHeight().PassThrough().Children(func() {
+				if isBacklinks {
+					pill := ui.Box(c.Key(keyPrefix+"-tab-bar-backlinks")).Fill().PassThrough().
+						Transition(uianim.SlidingPill(annTabMatchKey{}))
+					if glass {
+						liquidglass.ApplyActivePill(pill, t.Dark, 6)
+					} else {
+						pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
+							Shadow(0, 1, 3, 0, activePillShadow)
+					}
+				}
+			})
+		})
+		ui.Row(c.Key(keyPrefix+"-seg-tabs")).FillWidth().Padding(2.5).Gap(2).ZIndex(1).Children(func() {
+			renderTab := func(tabID, label, tip string, ic *ui.SVG, count int, active bool) {
+				tab := ui.Row(c.Key(keyPrefix+"-main-tab-"+tabID)).Grow(1).Basis(0).MinWidth(0).Padding(5, 6).Gap(4).Radius(6).
+					Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+					Role(ui.RoleTab).Label(label).Tooltip(tip).
+					Background(ui.Transparent).Transition(uianim.ColorFade())
+				if !active && tab.Hovered() {
+					tab.Background(hoverBg)
+				}
+				tab.Children(func() {
+					icCol := t.TextMuted.Alpha(0.8)
+					if active {
+						icCol = t.Accent
+					} else if tab.Hovered() {
+						icCol = t.Text
+					}
+					ui.Icon(c, ic).FontSize(fs + 3).TextColor(icCol)
+					if count > 0 {
+						cntBg := t.Border.Alpha(0.5)
+						cntCol := t.TextMuted
+						if active {
+							cntBg = t.Accent.Alpha(0.14)
+							cntCol = t.Accent
+						}
+						ui.Text(c, fmt.Sprintf("%d", count)).FontSize(fs - 1.8).Bold().TextColor(cntCol).
+							Padding(0.5, 5).Radius(999).Background(cntBg)
+					}
+				})
+				if tab.Clicked() && onSelect != nil {
+					onSelect(tabID)
+				}
+			}
+			renderTab("notes", i18n.T("批注", "Notes"), i18n.Tf("批注 (%d)", "Notes (%d)", notesCount), icons.BenchoMessage, notesCount, !isBacklinks)
+			renderTab("backlinks", i18n.T("反向链接", "Backlinks"), i18n.Tf("反向链接 (%d)", "Backlinks (%d)", backlinksCount), icons.BenchoLink, backlinksCount, isBacklinks)
+		})
+	})
+}
+
+func renderDrawerIconFilterBar(
+	c *ui.Context, keyPrefix string, matchKey any, glass bool,
+	line, hoverBg, pillTrackBg, activePillShadow ui.Color,
+	items []drawerFilterIcon, activeID string, onSelect func(id string),
+) {
+	t := c.Theme()
+	ui.Box(c.Key(keyPrefix+"-track")).Radius(7).Background(pillTrackBg).Border(1, line).Children(func() {
+		ui.Row(c.Key(keyPrefix+"-pill-layer")).Absolute().Fill().Padding(2).Gap(2).ZIndex(-1).PassThrough().Children(func() {
+			for _, it := range items {
+				ui.Box(c.Key(keyPrefix+"-pill-slot-"+it.id)).Size(28, 22).PassThrough().Children(func() {
+					if activeID == it.id {
+						pill := ui.Box(c.Key(keyPrefix+"-pill-active-"+it.id)).Fill().PassThrough().
+							Transition(uianim.SlidingPill(matchKey))
+						if glass {
+							liquidglass.ApplyActivePill(pill, t.Dark, 5)
+						} else {
+							pill.Radius(5).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
+								Shadow(0, 1, 3, 0, activePillShadow)
+						}
+					}
+				})
+			}
+		})
+		ui.Row(c.Key(keyPrefix+"-tabs")).Padding(2).Gap(2).ZIndex(1).Children(func() {
+			for _, item := range items {
+				it := item
+				active := activeID == it.id
+				btn := ui.Row(c.Key(keyPrefix+"-btn-"+it.id)).Size(28, 22).Radius(5).
+					Center().Cursor(ui.CursorPointer).
+					Role(ui.RoleTab).Label(it.label).Tooltip(it.tip).
+					Background(ui.Transparent).Transition(uianim.ColorFade())
+				if !active && btn.Hovered() {
+					btn.Background(hoverBg)
+				}
+				btn.Children(func() {
+					icCol := t.TextMuted.Alpha(0.78)
+					if active {
+						icCol = t.Accent
+					} else if btn.Hovered() {
+						icCol = t.Text
+					}
+					ui.Icon(c, it.icon).FontSize(13.5).TextColor(icCol)
+				})
+				if btn.Clicked() && onSelect != nil {
+					onSelect(it.id)
+				}
+			}
+		})
+	})
+}
+
+func renderDrawerColorFilterDots(
+	c *ui.Context, keyPrefix string, colors []string, activeColor *string,
+	colorFn func(string) ui.Color, labelFn func(string) string,
+) {
+	t := c.Theme()
+	ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+		for _, colName := range colors {
+			cn := colName
+			dotCol := colorFn(cn)
+			isColActive := *activeColor == cn
+			cBtn := ui.Button(c.Key(keyPrefix+cn), "").KeepFocus().
+				Label(i18n.Tf("按%s筛选", "Filter by %s", labelFn(cn))).
+				Tooltip(i18n.Tf("按%s筛选", "Filter by %s", labelFn(cn))).
+				Size(20, 20).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
+				Border(0, ui.Transparent).Background(ui.Transparent)
+			cBtn.Children(func() {
+				sz := float32(10)
+				bdrW := float32(0)
+				bdrCol := ui.Transparent
+				if isColActive {
+					sz = 12
+					bdrW = 1.5
+					bdrCol = t.Text
+				} else if cBtn.Hovered() {
+					sz = 11.5
+				}
+				ui.Box(c).Size(sz, sz).Radius(999).Background(dotCol).Border(bdrW, bdrCol)
+			})
+			if cBtn.Clicked() {
+				if *activeColor == cn {
+					*activeColor = ""
+				} else {
+					*activeColor = cn
+				}
+			}
+		}
+	})
+}
+
+func renderDrawerEmptyState(c *ui.Context, ic *ui.SVG, title string, fs float32, col ui.Color) {
+	ui.Column(c).Grow(1).FillWidth().Center().Padding(28).Gap(8).Children(func() {
+		ui.Icon(c, ic).FontSize(26).TextColor(col.Alpha(0.55))
+		ui.Text(c, title).FontSize(fs).TextColor(col)
+	})
+}
+
+func renderDrawerBacklinksList(
+	c *ui.Context, scrollKey, rowKeyPrefix string, fs float32,
+	line, hoverBg, faintText ui.Color,
+	backlinks []search.WorkspaceMatch, onJump func(search.WorkspaceMatch),
+) {
+	t := c.Theme()
+	ui.Scroll(c.Key(scrollKey)).Grow(1).FillWidth().Children(func() {
+		ui.Column(c).FillWidth().Gap(0).Children(func() {
+			for i, item := range backlinks {
+				m := item
+				bRow := ui.Column(c.Key(fmt.Sprintf("%s-%d", rowKeyPrefix, i))).FillWidth().
+					Padding(10, 14).Gap(4).BorderWidth(0, 0, 1, 0).BorderColor(line).Cursor(ui.CursorPointer)
+				if bRow.Hovered() {
+					bRow.Background(hoverBg)
+				}
+				bRow.Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Icon(c, icons.BenchoLink).FontSize(fs - 0.5).TextColor(t.Accent)
+						ui.Text(c, m.RelPath).FontSize(fs - 0.2).Bold().TextColor(t.Accent).SingleLine().Grow(1)
+						ui.Text(c, fmt.Sprintf("L%d", m.Line)).FontSize(fs - 1.5).TextColor(faintText).
+							Padding(1, 5).Radius(999).Background(t.Border.Alpha(0.35)).Shrink(0)
+					})
+					ui.Text(c, strings.TrimSpace(m.LineText)).FontSize(fs - 0.8).TextColor(t.TextMuted).SingleLine()
+				})
+				if bRow.Clicked() && onJump != nil {
+					onJump(m)
+				}
+			}
+		})
+	})
+}
 
 // ==================== 论文高亮与富文本 Markdown 批注系统 ====================
 
@@ -33,16 +265,67 @@ func (w *WindowController) ensureTabAnnotationsLoaded(tab *EditorTab) {
 		return
 	}
 	docPath := tab.Host.State().Path
-	if docPath != "" && !strings.EqualFold(filepath.Clean(docPath), filepath.Clean(tab.NotesLoadedPath)) {
-		notes, err := annotations.Load(docPath)
-		if err == nil {
-			tab.Notes = notes
+	if docPath != "" && !sameFilePathClean(docPath, tab.NotesLoadedPath) {
+		if w.window() == nil {
+			notes, err := annotations.Load(docPath)
+			if err == nil {
+				tab.Notes = notes
+			} else {
+				tab.Notes = nil
+			}
+			tab.NotesLoadedPath = docPath
+			tab.NotesLoading = false
+			tab.NotesSavePending = false
+			tab.NotesLoadGen++
+			tab.NotesRev++
+			tab.NotesReconcileVer = 0
 		} else {
+			tab.NotesLoadedPath = docPath
 			tab.Notes = nil
+			tab.NotesLoading = true
+			tab.NotesSavePending = false
+			tab.NotesLoadGen++
+			loadGen := tab.NotesLoadGen
+			tab.NotesRev++
+			tab.NotesReconcileVer = 0
+			go func(targetTab *EditorTab, p string, gen uint64) {
+				defer func() { _ = recover() }()
+				notes, err := annotations.Load(p)
+				w.runOnUI(func() {
+					if targetTab == nil || targetTab.Host == nil {
+						return
+					}
+					if targetTab.NotesLoadGen != gen || !sameFilePathClean(targetTab.Host.State().Path, p) {
+						return
+					}
+					targetTab.NotesLoading = false
+					if err == nil && len(notes) > 0 {
+						if len(targetTab.Notes) == 0 {
+							targetTab.Notes = notes
+						} else {
+							seen := make(map[string]bool, len(targetTab.Notes))
+							for _, cur := range targetTab.Notes {
+								seen[cur.ID] = true
+							}
+							merged := append([]annotations.Note(nil), targetTab.Notes...)
+							for _, loaded := range notes {
+								if !seen[loaded.ID] {
+									merged = append(merged, loaded)
+								}
+							}
+							annotations.SortNotes(merged)
+							targetTab.Notes = merged
+						}
+						targetTab.NotesRev++
+						targetTab.NotesReconcileVer = 0
+					}
+					if targetTab.NotesSavePending {
+						targetTab.NotesSavePending = false
+						w.saveTabAnnotations(targetTab)
+					}
+				})
+			}(tab, docPath, loadGen)
 		}
-		tab.NotesLoadedPath = docPath
-		tab.NotesRev++
-		tab.NotesReconcileVer = 0
 	}
 	if tab.Editor != nil && tab.Editor.Buffer != nil && len(tab.Notes) > 0 {
 		ver := tab.Editor.Buffer.Version()
@@ -69,6 +352,10 @@ func (w *WindowController) saveTabAnnotations(tab *EditorTab) {
 		return
 	}
 	tab.NotesLoadedPath = docPath
+	if w.window() != nil && tab.NotesLoading {
+		tab.NotesSavePending = true
+		return
+	}
 	notesCopy := make([]annotations.Note, len(tab.Notes))
 	copy(notesCopy, tab.Notes)
 	if w.window() == nil {
@@ -655,17 +942,33 @@ func (w *WindowController) ExportAnnotationsMarkdown() string {
 		}
 	}
 	outMD := sb.String()
+	noteCount := len(tab.Notes)
 	if tab.Host != nil && tab.Host.State().Path != "" {
 		orig := tab.Host.State().Path
 		base := strings.TrimSuffix(orig, filepath.Ext(orig))
 		outPath := base + i18n.T("-读书笔记.md", "-notes.md")
-		if err := os.WriteFile(outPath, []byte(outMD), 0o644); err == nil {
-			w.notify(i18n.T("已导出 Markdown 读书笔记", "Exported Reading Notes"), filepath.Base(outPath), "success")
+		if w.window() == nil {
+			if err := os.WriteFile(outPath, []byte(outMD), 0o644); err == nil {
+				w.notify(i18n.T("已导出 Markdown 读书笔记", "Exported Reading Notes"), filepath.Base(outPath), "success")
+				return outMD
+			}
+		} else {
+			go func(dst, content string, cnt int) {
+				err := os.WriteFile(dst, []byte(content), 0o644)
+				w.runOnUI(func() {
+					if err == nil {
+						w.notify(i18n.T("已导出 Markdown 读书笔记", "Exported Reading Notes"), filepath.Base(dst), "success")
+						return
+					}
+					mygo.Clipboard.WriteText(content)
+					w.notify(i18n.T("已复制读书笔记到剪贴板", "Reading Notes Copied to Clipboard"), i18n.Tf("共整理 %d 条高亮与批注", "Collected %d highlights & annotations", cnt), "success")
+				})
+			}(outPath, outMD, noteCount)
 			return outMD
 		}
 	}
 	mygo.Clipboard.WriteText(outMD)
-	w.notify(i18n.T("已复制读书笔记到剪贴板", "Reading Notes Copied to Clipboard"), i18n.Tf("共整理 %d 条高亮与批注", "Collected %d highlights & annotations", len(tab.Notes)), "success")
+	w.notify(i18n.T("已复制读书笔记到剪贴板", "Reading Notes Copied to Clipboard"), i18n.Tf("共整理 %d 条高亮与批注", "Collected %d highlights & annotations", noteCount), "success")
 	return outMD
 }
 
@@ -834,7 +1137,13 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 				Label: i18n.T("复制摘录", "Copy Quote"),
 				Color: copyCol,
 				OnClick: func() {
-					c.WriteClipboard(selText)
+					clipText := selText
+					if !tab.IsPDF && w.currentConfig().EnableLivePreview {
+						if md := livepreview.CopyMarkdownForSelections(tab.Editor.Buffer, tab.Editor.Selections()); md != "" {
+							clipText = md
+						}
+					}
+					c.WriteClipboard(clipText)
 					w.SelBarCopiedUntil = c.Now().Add(900 * time.Millisecond)
 					c.AnimationFrame()
 				},
@@ -960,23 +1269,7 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 		return btn
 	}
 
-	isBacklinksTab := w.RightDrawerTab == "backlinks"
-	curTab := "notes"
-	if isBacklinksTab {
-		curTab = "backlinks"
-	}
-	if w.lastRightDrawerTab != "" && w.lastRightDrawerTab != curTab {
-		if curTab == "backlinks" {
-			w.rightDrawerDir = 1
-		} else {
-			w.rightDrawerDir = -1
-		}
-	}
-	if w.rightDrawerDir == 0 {
-		w.rightDrawerDir = 1
-	}
-	w.lastRightDrawerTab = curTab
-	drawerDir := w.rightDrawerDir
+	isBacklinksTab, curTab, drawerDir := w.resolveRightDrawerDir()
 
 	if drawerW <= 0 {
 		drawerW = 336
@@ -989,107 +1282,30 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 		drawerCol.Background(panelBg)
 	}
 	drawerCol.Children(func() {
-		// 1. 顶部 Segmented 胶囊切换栏（批注 / 反向链接）+ 轻胶囊分类与 5 色圆点快筛
+		// 1. 顶部 Bencho 图标胶囊切换栏（批注 / 反向链接）+ 类型图标筛选条与 5 色圆点快筛
 		ui.Column(c).FillWidth().Padding(10, 12, 8, 12).Gap(8).
 			BorderWidth(0, 0, 1, 0).BorderColor(line).DragWindow().Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Box(c.Key("ann-seg-track")).Grow(1).Radius(8).
-					Background(pillTrackBg).Border(1, line).Children(func() {
-					ui.Row(c.Key("ann-seg-pill-layer")).Absolute().Fill().Padding(2.5).Gap(2).ZIndex(-1).PassThrough().Children(func() {
-						ui.Box(c.Key("ann-pill-slot-notes")).Grow(1).FillHeight().PassThrough().Children(func() {
-							if !isBacklinksTab {
-								pill := ui.Box(c.Key("ann-tab-bar-notes")).Fill().PassThrough().
-									Transition(uianim.SlidingPill(annTabMatchKey{}))
-								if cfg.GlassEffect {
-									liquidglass.ApplyActivePill(pill, t.Dark, 6)
-								} else {
-									pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
-										Shadow(0, 1, 3, 0, activePillShadow)
-								}
-							}
-						})
-						ui.Box(c.Key("ann-pill-slot-backlinks")).Grow(1).FillHeight().PassThrough().Children(func() {
-							if isBacklinksTab {
-								pill := ui.Box(c.Key("ann-tab-bar-backlinks")).Fill().PassThrough().
-									Transition(uianim.SlidingPill(annTabMatchKey{}))
-								if cfg.GlassEffect {
-									liquidglass.ApplyActivePill(pill, t.Dark, 6)
-								} else {
-									pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
-										Shadow(0, 1, 3, 0, activePillShadow)
-								}
-							}
-						})
-					})
-					ui.Row(c.Key("ann-seg-tabs")).FillWidth().Padding(2.5).Gap(2).ZIndex(1).Children(func() {
-						notesTab := ui.Row(c.Key("ann-main-tab-notes")).Grow(1).Padding(4, 6).Gap(5).Radius(6).
-							Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-							Background(ui.Transparent).Transition(uianim.ColorFade())
-						if isBacklinksTab && notesTab.Hovered() {
-							notesTab.Background(hoverBg)
-						}
-						notesTab.Children(func() {
-							lbl := ui.Text(c, i18n.T("批注", "Notes")).FontSize(fs - 0.2).SingleLine()
-							if !isBacklinksTab {
-								lbl.Bold().TextColor(t.Text)
-							} else {
-								lbl.TextColor(t.TextMuted)
-							}
-							cntBg := t.Border.Alpha(0.55)
-							cntCol := t.TextMuted
-							if !isBacklinksTab {
-								cntBg = t.Accent.Alpha(0.14)
-								cntCol = t.Accent
-							}
-							ui.Text(c, fmt.Sprintf("%d", len(tab.Notes))).FontSize(fs - 1.5).TextColor(cntCol).
-								Padding(1, 5).Radius(999).Background(cntBg)
-						})
-						if notesTab.Clicked() {
-							w.RightDrawerTab = "notes"
-						}
-
-						blTab := ui.Row(c.Key("ann-main-tab-backlinks")).Grow(1).Padding(4, 6).Gap(5).Radius(6).
-							Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-							Background(ui.Transparent).Transition(uianim.ColorFade())
-						if !isBacklinksTab && blTab.Hovered() {
-							blTab.Background(hoverBg)
-						}
-						blTab.Children(func() {
-							lbl := ui.Text(c, i18n.T("反向链接", "Backlinks")).FontSize(fs - 0.2).SingleLine()
-							if isBacklinksTab {
-								lbl.Bold().TextColor(t.Text)
-							} else {
-								lbl.TextColor(t.TextMuted)
-							}
-							cntBg := t.Border.Alpha(0.55)
-							cntCol := t.TextMuted
-							if isBacklinksTab {
-								cntBg = t.Accent.Alpha(0.14)
-								cntCol = t.Accent
-							}
-							ui.Text(c, fmt.Sprintf("%d", len(w.backlinks))).FontSize(fs - 1.5).TextColor(cntCol).
-								Padding(1, 5).Radius(999).Background(cntBg)
-						})
-						if blTab.Clicked() {
-							w.RightDrawerTab = "backlinks"
-						}
-					})
-				})
+				renderRightDrawerMainTabs(
+					c, "ann", fs, cfg.GlassEffect, line, hoverBg, pillTrackBg, activePillShadow,
+					len(tab.Notes), len(w.backlinks), isBacklinksTab,
+					func(next string) { w.RightDrawerTab = next },
+				)
 
 				ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 					if !isBacklinksTab && len(tab.Notes) > 0 {
-						if iconBtn("ann-hdr-export", i18n.T("一键导出全部批注为 Markdown 读书笔记", "Export all annotations as Markdown reading notes"), icons.Copy, 28, 13.5, false).Clicked() {
+						if iconBtn("ann-hdr-export", i18n.T("一键导出全部批注为 Markdown 读书笔记", "Export all annotations as Markdown reading notes"), icons.BenchoShare, 28, 14.5, false).Clicked() {
 							w.ExportAnnotationsMarkdown()
 						}
 					}
-					if iconBtn("ann-hdr-add", i18n.T("新建批注 (Ctrl+Alt+M)", "New Annotation (Ctrl+Alt+M)"), icons.Plus, 28, 14, false).Clicked() {
+					if iconBtn("ann-hdr-add", i18n.T("新建批注 (Ctrl+Alt+M)", "New Annotation (Ctrl+Alt+M)"), icons.BenchoPlus, 28, 15, false).Clicked() {
 						w.RightDrawerTab = "notes"
 						w.AnnotateCurrentSelectionOrParagraph(w.preferredAnnotationColor(), true)
 					}
-					if iconBtn("ann-hdr-hide", i18n.T("一键隐藏全部高亮与批注 (Ctrl+Alt+H)", "Hide all highlights & annotations (Ctrl+Alt+H)"), icons.EyeOff, 28, 14, false).Clicked() {
+					if iconBtn("ann-hdr-hide", i18n.T("一键隐藏全部高亮与批注 (Ctrl+Alt+H)", "Hide all highlights & annotations (Ctrl+Alt+H)"), icons.BenchoEyeOff, 28, 14.5, false).Clicked() {
 						w.ToggleShowAnnotations()
 					}
-					if iconBtn("ann-hdr-close", i18n.T("收起批注栏", "Close Panel"), icons.Close, 28, 13.5, false).Clicked() {
+					if iconBtn("ann-hdr-close", i18n.T("收起批注栏", "Close Panel"), icons.BenchoX, 28, 14.5, false).Clicked() {
 						w.commitActiveAnnotationEdit()
 						w.AnnotationPanelOpen = false
 					}
@@ -1097,67 +1313,22 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 			})
 
 			if !isBacklinksTab {
-				// 轻胶囊分类筛选页签（全部 / 段落 / 公式 / 代码）+ 右侧 5 色圆点快筛（消除双层下划线冲突）
 				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-					filters := []struct {
-						kind  annotations.TargetKind
-						label string
-					}{
-						{"", i18n.T("全部", "All")},
-						{annotations.TargetText, i18n.T("段落", "Text")},
-						{annotations.TargetMath, i18n.T("公式", "Math")},
-						{annotations.TargetCode, i18n.T("代码", "Code")},
-					}
-					for _, f := range filters {
-						fk := f.kind
-						active := w.NoteFilterKind == fk
-						pill := ui.Button(c.Key("ann-flt-"+string(fk)), f.label).KeepFocus().
-							FontSize(fs - 0.5).Padding(3, 8).Radius(6).Cursor(ui.CursorPointer).
-							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-						if active {
-							pill.Background(t.Accent.Alpha(0.13)).TextColor(t.Accent).Bold()
-						} else if pill.Hovered() {
-							pill.Background(hoverBg).TextColor(t.Text)
-						}
-						if pill.Clicked() {
-							w.NoteFilterKind = fk
-						}
-					}
+					renderDrawerIconFilterBar(
+						c, "md-flt", mdFilterPillMatchKey{}, cfg.GlassEffect, line, hoverBg, pillTrackBg, activePillShadow,
+						[]drawerFilterIcon{
+							{"", i18n.T("全部", "All"), i18n.T("全部批注", "All Annotations"), icons.BenchoLayers},
+							{string(annotations.TargetText), i18n.T("段落", "Text"), i18n.T("段落高亮", "Text Highlights"), icons.BenchoOutline},
+							{string(annotations.TargetMath), i18n.T("公式", "Math"), i18n.T("数学公式", "Math Formulas"), icons.MathFormula},
+							{string(annotations.TargetCode), i18n.T("代码", "Code"), i18n.T("代码片段", "Code Snippets"), icons.BenchoCode},
+						},
+						string(w.NoteFilterKind),
+						func(id string) { w.NoteFilterKind = annotations.TargetKind(id) },
+					)
 
 					ui.Spacer(c)
 
-					// 5 色圆点快速筛选器
-					ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-						for _, colName := range annotations.AllColors {
-							cn := colName
-							dotCol := livepreview.HighlightAccentColor(cn)
-							isColActive := w.NoteFilterColor == cn
-							cBtn := ui.Button(c.Key("ann-cflt-"+cn), "").KeepFocus().
-								Label(i18n.Tf("按%s筛选", "Filter by %s", annotationColorLabel(cn))).
-								Size(20, 20).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
-								Border(0, ui.Transparent).Background(ui.Transparent)
-							cBtn.Children(func() {
-								sz := float32(10)
-								bdrW := float32(0)
-								bdrCol := ui.Transparent
-								if isColActive {
-									sz = 12
-									bdrW = 1.5
-									bdrCol = t.Text
-								} else if cBtn.Hovered() {
-									sz = 11.5
-								}
-								ui.Box(c).Size(sz, sz).Radius(999).Background(dotCol).Border(bdrW, bdrCol)
-							})
-							if cBtn.Clicked() {
-								if w.NoteFilterColor == cn {
-									w.NoteFilterColor = ""
-								} else {
-									w.NoteFilterColor = cn
-								}
-							}
-						}
-					})
+					renderDrawerColorFilterDots(c, "ann-cflt-", annotations.AllColors, &w.NoteFilterColor, livepreview.HighlightAccentColor, annotationColorLabel)
 				})
 			}
 		})
@@ -1169,48 +1340,16 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 				// 若当前位于「反向链接」页签，渲染引用了本文档的全部工作区笔记卡片
 				if isBacklinksTab {
 					if len(w.backlinks) == 0 {
-						ui.Column(c).Grow(1).FillWidth().Center().Padding(28).Gap(8).Children(func() {
-							ui.Icon(c, icons.Link).FontSize(22).TextColor(faintText.Alpha(0.55))
-							ui.Text(c, i18n.T("暂无反向链接", "No Backlinks")).FontSize(fs + 0.5).TextColor(t.TextMuted)
-							ui.Text(c, i18n.T("当工作区其他笔记通过 [[WikiLink]] 或相对链接引用本文档时，将自动在此汇总展示。", "Notes referencing this document via [[WikiLink]] or relative links will appear here.")).
-								FontSize(fs - 1).TextColor(faintText).TextAlign(ui.Center).LineHeight(1.65)
-						})
+						renderDrawerEmptyState(c, icons.BenchoLink, i18n.T("暂无反向链接", "No Backlinks"), fs, faintText)
 						return
 					}
-					ui.Scroll(c.Key("ann-backlinks-scroll")).Grow(1).FillWidth().Children(func() {
-						ui.Column(c).FillWidth().Gap(0).Children(func() {
-							for i, item := range w.backlinks {
-								m := item
-								bRow := ui.Column(c.Key(fmt.Sprintf("drawer-bl-%d", i))).FillWidth().
-									Padding(11, 14).Gap(4).BorderWidth(0, 0, 1, 0).BorderColor(line).Cursor(ui.CursorPointer)
-								if bRow.Hovered() {
-									bRow.Background(hoverBg)
-								}
-								bRow.Children(func() {
-									ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-										ui.Icon(c, icons.Link).FontSize(fs - 0.5).TextColor(t.Accent)
-										ui.Text(c, m.RelPath).FontSize(fs - 0.2).Bold().TextColor(t.Accent).SingleLine().Grow(1)
-										ui.Text(c, i18n.Tf("第 %d 行", "Line %d", m.Line)).FontSize(fs - 1.5).TextColor(faintText)
-									})
-									ui.Text(c, strings.TrimSpace(m.LineText)).FontSize(fs - 0.8).TextColor(t.TextMuted).SingleLine()
-								})
-								if bRow.Clicked() {
-									w.jumpToBacklinkMatch(m)
-								}
-							}
-						})
-					})
+					renderDrawerBacklinksList(c, "ann-backlinks-scroll", "drawer-bl", fs, line, hoverBg, faintText, w.backlinks, w.jumpToBacklinkMatch)
 					return
 				}
 
 				// 2. 空态提示
 				if len(filtered) == 0 {
-					ui.Column(c).Grow(1).FillWidth().Center().Padding(28).Gap(8).Children(func() {
-						ui.Icon(c, icons.Comment).FontSize(22).TextColor(faintText.Alpha(0.55))
-						ui.Text(c, i18n.T("暂无批注", "No Annotations")).FontSize(fs + 0.5).TextColor(t.TextMuted)
-						ui.Text(c, i18n.T("划选正文即可高亮或添加批注，\n也可点击公式/代码块右上角评论图标。\n直接点击批注内容即可就地实时编辑。", "Select text to highlight or annotate,\nor click the comment icon on math/code blocks.\nClick any note to edit inline.")).
-							FontSize(fs - 1).TextColor(faintText).TextAlign(ui.Center).LineHeight(1.65)
-					})
+					renderDrawerEmptyState(c, icons.BenchoMessage, i18n.T("暂无批注", "No Annotations"), fs, faintText)
 					return
 				}
 
@@ -1318,23 +1457,29 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 								}
 
 								kindLabel := i18n.T("段落", "Text")
+								kindIcon := icons.BenchoOutline
 								switch n.Kind {
 								case annotations.TargetMath:
 									kindLabel = i18n.T("公式", "Math")
+									kindIcon = icons.MathFormula
 								case annotations.TargetCode:
 									kindLabel = i18n.T("代码", "Code")
+									kindIcon = icons.BenchoCode
 								}
-								ui.Text(c, fmt.Sprintf("%s · L%d", kindLabel, n.Line+1)).FontSize(fs - 1).TextColor(faintText)
+								ui.Box(c).Size(16, 16).Center().Label(kindLabel).Tooltip(kindLabel).Children(func() {
+									ui.Icon(c, kindIcon).FontSize(fs - 0.5).TextColor(faintText)
+								})
+								ui.Text(c, fmt.Sprintf("L%d", n.Line+1)).FontSize(fs - 1.2).TextColor(faintText)
 								ui.Spacer(c)
 
 								// 操作图标：平时隐藏，悬停或选中时浮现（删除仅悬停变红）
 								if rowHovered || isActive || isEditingNote {
 									if n.Kind == annotations.TargetMath || n.Kind == annotations.TargetCode {
-										if iconBtn("ann-more-"+n.ID, i18n.T("为同一公式/代码块追评", "Add another note for this block"), icons.Plus, 22, 13, false).Clicked() {
+										if iconBtn("ann-more-"+n.ID, i18n.T("为同一公式/代码块追评", "Add another note for this block"), icons.BenchoPlus, 22, 13, false).Clicked() {
 											w.AnnotateBlock(tab, n.Kind, n.Line, n.Quote)
 										}
 									}
-									if iconBtn("ann-del-"+n.ID, i18n.T("删除此条高亮与批注", "Delete highlight & annotation"), icons.Trash, 22, 13, true).Clicked() {
+									if iconBtn("ann-del-"+n.ID, i18n.T("删除此条高亮与批注", "Delete highlight & annotation"), icons.BenchoTrash, 22, 13, true).Clicked() {
 										w.DeleteAnnotation(n.ID)
 										return
 									}

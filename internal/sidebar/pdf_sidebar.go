@@ -3,13 +3,15 @@ package sidebar
 import (
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
+	"github.com/Liubruh/mdMygo/internal/uianim"
 	"github.com/egoist/mygo/ui"
 )
+
+type pdfSubPillMatchKey struct{}
 
 func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 	t := c.Theme()
@@ -18,10 +20,16 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 	}
 
 	ui.Column(c).Fill().Children(func() {
-		// 紧凑二级切换：目录大纲 | 页面缩略图
+		// 紧凑二级切换：目录大纲 | 页面缩略图（Bencho 图标胶囊栏）
 		hdrBorder := t.Border.Alpha(0.7)
+		trackBorder := t.Border.Alpha(0.65)
 		if p.GlassMode {
 			hdrBorder = liquidglass.HairlineBorder(t.Dark)
+			trackBorder = liquidglass.HairlineBorder(t.Dark)
+		}
+		activePillShadow := ui.RGBA(15, 23, 42, 0.08)
+		if t.Dark {
+			activePillShadow = ui.RGBA(0, 0, 0, 0.35)
 		}
 		ui.Box(c).FillWidth().Padding(8, 10, 6, 10).BorderWidth(0, 0, 1, 0).BorderColor(hdrBorder).Children(func() {
 			trackBg := t.Border.Alpha(0.35)
@@ -30,33 +38,80 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 			} else if t.Dark {
 				trackBg = t.Background.Alpha(0.55)
 			}
-			ui.Row(c.Key("pdf-sb-sub")).FillWidth().Padding(2).Gap(2).Radius(6).Background(trackBg).Children(func() {
-				renderSub := func(id, lbl string) {
-					active := s.pdfOutlineSub == id
-					b := ui.Button(c.Key("pdf-sb-sub-"+id), lbl).KeepFocus().Grow(1).
-						FontSize(fs - 0.8).Padding(3, 6).Radius(5).Border(0, ui.Transparent).
-						Background(ui.Transparent).TextColor(t.TextMuted)
-					if active {
-						if p.GlassMode {
-							liquidglass.ApplyActivePill(b, t.Dark, 5).TextColor(t.Text).Bold()
-						} else {
-							b.Background(t.Background).TextColor(t.Text).Bold()
+			subs := []struct {
+				id  string
+				lbl string
+				ic  *ui.SVG
+			}{
+				{"toc", i18n.T("目录大纲", "Outline"), icons.BenchoBookmark},
+				{"thumbs", i18n.T("页面缩略图", "Thumbnails"), icons.BenchoGrid},
+			}
+			ui.Box(c.Key("pdf-sb-sub")).FillWidth().Radius(8).Background(trackBg).Border(1, trackBorder).Children(func() {
+				ui.Row(c.Key("pdf-sb-sub-pill-layer")).Absolute().Fill().Padding(2).Gap(2).ZIndex(-1).PassThrough().Children(func() {
+					for _, sub := range subs {
+						ui.Box(c.Key("pdf-sub-pill-slot-" + sub.id)).Grow(1).FillHeight().PassThrough().Children(func() {
+							if s.pdfOutlineSub == sub.id {
+								pill := ui.Box(c.Key("pdf-sub-pill-active-" + sub.id)).Fill().PassThrough().
+									Transition(uianim.SlidingPill(pdfSubPillMatchKey{}))
+								if p.GlassMode {
+									liquidglass.ApplyActivePill(pill, t.Dark, 6)
+								} else {
+									pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
+										Shadow(0, 1, 3, 0, activePillShadow)
+								}
+							}
+						})
+					}
+				})
+				ui.Row(c.Key("pdf-sb-sub-tabs")).FillWidth().Padding(2).Gap(2).ZIndex(1).Children(func() {
+					for _, sub := range subs {
+						it := sub
+						active := s.pdfOutlineSub == it.id
+						tab := ui.Row(c.Key("pdf-sb-sub-"+it.id)).Grow(1).Basis(0).MinWidth(0).Padding(5, 4).Radius(6).
+							Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+							Role(ui.RoleTab).Label(it.lbl).Tooltip(it.lbl).
+							Background(ui.Transparent).Transition(uianim.ColorFade())
+						if !active && tab.Hovered() {
+							tab.Background(t.Border.Alpha(0.24))
+						}
+						tab.Children(func() {
+							icCol := t.TextMuted.Alpha(0.8)
+							if active {
+								icCol = t.Accent
+							} else if tab.Hovered() {
+								icCol = t.Text
+							}
+							ui.Icon(c, it.ic).FontSize(fs + 2.5).TextColor(icCol)
+						})
+						if tab.Clicked() {
+							s.pdfOutlineSub = it.id
 						}
 					}
-					if b.Clicked() {
-						s.pdfOutlineSub = id
-					}
-				}
-				renderSub("toc", i18n.T("目录大纲", "Outline"))
-				renderSub("thumbs", i18n.T("页面缩略图", "Thumbnails"))
+				})
 			})
 		})
 
 		if s.pdfOutlineSub == "toc" {
 			if len(p.PDFBookmarks) == 0 {
-				ui.Column(c).Grow(1).FillWidth().Padding(16).Gap(6).Children(func() {
-					ui.Text(c, i18n.T("无内嵌书签目录", "No Embedded Bookmarks")).FontSize(fs).Bold().TextColor(t.TextMuted)
-					ui.Text(c, i18n.T("可切换至「页面缩略图」快速浏览或旋转、插入笔记页", "Switch to Thumbnails to navigate, rotate, or insert note pages")).FontSize(fs - 1).TextColor(t.TextMuted)
+				ui.Column(c).Grow(1).FillWidth().Center().Padding(20).Gap(10).Children(func() {
+					ui.Icon(c, icons.BenchoBookmark).FontSize(24).TextColor(t.TextMuted.Alpha(0.45))
+					ui.Text(c, i18n.T("无书签目录", "No Bookmarks")).FontSize(fs - 0.5).TextColor(t.TextMuted)
+					goThumbs := ui.Button(c.Key("pdf-toc-goto-thumbs"), "").KeepFocus().
+						Label(i18n.T("页面缩略图", "Thumbnails")).Tooltip(i18n.T("切换至页面缩略图", "Switch to Thumbnails")).
+						Size(30, 26).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
+						Border(1, t.Border.Alpha(0.75)).Background(t.Background).TextColor(t.TextMuted)
+					if p.GlassMode {
+						goThumbs.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
+					}
+					if goThumbs.Hovered() {
+						goThumbs.Border(1, t.Accent.Alpha(0.55)).TextColor(t.Accent)
+					}
+					goThumbs.Children(func() {
+						ui.Icon(c, icons.BenchoGrid).FontSize(fs + 1)
+					})
+					if goThumbs.Clicked() {
+						s.pdfOutlineSub = "thumbs"
+					}
 				})
 				return
 			}
@@ -167,8 +222,8 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 							if thumbSrc != nil {
 								ui.Image(c, thumbSrc).Fill().Fit(ui.Contain)
 							} else if th.IsNotePage {
-								ui.Column(c).Fill().Padding(12).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, i18n.T("✏️ 手写笔记页", "✏️ Note Page")).FontSize(fs - 0.5).TextColor(t.TextMuted)
+								ui.Column(c).Fill().Center().Tooltip(i18n.T("手写笔记页", "Note Page")).Children(func() {
+									ui.Icon(c, icons.BenchoPenLine).FontSize(20).TextColor(t.TextMuted.Alpha(0.65))
 								})
 							} else {
 								ui.Column(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
@@ -185,27 +240,39 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 								}
 								ui.Row(c).Absolute().Top(4).Right(4).Padding(2).Gap(2).Radius(6).
 									Background(barBg).Border(1, barBorder).Children(func() {
+									rotTip := i18n.T("旋转 90°", "Rotate 90°")
 									rotBtn := ui.Button(c.Key(fmt.Sprintf("pdf-th-rot-%d", th.PageIndex)), "").KeepFocus().
-										Label(i18n.T("旋转 90°", "Rotate 90°")).Size(20, 20).Padding(0).Radius(4).Center().
+										Label(rotTip).Tooltip(rotTip).Size(20, 20).Padding(0).Radius(4).Center().
 										Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-									rotBtn.Children(func() { ui.Icon(c, icons.PDFRotate).FontSize(fs - 1) })
+									if rotBtn.Hovered() {
+										rotBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
+									}
+									rotBtn.Children(func() { ui.Icon(c, icons.BenchoRotateCW).FontSize(fs - 1) })
 									if rotBtn.Clicked() && p.OnPDFRotatePage != nil {
 										p.OnPDFRotatePage(th.PageIndex)
 									}
 
+									insTip := i18n.T("在此页后插入空白笔记页", "Insert Note Page After")
 									insBtn := ui.Button(c.Key(fmt.Sprintf("pdf-th-ins-%d", th.PageIndex)), "").KeepFocus().
-										Label(i18n.T("在此页后插入空白笔记页", "Insert Note Page After")).Size(20, 20).Padding(0).Radius(4).Center().
+										Label(insTip).Tooltip(insTip).Size(20, 20).Padding(0).Radius(4).Center().
 										Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-									insBtn.Children(func() { ui.Icon(c, icons.Plus).FontSize(fs - 1) })
+									if insBtn.Hovered() {
+										insBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
+									}
+									insBtn.Children(func() { ui.Icon(c, icons.BenchoPlus).FontSize(fs - 1) })
 									if insBtn.Clicked() && p.OnPDFInsertNotePage != nil {
 										p.OnPDFInsertNotePage(th.PageIndex)
 									}
 
 									if th.IsNotePage {
+										delTip := i18n.T("删除笔记页", "Delete Note Page")
 										delBtn := ui.Button(c.Key(fmt.Sprintf("pdf-th-del-%d", th.PageIndex)), "").KeepFocus().
-											Label(i18n.T("删除笔记页", "Delete Note Page")).Size(20, 20).Padding(0).Radius(4).Center().
+											Label(delTip).Tooltip(delTip).Size(20, 20).Padding(0).Radius(4).Center().
 											Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.Danger)
-										delBtn.Children(func() { ui.Icon(c, icons.Trash).FontSize(fs - 1) })
+										if delBtn.Hovered() {
+											delBtn.Background(t.Danger.Alpha(0.14))
+										}
+										delBtn.Children(func() { ui.Icon(c, icons.BenchoTrash).FontSize(fs - 1) })
 										if delBtn.Clicked() && p.OnPDFDeletePage != nil {
 											p.OnPDFDeletePage(th.PageIndex)
 										}
@@ -215,11 +282,14 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 						})
 
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-							ui.Text(c, i18n.Tf("第 %d 页", "Page %d", th.PageNum)).FontSize(fs - 0.8).TextColor(t.TextMuted)
+							ui.Text(c, fmt.Sprintf("p.%d", th.PageNum)).FontSize(fs - 0.8).TextColor(t.TextMuted)
 							ui.Spacer(c)
 							if th.AnnCount > 0 {
-								ui.Text(c, i18n.Tf("%d 批注", "%d", th.AnnCount)).FontSize(fs - 1.5).
-									Padding(1, 5).Radius(999).Background(t.Accent.Alpha(0.14)).TextColor(t.Accent).Bold()
+								annTip := i18n.Tf("%d 条批注", "%d annotations", th.AnnCount)
+								ui.Row(c).Padding(1, 5).Gap(3).Radius(999).Background(t.Accent.Alpha(0.14)).AlignItems(ui.Center).Tooltip(annTip).Children(func() {
+									ui.Icon(c, icons.BenchoMessage).FontSize(fs - 2).TextColor(t.Accent)
+									ui.Text(c, fmt.Sprintf("%d", th.AnnCount)).FontSize(fs - 1.5).TextColor(t.Accent).Bold()
+								})
 							}
 						})
 					})
@@ -229,80 +299,6 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 				}
 				if botSpacer > 0 {
 					ui.Box(c).FillWidth().Height(botSpacer)
-				}
-			})
-		})
-	})
-}
-
-func (s *State) renderPDFDockedSearch(c *ui.Context, p Props, fs float32) {
-	t := c.Theme()
-	q := p.PDFSearchQuery
-	ui.Column(c).Fill().Children(func() {
-		hdrBorder := t.Border.Alpha(0.75)
-		if p.GlassMode {
-			hdrBorder = liquidglass.HairlineBorder(t.Dark)
-		}
-		ui.Column(c).FillWidth().Padding(8, 10, 6, 10).Gap(6).
-			BorderWidth(0, 0, 1, 0).BorderColor(hdrBorder).Children(func() {
-			in := ui.TextInput(c.Key("pdf-sb-search-in"), &q).
-				Placeholder(i18n.T("搜索当前 PDF 正文…", "Search in current PDF…")).
-				FontSize(fs - 0.5).Padding(4, 8).Radius(7).FillWidth()
-			if p.GlassMode {
-				liquidglass.ApplyGlassInput(in, t.Dark, 7)
-			}
-			if s.pdfSearchNeedFocus {
-				s.pdfSearchNeedFocus = false
-				in.Focus(ui.FocusOptions{PreventScroll: true})
-			}
-			if in.Changed() && p.OnPDFSearchChange != nil {
-				p.OnPDFSearchChange(q)
-			}
-			if len(p.PDFSearchHits) > 0 {
-				ui.Text(c, i18n.Tf("共命中 %d 处", "%d matches", len(p.PDFSearchHits))).FontSize(fs - 1.5).TextColor(t.TextMuted)
-			}
-		})
-
-		if strings.TrimSpace(q) == "" {
-			ui.Column(c).Grow(1).FillWidth().Padding(16).Children(func() {
-				ui.Text(c, i18n.T("输入关键词检索当前 PDF 正文并高亮定位", "Type keywords to search and highlight inside PDF")).FontSize(fs - 0.5).TextColor(t.TextMuted)
-			})
-			return
-		}
-		if len(p.PDFSearchHits) == 0 {
-			ui.Column(c).Grow(1).FillWidth().Padding(16).Children(func() {
-				ui.Text(c, i18n.T("未在 PDF 中找到匹配内容", "No matches found in PDF")).FontSize(fs - 0.5).TextColor(t.TextMuted)
-			})
-			return
-		}
-
-		ui.Scroll(c.Key("pdf-sb-search-scroll")).Grow(1).FillWidth().Padding(6, 8).Children(func() {
-			ui.Column(c).FillWidth().Gap(5).Children(func() {
-				for i, hit := range p.PDFSearchHits {
-					h := hit
-					hitBg := t.Background
-					hitBorder := t.Border.Alpha(0.8)
-					if p.GlassMode {
-						hitBg = liquidglass.FillSubtle(t.Dark)
-						hitBorder = liquidglass.HairlineBorder(t.Dark)
-					}
-					card := ui.Column(c.Key(fmt.Sprintf("pdf-hit-%d", i))).FillWidth().
-						Padding(7, 9).Gap(3).Radius(8).Background(hitBg).
-						Border(1, hitBorder).Cursor(ui.CursorPointer)
-					if card.Hovered() {
-						card.Border(1, t.Accent.Alpha(0.6))
-					}
-					card.Children(func() {
-						logicalPage := h.PageIndex
-						if p.OnPDFMapSourcePage != nil {
-							logicalPage = p.OnPDFMapSourcePage(h.PageIndex)
-						}
-						ui.Text(c, fmt.Sprintf("p.%d", logicalPage+1)).FontSize(fs - 1.5).Bold().TextColor(t.Accent)
-						ui.Text(c, "…"+h.Snippet+"…").FontSize(fs - 0.8).TextColor(t.TextMuted).SingleLine()
-					})
-					if card.Clicked() && p.OnPDFJumpSearchHit != nil {
-						p.OnPDFJumpSearchHit(h)
-					}
 				}
 			})
 		})

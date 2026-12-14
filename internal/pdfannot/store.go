@@ -2,59 +2,51 @@ package pdfannot
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/Liubruh/mdMygo/internal/annotstore"
 )
 
-const maxSidecarBytes = 32 << 20
+var sidecarLocks sync.Map // normalized pdf path -> *sync.Mutex
 
-var sidecarLocks sync.Map // normalized sidecar path -> *sync.Mutex
-
-func lockSidecarPath(sidecar string) func() {
-	key := strings.ToLower(filepath.Clean(sidecar))
-	v, _ := sidecarLocks.LoadOrStore(key, &sync.Mutex{})
+func lockSidecarPath(pdfPath string) func() {
+	clean := strings.TrimSpace(pdfPath)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	clean = filepath.Clean(clean)
+	if runtime.GOOS == "windows" {
+		clean = strings.ToLower(clean)
+	}
+	v, _ := sidecarLocks.LoadOrStore(clean, &sync.Mutex{})
 	mu := v.(*sync.Mutex)
 	mu.Lock()
 	return mu.Unlock
 }
 
-// SidecarPath 返回 PDF 文档对应的伴生批注 JSON 路径：<pdfDir>/.mdmygo/<pdfBase>.notes.json。
-// 该路径以点目录隐藏，绝不改动原始 PDF 文件，且随文件夹同步迁移。
+// SidecarPath 返回 PDF 文档对应的批注存储路径（文档库内为 .mdmygo/annotations/<docId>.json，外部文件为应用数据目录）。
 func SidecarPath(pdfPath string) string {
-	pdfPath = strings.TrimSpace(pdfPath)
-	if pdfPath == "" {
-		return ""
-	}
-	if abs, err := filepath.Abs(pdfPath); err == nil {
-		pdfPath = abs
-	}
-	return filepath.Join(filepath.Dir(pdfPath), ".mdmygo", filepath.Base(pdfPath)+".notes.json")
+	return annotstore.ResolveAnnotationPath(pdfPath, annotstore.KindPDF)
 }
 
-// Load 读取 PDF 伴生批注状态；若尚无伴生文件则返回空 DocumentState 与 nil。
+// LegacySidecarPath 返回旧版 v1 同目录伴生路径：<pdfDir>/.mdmygo/<pdfBase>.notes.json。
+func LegacySidecarPath(pdfPath string) string {
+	return annotstore.LegacySidecarPath(pdfPath)
+}
+
+// Load 读取 PDF 批注状态（按 OS FileID / 指纹 / 路径匹配，并兼容旧版伴生文件）；若尚无记录则返回空 DocumentState 与 nil。
 func Load(pdfPath string) (DocumentState, error) {
-	sidecar := SidecarPath(pdfPath)
-	if sidecar == "" {
-		return DocumentState{Version: 1}, nil
-	}
-	if stInfo, err := os.Stat(sidecar); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return DocumentState{Version: 1}, nil
-		}
-		return DocumentState{Version: 1}, err
-	} else if stInfo.Size() > maxSidecarBytes {
-		return DocumentState{Version: 1}, fmt.Errorf("sidecar exceeds max size (%d bytes)", stInfo.Size())
-	}
-	data, err := os.ReadFile(sidecar)
+	data, _, _, found, err := annotstore.ReadPayload(pdfPath, annotstore.KindPDF)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return DocumentState{Version: 1}, nil
-		}
 		return DocumentState{Version: 1}, err
+	}
+	if !found {
+		return DocumentState{Version: 1}, nil
 	}
 	var st DocumentState
 	if err := json.Unmarshal(data, &st); err != nil {
@@ -91,30 +83,19 @@ func hasCustomPageEdits(edits []PageEditOp) bool {
 	return false
 }
 
-// Save 原子且按路径串行写入 PDF 伴生批注状态；当批注与页面编辑均为空时自动清理空伴生文件。
+// Save 原子且按路径串行写入 PDF 批注状态；当批注与页面编辑均为空时自动清理存储记录。
 func Save(pdfPath string, st DocumentState) error {
-	sidecar := SidecarPath(pdfPath)
-	if sidecar == "" {
+	if strings.TrimSpace(pdfPath) == "" {
 		return nil
 	}
-	unlock := lockSidecarPath(sidecar)
+	unlock := lockSidecarPath(pdfPath)
 	defer unlock()
 
 	if len(st.Items) == 0 && !hasCustomPageEdits(st.PageEdits) {
-		if err := os.Remove(sidecar); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
-	dir := filepath.Dir(sidecar)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return annotstore.DeletePayload(pdfPath, annotstore.KindPDF)
 	}
 
 	copied := CloneState(st)
-	if copied.Version <= 0 {
-		copied.Version = 1
-	}
 	pageOrder := make(map[string]int, len(st.PageEdits))
 	for i, e := range st.PageEdits {
 		pageOrder[e.PageUID] = i
@@ -124,34 +105,18 @@ func Save(pdfPath string, st DocumentState) error {
 		copied.PageEdits = nil
 	}
 
-	payload, err := json.MarshalIndent(copied, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmpFile, err := os.CreateTemp(dir, filepath.Base(sidecar)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
+	_, err := annotstore.WritePayload(pdfPath, annotstore.KindPDF, func(docID string, meta annotstore.DocMeta) ([]byte, error) {
+		copied.Version = 2
+		copied.DocID = docID
+		copied.Kind = annotstore.KindPDF
+		dm := meta
+		copied.DocMeta = &dm
+		copied.UpdatedAt = time.Now().UTC()
+		payload, merr := json.MarshalIndent(copied, "", "  ")
+		if merr != nil {
+			return nil, merr
 		}
-	}()
-	if _, err := tmpFile.Write(payload); err != nil {
-		return err
-	}
-	if err := tmpFile.Sync(); err != nil {
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := replaceFileAtomic(tmpPath, sidecar); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+		return append(payload, '\n'), nil
+	})
+	return err
 }
