@@ -1,9 +1,5 @@
-// Package palette 实现 VS Code 风格的顶部悬浮 Quick Pick 命令与配置面板（Ctrl+Shift+P）。
-//
-// 交互特征（完全对齐 VS Code Quick Input）：
-//   - 顶部居中悬浮单列紧凑列表，采用 ">" 提示符；
-//   - 支持关键字模糊检索、↑/↓ 键盘选择（自动平滑滚动跟随可见视口）、Enter 执行或钻入二级选项、Esc 返回上级或关闭；
-//   - 字体大小随用户配置的 UIFontSize 实时联动。
+// Package palette implements the centered command palette (Ctrl+Shift+P)
+// and shared BoardUI-styled modal launcher primitives.
 package palette
 
 import (
@@ -12,34 +8,43 @@ import (
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
-	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/uianim"
 
 	"github.com/egoist/mygo/ui"
 )
 
-// Item 表示 Quick Pick 列表中的一条配置项或快捷命令。
+// Item represents an action, setting, or drill-down entry inside the command palette.
 type Item struct {
-	ID        string
-	Category  string
-	Title     string
-	Desc      string
-	ValueText   string // 右侧当前值标签（如 "浅色"、"15 px"、"已开启"）
-	Shortcut    string // 右侧快捷键徽章（如 "Ctrl+Shift+L"）
+	ID          string
+	Category    string
+	Icon        *ui.SVG
+	Title       string
+	Desc        string
+	ValueText   string
+	Shortcut    string
 	Keywords    string
-	PreviewFont string      // 非空时用该字体渲染标题并展示行内/底部实时字体样例预览
-	SubStep     func() Step // 非空时按 Enter 钻入二级选项列表
-	Run         func() bool // 返回 true 保持面板打开并刷新列表，false 执行后关闭面板
+	PreviewFont string
+	SubStep     func() Step
+	Run         func() bool
 }
 
-// Step 表示 Quick Pick 钻取栈中的一层。
+// Step represents a nested drill-down level in the command palette stack.
 type Step struct {
 	Title       string
 	Placeholder string
 	Items       func() []Item
 }
 
-// Matches 判断条目是否匹配搜索词（支持中英文空格分词匹配）。
+type itemSection struct {
+	Title string
+	Items []Item
+}
+
+type paletteHighlightMatch struct {
+	depth int
+}
+
+// Matches reports whether the item matches all whitespace-separated query tokens.
 func (it Item) Matches(query string) bool {
 	q := strings.TrimSpace(strings.ToLower(query))
 	if q == "" {
@@ -56,7 +61,29 @@ func (it Item) Matches(query string) bool {
 	return true
 }
 
-// State 保存 VS Code Quick Pick 面板状态、滚动状态与多级钻取栈。
+func groupFilteredItems(items []Item) ([]itemSection, []Item) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	sections := make([]itemSection, 0, 8)
+	catIdx := make(map[string]int, 8)
+	for _, it := range items {
+		idx, ok := catIdx[it.Category]
+		if !ok {
+			idx = len(sections)
+			catIdx[it.Category] = idx
+			sections = append(sections, itemSection{Title: it.Category})
+		}
+		sections[idx].Items = append(sections[idx].Items, it)
+	}
+	flat := make([]Item, 0, len(items))
+	for _, sec := range sections {
+		flat = append(flat, sec.Items...)
+	}
+	return sections, flat
+}
+
+// State holds the command palette open state, query, selection, scroll, and drill-down stack.
 type State struct {
 	Open          bool
 	GlassEffect   bool
@@ -66,16 +93,17 @@ type State struct {
 	Scroll        ui.ScrollState
 	lastQuery     string
 	scrollPending bool
+	focusInput    bool
 	lastDepth     int
 	drillDir      float32
 }
 
-// New 创建新的 Quick Pick 面板状态。
+// New returns a new command palette State.
 func New() *State {
 	return &State{}
 }
 
-// Toggle 切换面板开关（Ctrl+Shift+P）。
+// Toggle opens the root palette or closes it when already open.
 func (s *State) Toggle() {
 	if s.Open {
 		s.Close()
@@ -84,7 +112,7 @@ func (s *State) Toggle() {
 	s.OpenRoot()
 }
 
-// OpenRoot 打开顶层配置与命令列表。
+// OpenRoot opens the command palette at the root command list.
 func (s *State) OpenRoot() {
 	s.Open = true
 	s.Stack = nil
@@ -93,9 +121,10 @@ func (s *State) OpenRoot() {
 	s.Selected = 0
 	s.Scroll.Y = 0
 	s.scrollPending = false
+	s.focusInput = true
 }
 
-// OpenStep 直接打开指定的二级列表（例如点击底栏健康徽章直达模块健康列表）。
+// OpenStep opens the command palette directly at the specified sub-step.
 func (s *State) OpenStep(step Step) {
 	s.Open = true
 	s.Stack = []Step{step}
@@ -104,9 +133,10 @@ func (s *State) OpenStep(step Step) {
 	s.Selected = 0
 	s.Scroll.Y = 0
 	s.scrollPending = false
+	s.focusInput = true
 }
 
-// Close 关闭面板并清空钻取栈。
+// Close closes the command palette and clears its query and navigation stack.
 func (s *State) Close() {
 	s.Open = false
 	s.Stack = nil
@@ -114,9 +144,10 @@ func (s *State) Close() {
 	s.lastQuery = ""
 	s.Selected = 0
 	s.scrollPending = false
+	s.focusInput = false
 }
 
-// Push 钻入二级配置选项。
+// Push pushes a drill-down Step onto the palette navigation stack.
 func (s *State) Push(step Step) {
 	s.Stack = append(s.Stack, step)
 	s.Query = ""
@@ -124,9 +155,10 @@ func (s *State) Push(step Step) {
 	s.Selected = 0
 	s.Scroll.Y = 0
 	s.scrollPending = false
+	s.focusInput = true
 }
 
-// Pop 返回上一级；若已在顶层则关闭面板。
+// Pop returns to the previous palette level, or closes the palette when at root.
 func (s *State) Pop() {
 	if len(s.Stack) == 0 {
 		s.Close()
@@ -138,13 +170,14 @@ func (s *State) Pop() {
 	s.Selected = 0
 	s.Scroll.Y = 0
 	s.scrollPending = false
+	s.focusInput = true
 }
 
-// View 渲染 VS Code 风格顶部悬浮 Quick Pick 弹窗。
+// View renders the command palette dialog using the shared BoardUI shell.
 func (s *State) View(c *ui.Context, rootItems func() []Item) {
 	if !s.Open {
 		s.lastDepth = 0
-		s.drillDir = 1
+		s.drillDir = 0
 		return
 	}
 	depth := len(s.Stack)
@@ -152,43 +185,24 @@ func (s *State) View(c *ui.Context, rootItems func() []Item) {
 		s.drillDir = 1
 	} else if depth < s.lastDepth {
 		s.drillDir = -1
-	}
-	if s.drillDir == 0 {
-		s.drillDir = 1
+	} else if depth == 0 && s.lastDepth == 0 {
+		s.drillDir = 0
 	}
 	s.lastDepth = depth
 	dir := s.drillDir
 
-	t := c.Theme()
-	uiSize := t.FontSize
-	if uiSize < 11 {
-		uiSize = 12
+	type viewSnapshot struct {
+		inSub       bool
+		stepTitle   string
+		placeholder string
+		sections    []itemSection
+		flat        []Item
 	}
 
-	shadowColor := ui.RGBA(15, 23, 42, 0.18)
-	if t.Dark {
-		shadowColor = ui.RGBA(0, 0, 0, 0.55)
-	}
-
-	_, dismissed := uianim.Dialog(c, "palette-dialog", &s.Open, ui.Transparent, uianim.BackdropFast(), uianim.ModalDropDown(), func(modal, panel ui.Element) {
-		// 面板内支持再次按 Ctrl+Shift+P 直接关闭（使用 OverlayShortcut 避免与外部快捷键冲突）
-		if panel.OverlayShortcut(ui.Cmd|ui.Shift, ui.KeyP) || (ui.Cmd != ui.Ctrl && panel.OverlayShortcut(ui.Ctrl|ui.Shift, ui.KeyP)) {
-			s.Close()
-			return
-		}
-
-		// VS Code 风格 + 灵动大圆弧悬浮面板（支持液态玻璃材质）
-		modal.Justify(ui.Start).AlignItems(ui.Center).Padding(18, 16, 0, 16).TransformOrigin(0.5, 0.12)
-		panel.Width(610).MaxHeight(468).Clip()
-		if s.GlassEffect {
-			liquidglass.ApplyInteractive(c, "palette-dialog", panel, t, liquidglass.KindStrong, 18)
-		} else {
-			panel.Radius(14).Background(t.Background).Border(1, t.Border).Shadow(0, 18, 44, 0, shadowColor)
-		}
-
+	compute := func() viewSnapshot {
 		inSub := len(s.Stack) > 0
 		var allItems []Item
-		placeholder := i18n.T("输入配置项或命令（如：语言、字体、UI字号、主题、右键、行高、健康）…", "Type a setting or command (e.g. language, font, theme, line height, health)…")
+		placeholder := i18n.T("输入命令或搜索设置（如：主题、字体、导出、语言）…", "Type a command or search settings…")
 		stepTitle := ""
 		if inSub {
 			top := s.Stack[len(s.Stack)-1]
@@ -218,206 +232,229 @@ func (s *State) View(c *ui.Context, rootItems func() []Item) {
 				filtered = append(filtered, it)
 			}
 		}
-		if len(filtered) == 0 {
+		sections, flat := groupFilteredItems(filtered)
+		if len(flat) == 0 {
 			s.Selected = 0
-		} else if s.Selected >= len(filtered) {
+		} else if s.Selected >= len(flat) || s.Selected < 0 {
 			s.Selected = 0
-		} else if s.Selected < 0 {
-			s.Selected = len(filtered) - 1
 		}
+		return viewSnapshot{
+			inSub:       inSub,
+			stepTitle:   stepTitle,
+			placeholder: placeholder,
+			sections:    sections,
+			flat:        flat,
+		}
+	}
 
-		// 键盘导航 ↑ / ↓ / PageDown / PageUp，触发自动滚入可视区
-		if len(filtered) > 0 {
-			if c.Shortcut(0, ui.KeyDown) {
-				s.Selected = (s.Selected + 1) % len(filtered)
-				s.scrollPending = true
-			}
-			if c.Shortcut(0, ui.KeyUp) {
-				s.Selected = (s.Selected - 1 + len(filtered)) % len(filtered)
-				s.scrollPending = true
-			}
-			if c.Shortcut(0, ui.KeyPageDown) {
-				s.Selected += 8
-				if s.Selected >= len(filtered) {
-					s.Selected = len(filtered) - 1
-				}
-				s.scrollPending = true
-			}
-			if c.Shortcut(0, ui.KeyPageUp) {
-				s.Selected -= 8
-				if s.Selected < 0 {
-					s.Selected = 0
-				}
-				s.scrollPending = true
-			}
-		}
+	snap := compute()
+	t := c.Theme()
+	fs := uiFontSize(t)
+	hoveredPreviewFont := ""
 
-		// 1. 顶部搜索输入框
-		inpBorder := t.Border
-		if s.GlassEffect {
-			inpBorder = liquidglass.HairlineBorder(t.Dark)
-		}
-		ui.Row(c).FillWidth().Padding(8, 10).Gap(6).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(inpBorder).Children(func() {
-			if inSub {
-				backBtn := ui.Button(c.Key("qp-back"), "").Padding(3, 5).Background(ui.Transparent).
-					Border(0, ui.Transparent).TextColor(t.TextMuted).Children(func() {
-					ui.Icon(c, icons.Back).FontSize(uiSize + 1)
+	var headerLeft func()
+	if snap.inSub {
+		headerLeft = func() {
+			backBtn := ui.Button(c.Key("qp-back"), "").KeepFocus().
+				Label(i18n.T("返回上一级", "Back")).
+				Size(24, 24).Padding(0).Radius(6).Center().
+				Background(ui.Transparent).Border(0, ui.Transparent).TextColor(t.TextMuted).
+				Children(func() {
+					ui.Icon(c, icons.Back).FontSize(fs + 1)
 				})
-				if backBtn.Clicked() {
-					s.Pop()
-					return
+			if backBtn.Hovered() {
+				backBtn.Background(RowHoverColor(t, s.GlassEffect)).TextColor(t.Text)
+			}
+			if backBtn.Clicked() {
+				s.Pop()
+				if s.Open {
+					snap = compute()
 				}
-			} else {
-				ui.Text(c, ">").FontSize(uiSize + 2).Bold().TextColor(t.Accent).Padding(0, 2)
+				c.AnimationFrame()
 			}
+		}
+	}
 
-			inp := ui.TextInput(c.Key("qp-input"), &s.Query).
-				Placeholder(placeholder).FontSize(uiSize + 1).Grow(1).AutoFocus()
-			if s.GlassEffect {
-				liquidglass.ApplyGlassInput(inp, t.Dark, 8)
+	var headerRight func()
+	if snap.inSub && snap.stepTitle != "" {
+		headerRight = func() {
+			ui.Text(c, snap.stepTitle).FontSize(max(9.5, fs-1.5)).Bold().TextColor(t.Accent).
+				Padding(2, 8).Radius(999).Background(t.Accent.Alpha(0.11)).SingleLine().Shrink(0)
+		}
+	}
+
+	hints := []KeyHint{
+		{Keys: []KeyCap{{Icon: icons.ArrowUp}, {Icon: icons.ArrowDown}}, Label: i18n.T("导航", "Navigate")},
+		{Keys: []KeyCap{{Icon: icons.CornerDownLeft}}, Label: i18n.T("应用", "Apply")},
+		{Keys: []KeyCap{{Text: "Esc"}}, Label: i18n.T("关闭", "Close")},
+	}
+	if snap.inSub {
+		hints[1].Label = i18n.T("确认", "Confirm")
+		hints[2].Label = i18n.T("返回", "Back")
+	}
+
+	dismissed := RenderShell(c, ShellOptions{
+		Key:           "palette-dialog",
+		Open:          &s.Open,
+		GlassEffect:   s.GlassEffect,
+		Width:         560,
+		MaxHeight:     500,
+		ListMaxHeight: 356,
+		Query:         &s.Query,
+		Placeholder:   snap.placeholder,
+		FocusInput:    &s.focusInput,
+		Scroll:        &s.Scroll,
+		HeaderLeft:    headerLeft,
+		HeaderRight:   headerRight,
+		Hints:         hints,
+		FooterRight:   i18n.Tf("%d 项", "%d items", len(snap.flat)),
+		OnKey: func(panel ui.Element) bool {
+			if panel.OverlayShortcut(ui.Cmd|ui.Shift, ui.KeyP) || (ui.Cmd != ui.Ctrl && panel.OverlayShortcut(ui.Ctrl|ui.Shift, ui.KeyP)) {
+				s.Close()
+				return true
 			}
-			if inp.Submitted() && len(filtered) > 0 {
-				s.activate(filtered[s.Selected])
+			HandleListKeys(c, len(snap.flat), &s.Selected, &s.scrollPending)
+			return false
+		},
+		OnQueryChanged: func() {
+			snap = compute()
+			c.AnimationFrame()
+		},
+		OnQueryCleared: func() {
+			s.Selected = 0
+			s.Scroll.Y = 0
+			s.scrollPending = true
+			snap = compute()
+			c.AnimationFrame()
+		},
+		OnSubmit: func() {
+			snap = compute()
+			if len(snap.flat) > 0 && s.Selected >= 0 && s.Selected < len(snap.flat) {
+				s.activate(snap.flat[s.Selected])
+				if s.Open {
+					snap = compute()
+				}
+				c.AnimationFrame()
+			}
+		},
+		RenderBody: func() {
+			if len(snap.flat) == 0 {
+				RenderEmptyState(c, i18n.T("没有匹配的配置项或命令", "No matching settings or commands"), "", fs)
 				return
 			}
 
-			if inSub && stepTitle != "" {
-				ui.Text(c, stepTitle).FontSize(uiSize - 1).TextColor(t.Accent).
-					Padding(2, 7).Radius(4).Background(t.Accent.Alpha(0.12))
-			}
-		})
+			shouldScroll := s.scrollPending
+			s.scrollPending = false
+			depthNow := len(s.Stack)
 
-		// 2. 单列紧凑候选列表（带 TrackScroll + ScrollIntoView 键盘自动跟随）
-		shouldScroll := s.scrollPending
-		s.scrollPending = false
-
-		hoveredPreviewFont := ""
-		ui.Scroll(c.Key("qp-scroll")).TrackScroll(&s.Scroll).MaxHeight(352).FillWidth().Padding(4).Children(func() {
-			if len(filtered) == 0 {
-				ui.Column(c).FillWidth().Padding(24).Center().Children(func() {
-					ui.Text(c, i18n.T("没有匹配的配置项或命令", "No matching settings or commands")).FontSize(uiSize).TextColor(t.TextMuted)
-				})
-				return
-			}
-			ui.Column(c.Key(fmt.Sprintf("qp-level-%d", depth))).FillWidth().Gap(1).
-				Transition(ui.ElementTransition{
+			levelCol := ui.Column(c.Key(fmt.Sprintf("qp-level-%d", depthNow))).FillWidth().Gap(2)
+			if dir != 0 {
+				levelCol.Transition(ui.ElementTransition{
 					Animation: &uianim.TabSpring,
 					Colors:    true,
 					Enter:     &ui.Motion{X: 16 * dir, Opacity: 0},
-				}).Children(func() {
-				for i, it := range filtered {
-					active := i == s.Selected
-					row := ui.Row(c.Key(fmt.Sprintf("qp-row-%d-%d-%s", len(s.Stack), i, it.ID))).
-						FillWidth().Padding(7, 11).Gap(8).AlignItems(ui.Center).Radius(8)
-					rowHovered := row.Hovered()
-					if rowHovered && it.PreviewFont != "" {
-						hoveredPreviewFont = it.PreviewFont
+				})
+			}
+
+			levelCol.Children(func() {
+				flatIdx := 0
+				for si, sec := range snap.sections {
+					if sec.Title != "" {
+						RenderSectionHeader(c, sec.Title, fs, si == 0)
 					}
-					if active {
-						if t.Dark {
-							row.Background(t.Accent.Alpha(0.20))
-						} else {
-							row.Background(t.Accent.Alpha(0.13))
-						}
-					} else if rowHovered {
-						row.Background(t.Border.Alpha(0.28))
-					}
-					row.Children(func() {
-						titleColor := t.Text
-						subColor := t.TextMuted
-						if active {
-							// 左侧 2px 强调色定位条，与任意暗/亮主题自然融合
-							ui.Box(c).Width(2).Height(15).Radius(1).Background(t.Accent).Shrink(0)
-							if t.Dark {
-								titleColor = t.Text
-								subColor = t.Text.Alpha(0.75)
+					for _, item := range sec.Items {
+						it := item
+						idx := flatIdx
+						flatIdx++
+						active := idx == s.Selected
+						rowKey := fmt.Sprintf("qp-row-%d-%d-%s", depthNow, idx, it.ID)
+						hovered, clicked := RenderSelectableRow(c, RowOptions{
+							Key:           rowKey,
+							MatchKey:      paletteHighlightMatch{depth: depthNow},
+							Active:        active,
+							GlassEffect:   s.GlassEffect,
+							ScrollPending: shouldScroll,
+						}, func() {
+							if it.Icon != nil {
+								iconCol := t.TextMuted
+								if active {
+									iconCol = t.Text
+								}
+								ui.Icon(c, it.Icon).FontSize(fs + 1.5).TextColor(iconCol).Shrink(0)
+							}
+
+							titleCol := t.Text
+							if spans := BuildMatchHighlightSpans(it.Title, s.Query, titleCol, t.Accent, t.Accent.Alpha(0.18)); len(spans) > 0 {
+								rt := ui.RichText(c, spans...).FontSize(fs + 0.3).Bold().SingleLine()
+								if it.PreviewFont != "" {
+									rt.Font(it.PreviewFont)
+								}
 							} else {
-								titleColor = t.Accent
-								subColor = t.Accent.Alpha(0.78)
+								tt := ui.Text(c, it.Title).FontSize(fs + 0.3).Bold().TextColor(titleCol).SingleLine()
+								if it.PreviewFont != "" {
+									tt.Font(it.PreviewFont)
+								}
 							}
-						}
 
-						if it.Category != "" {
-							ui.Text(c, it.Category+":").FontSize(uiSize - 0.5).TextColor(subColor)
-						}
-						if spans := buildMatchHighlightSpans(it.Title, s.Query, titleColor, t.Accent, t.Accent.Alpha(0.20)); len(spans) > 0 {
-							rt := ui.RichText(c, spans...).FontSize(uiSize + 0.5).Bold().SingleLine()
-							if it.PreviewFont != "" {
-								rt.Font(it.PreviewFont)
+							if it.Desc != "" {
+								ui.Text(c, it.Desc).FontSize(max(10, fs-1)).TextColor(t.TextMuted.Alpha(0.85)).SingleLine().Grow(1)
+							} else {
+								ui.Box(c).Grow(1)
 							}
-						} else {
-							tt := ui.Text(c, it.Title).FontSize(uiSize + 0.5).Bold().TextColor(titleColor).SingleLine()
-							if it.PreviewFont != "" {
-								tt.Font(it.PreviewFont)
-							}
-						}
-						if it.Desc != "" {
-							ui.Text(c, it.Desc).FontSize(uiSize - 0.5).TextColor(subColor).SingleLine().Grow(1)
-						} else {
-							ui.Box(c).Grow(1)
-						}
-						if it.PreviewFont != "" {
-							ui.Text(c, i18n.T("汉文字 Aa 123", "Sample Aa 123")).Font(it.PreviewFont).FontSize(uiSize).TextColor(subColor).SingleLine().Shrink(0)
-						}
 
-						if it.ValueText != "" {
-							bg := t.Surface
-							if active && t.Dark {
-								bg = t.Accent.Alpha(0.18)
+							if it.PreviewFont != "" {
+								ui.Text(c, i18n.T("汉文字 Aa 123", "Sample Aa 123")).Font(it.PreviewFont).FontSize(fs).TextColor(t.TextMuted).SingleLine().Shrink(0)
 							}
-							ui.Text(c, it.ValueText).FontSize(uiSize - 1).TextColor(subColor).
-								Padding(1, 6).Radius(3).Background(bg)
-						}
-						if it.Shortcut != "" {
-							bg := t.Surface
-							if active && t.Dark {
-								bg = t.Accent.Alpha(0.18)
+
+							if it.ValueText != "" {
+								vBg, _ := SubtlePillColors(t, s.GlassEffect)
+								ui.Text(c, it.ValueText).FontSize(max(9.5, fs-1.5)).TextColor(t.TextMuted).
+									Padding(1.5, 7).Radius(999).Background(vBg).SingleLine().Shrink(0)
 							}
-							ui.Text(c, it.Shortcut).FontSize(uiSize - 1.5).TextColor(subColor).
-								Padding(1, 5).Radius(3).Background(bg).Border(1, t.Border.Alpha(0.8))
+
+							if it.Shortcut != "" {
+								RenderKbd(c, it.Shortcut, fs, s.GlassEffect)
+							} else if it.SubStep != nil && it.ValueText == "" {
+								ui.Icon(c, icons.ChevronRight).FontSize(max(10, fs-1)).TextColor(t.TextMuted.Alpha(0.75)).Shrink(0)
+							}
+						})
+						if hovered && it.PreviewFont != "" {
+							hoveredPreviewFont = it.PreviewFont
 						}
-					})
-					if active && shouldScroll {
-						row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
-					}
-					if row.Clicked() {
-						s.activate(it)
+						if clicked {
+							s.activate(it)
+							c.AnimationFrame()
+							return
+						}
 					}
 				}
 			})
-		})
-
-		// 2.5 若当前候选为字体列表，实时在底部展示当前选中/悬停字体的演示样例
-		livePreviewFont := hoveredPreviewFont
-		if livePreviewFont == "" && s.Selected >= 0 && s.Selected < len(filtered) {
-			livePreviewFont = filtered[s.Selected].PreviewFont
-		}
-		if livePreviewFont != "" {
-			ui.Column(c.Key("qp-font-preview")).FillWidth().Padding(8, 12).Gap(3).
-				Background(t.Background).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		},
+		BelowList: func() {
+			liveFont := hoveredPreviewFont
+			if liveFont == "" && s.Selected >= 0 && s.Selected < len(snap.flat) {
+				liveFont = snap.flat[s.Selected].PreviewFont
+			}
+			if liveFont == "" {
+				return
+			}
+			fontBar := ui.Column(c.Key("qp-font-preview")).FillWidth().Padding(8, 12).Gap(3).
+				BorderWidth(1, 0, 0, 0).BorderColor(SeparatorColor(t, s.GlassEffect))
+			if !s.GlassEffect {
+				fontBar.Background(t.Surface.Alpha(0.65))
+			}
+			fontBar.Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, i18n.T("实时字体演示", "Live Font Preview")).FontSize(uiSize - 1.5).Bold().TextColor(t.Accent)
-					ui.Text(c, livePreviewFont).FontSize(uiSize - 1.5).TextColor(t.TextMuted).SingleLine()
+					ui.Text(c, i18n.T("实时字体演示", "Live Font Preview")).FontSize(max(9.5, fs-1.5)).Bold().TextColor(t.Accent)
+					ui.Text(c, liveFont).FontSize(max(9.5, fs-1.5)).TextColor(t.TextMuted).SingleLine()
 				})
 				ui.Text(c, i18n.T("春风得意马蹄疾，一日看尽长安花 · The quick brown fox 0123456789", "The quick brown fox jumps over the lazy dog · 0123456789")).
-					Font(livePreviewFont).FontSize(uiSize + 2.5).TextColor(t.Text).SingleLine()
+					Font(liveFont).FontSize(fs + 2.5).TextColor(t.Text).SingleLine()
 			})
-		}
-
-		// 3. 极简底部快捷键提示条
-		tip := i18n.T("↑↓ 选择 · Enter 应用/进入 · Esc 关闭", "↑↓ Select · Enter Apply · Esc Close")
-		if inSub {
-			tip = i18n.T("↑↓ 选择 · Enter 确认 · Esc 返回上级", "↑↓ Select · Enter Confirm · Esc Back")
-		}
-		ui.Row(c).FillWidth().Padding(5, 11).AlignItems(ui.Center).
-			Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, tip).FontSize(uiSize - 1).TextColor(t.TextMuted).Grow(1)
-			ui.Text(c, i18n.Tf("%d 项", "%d items", len(filtered))).FontSize(uiSize - 1).TextColor(t.TextMuted)
-		})
+		},
 	})
 
-	// 在二级菜单里按 Escape 优先返回上一级，而不是直接关闭整个面板
+	// Escape pops back one level inside sub-steps instead of closing the whole palette.
 	if dismissed && len(s.Stack) > 0 {
 		s.Open = true
 		s.Pop()
@@ -438,8 +475,9 @@ func (s *State) activate(it Item) {
 	s.Close()
 }
 
-// buildMatchHighlightSpans 将标题中命中搜索分词的字符片段以强调色高亮渲染（支持中英文与空格分词）。
-func buildMatchHighlightSpans(title, query string, baseColor, hlColor, hlBg ui.Color) []ui.Span {
+// BuildMatchHighlightSpans splits title into rich text spans highlighting case-insensitive
+// matches for each whitespace-separated token in query.
+func BuildMatchHighlightSpans(title, query string, baseColor, hlColor, hlBg ui.Color) []ui.Span {
 	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
 	if len(tokens) == 0 || title == "" {
 		return nil

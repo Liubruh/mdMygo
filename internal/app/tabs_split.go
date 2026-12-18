@@ -399,7 +399,7 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 		}
 	}
 	// 1.5 行首/行间 "/" 与 "\" 快捷组件菜单键盘导航（↑ / ↓ 自动滚入视口 / Enter / Esc）
-	if !w.Palette.Open && !w.Settings.Open && !w.Finding && !w.WorkspaceSearchOpen {
+	if !w.Palette.Open && !w.Settings.Open && !w.Finding && !w.WorkspaceSearchOpen && !w.QuickFinderOpen {
 		if trig, ok := detectActiveSlashQuery(tab); ok &&
 			!(w.slashDismissedVer == tab.Editor.Buffer.Version() && w.slashDismissedLine == trig.lineIdx) {
 			if cmds := filterSlashCommands(trig.query, trig.isMidLine, w.currentConfig().SlashCommandOrder); len(cmds) > 0 && ev.Kind == ui.InputKeyDown && ev.Mods == 0 {
@@ -1802,7 +1802,7 @@ func (w *WindowController) renderEditorPaneCard(c *ui.Context, cfg config.Config
 						title = paneLabel + ": " + filepath.Base(dfOver.Path)
 					}
 				}
-				ui.Text(c, title).FontSize(fs + 0.5).Bold().TextColor(col).
+				ui.Text(c, title).FontSize(fs+0.5).Bold().TextColor(col).
 					Padding(6, 14).Radius(999).Background(theme.Background.Alpha(0.92)).Border(1, col.Alpha(0.4))
 			})
 			if df, ok := ui.Drop[sidebar.DraggedFile](dropZone); ok && !df.IsDir && df.Path != "" {
@@ -2077,213 +2077,213 @@ func (w *WindowController) renderPaneTabBar(c *ui.Context, cfg config.Config, tb
 			return
 		}
 		tabBar.Children(func() {
-		ui.Row(c).FillHeight().Padding(0, 0, 0, 6).AlignItems(ui.Center).Shrink(0).Children(func() {
-			hideTip := i18n.T("向左隐藏标签栏", "Hide Tab Bar Left")
-			hideBtn := ui.Button(c.Key(fmt.Sprintf("pane-tabbar-hide-%d", paneIdx)), "").KeepFocus().
-				Label(hideTip).Tooltip(hideTip).Size(26, 26).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
-				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted.Alpha(0.78))
-			if hideBtn.Hovered() {
-				hideBtn.Background(t.Border.Alpha(0.45)).TextColor(t.Text)
-			}
-			hideBtn.Children(func() {
-				ui.Icon(c, icons.BenchoChevronLeft).FontSize(fs + 0.5)
+			ui.Row(c).FillHeight().Padding(0, 0, 0, 6).AlignItems(ui.Center).Shrink(0).Children(func() {
+				hideTip := i18n.T("向左隐藏标签栏", "Hide Tab Bar Left")
+				hideBtn := ui.Button(c.Key(fmt.Sprintf("pane-tabbar-hide-%d", paneIdx)), "").KeepFocus().
+					Label(hideTip).Tooltip(hideTip).Size(26, 26).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
+					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted.Alpha(0.78))
+				if hideBtn.Hovered() {
+					hideBtn.Background(t.Border.Alpha(0.45)).TextColor(t.Text)
+				}
+				hideBtn.Children(func() {
+					ui.Icon(c, icons.BenchoChevronLeft).FontSize(fs + 0.5)
+				})
+				if hideBtn.Clicked() {
+					w.topHeaderLeftCollapsed[paneIdx] = true
+					c.AnimationFrame()
+				}
 			})
-			if hideBtn.Clicked() {
-				w.topHeaderLeftCollapsed[paneIdx] = true
-				c.AnimationFrame()
-			}
-		})
 
-		// 可横向滚动的轻盈悬浮胶囊标签页列表（Floating Pill Tabs）
-		tabsScroll := ui.ScrollHorizontal(c.Key(fmt.Sprintf("pane-tabs-scroll-%d", paneIdx))).Grow(1).FillHeight().Scrollbars(false)
-		tabsScroll.ObserveInput(activatePaneOnPress)
-		tabsScroll.Children(func() {
-			ui.Row(c).FillHeight().Padding(4, 6).Gap(4).AlignItems(ui.Center).Children(func() {
-				for i, tabItem := range pane.Tabs {
-					idx := i
-					item := tabItem
-					active := idx == pane.ActiveIdx
-					label := tabDisplayName(item, nameCounts)
-					edited := item.Host != nil && item.Host.State().Edited
-					itemPath := ""
-					if item.Host != nil {
-						itemPath = item.Host.State().Path
-					}
-
-					tabEl := ui.Row(c.Key(fmt.Sprintf("pane-tab-%d-%d", paneIdx, item.ID))).
-						Height(max(29, tabBarH-10)).Padding(0, 7, 0, 10).Gap(6).AlignItems(ui.Center).Shrink(0)
-					if cfg.GlassEffect {
-						tabEl.Radius(999)
-					} else {
-						tabEl.Radius(7)
-					}
-
-					tabID := item.ID
-					tabEl.HandleInput(func(ev ui.InputEvent) bool {
-						// 支持鼠标中键点击关闭标签页（与浏览器 / VS Code 一致）
-						if ev.Kind == ui.InputPointerDown && ev.Button == 2 {
-							return true
+			// 可横向滚动的轻盈悬浮胶囊标签页列表（Floating Pill Tabs）
+			tabsScroll := ui.ScrollHorizontal(c.Key(fmt.Sprintf("pane-tabs-scroll-%d", paneIdx))).Grow(1).FillHeight().Scrollbars(false)
+			tabsScroll.ObserveInput(activatePaneOnPress)
+			tabsScroll.Children(func() {
+				ui.Row(c).FillHeight().Padding(4, 6).Gap(4).AlignItems(ui.Center).Children(func() {
+					for i, tabItem := range pane.Tabs {
+						idx := i
+						item := tabItem
+						active := idx == pane.ActiveIdx
+						label := tabDisplayName(item, nameCounts)
+						edited := item.Host != nil && item.Host.State().Edited
+						itemPath := ""
+						if item.Host != nil {
+							itemPath = item.Host.State().Path
 						}
-						if ev.Kind == ui.InputPointerUp && ev.Button == 2 && !ev.Canceled {
-							w.CloseTabByID(paneIdx, tabID)
-							return true
-						}
-						return false
-					})
 
-					if itemPath != "" {
-						tabEl.Drag(sidebar.DraggedFile{Path: itemPath})
-						if tabEl.Dragging() && draggingFile != nil {
-							*draggingFile = itemPath
-						}
-					}
-
-					tabHovered := tabEl.Hovered()
-					if active {
+						tabEl := ui.Row(c.Key(fmt.Sprintf("pane-tab-%d-%d", paneIdx, item.ID))).
+							Height(max(29, tabBarH-10)).Padding(0, 7, 0, 10).Gap(6).AlignItems(ui.Center).Shrink(0)
 						if cfg.GlassEffect {
-							liquidglass.ApplyActivePill(tabEl, t.Dark, 999)
-							if isSplit && isActivePane {
-								tabEl.Border(1, t.Accent.Alpha(0.45))
-							}
+							tabEl.Radius(999)
 						} else {
-							bdrCol := t.Border.Alpha(0.95)
-							if isSplit && isActivePane {
-								bdrCol = t.Accent.Alpha(0.45)
-							}
-							tabEl.Background(t.Background).Border(1, bdrCol)
-						}
-					} else if tabHovered {
-						if cfg.GlassEffect {
-							tabEl.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
-						} else {
-							tabEl.Background(t.Background.Alpha(0.55)).Border(1, t.Border.Alpha(0.4))
-						}
-					} else {
-						tabEl.Background(ui.Transparent).Border(1, ui.Transparent)
-					}
-
-					var closeClicked bool
-					tabEl.Children(func() {
-						if len(wsRoots) > 1 && itemPath != "" {
-							if pCol, _, ok := sidebar.ProjectColorForPath(wsRoots, itemPath); ok {
-								ui.Box(c).Size(6.5, 6.5).Radius(2).Background(pCol).Shrink(0)
-							}
-						}
-						// VS Code 风格文件图标
-						vis := themes.ResolveFileIcon(tabBaseName(item), false, t.TextMuted)
-						iconSz := fs + 1.5
-						if vis.Image != nil {
-							ui.Image(c, vis.Image).Size(iconSz, iconSz).Fit(ui.Contain).Shrink(0)
-						} else if vis.SVG != nil {
-							col := vis.Tint
-							if active && isActivePane {
-								col = t.Accent
-							}
-							ui.Icon(c, vis.SVG).FontSize(iconSz).TextColor(col)
+							tabEl.Radius(7)
 						}
 
-						txt := ui.Text(c, label).FontSize(fs).SingleLine()
+						tabID := item.ID
+						tabEl.HandleInput(func(ev ui.InputEvent) bool {
+							// 支持鼠标中键点击关闭标签页（与浏览器 / VS Code 一致）
+							if ev.Kind == ui.InputPointerDown && ev.Button == 2 {
+								return true
+							}
+							if ev.Kind == ui.InputPointerUp && ev.Button == 2 && !ev.Canceled {
+								w.CloseTabByID(paneIdx, tabID)
+								return true
+							}
+							return false
+						})
+
+						if itemPath != "" {
+							tabEl.Drag(sidebar.DraggedFile{Path: itemPath})
+							if tabEl.Dragging() && draggingFile != nil {
+								*draggingFile = itemPath
+							}
+						}
+
+						tabHovered := tabEl.Hovered()
 						if active {
-							txt.Bold().TextColor(t.Text)
+							if cfg.GlassEffect {
+								liquidglass.ApplyActivePill(tabEl, t.Dark, 999)
+								if isSplit && isActivePane {
+									tabEl.Border(1, t.Accent.Alpha(0.45))
+								}
+							} else {
+								bdrCol := t.Border.Alpha(0.95)
+								if isSplit && isActivePane {
+									bdrCol = t.Accent.Alpha(0.45)
+								}
+								tabEl.Background(t.Background).Border(1, bdrCol)
+							}
+						} else if tabHovered {
+							if cfg.GlassEffect {
+								tabEl.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
+							} else {
+								tabEl.Background(t.Background.Alpha(0.55)).Border(1, t.Border.Alpha(0.4))
+							}
 						} else {
-							txt.TextColor(t.TextMuted)
+							tabEl.Background(ui.Transparent).Border(1, ui.Transparent)
 						}
 
-						// 未保存圆点与关闭按钮优雅切换：未悬停时未保存显示圆点，悬停或激活时显示清晰的关闭按钮
-						closeBtn := ui.Button(c.Key(fmt.Sprintf("tab-x-%d-%d", paneIdx, item.ID)), "").
-							Label(i18n.T("关闭标签页", "Close Tab")).Size(20, 20).Padding(0).Radius(5).Center().
-							Border(0, ui.Transparent).Background(ui.Transparent)
-						btnHovered := closeBtn.Hovered()
-						if btnHovered {
-							closeBtn.Background(t.Border.Alpha(0.65)).TextColor(t.Text)
-						} else if active || tabHovered {
-							closeBtn.TextColor(t.TextMuted.Alpha(0.82))
-						} else {
-							closeBtn.TextColor(t.TextMuted.Alpha(0.0))
-						}
-						closeBtn.Children(func() {
-							if edited && !btnHovered && !tabHovered {
-								ui.Box(c).Size(6, 6).Radius(3).Background(t.Accent)
+						var closeClicked bool
+						tabEl.Children(func() {
+							if len(wsRoots) > 1 && itemPath != "" {
+								if pCol, _, ok := sidebar.ProjectColorForPath(wsRoots, itemPath); ok {
+									ui.Box(c).Size(6.5, 6.5).Radius(2).Background(pCol).Shrink(0)
+								}
+							}
+							// VS Code 风格文件图标
+							vis := themes.ResolveFileIcon(tabBaseName(item), false, t.TextMuted)
+							iconSz := fs + 1.5
+							if vis.Image != nil {
+								ui.Image(c, vis.Image).Size(iconSz, iconSz).Fit(ui.Contain).Shrink(0)
+							} else if vis.SVG != nil {
+								col := vis.Tint
+								if active && isActivePane {
+									col = t.Accent
+								}
+								ui.Icon(c, vis.SVG).FontSize(iconSz).TextColor(col)
+							}
+
+							txt := ui.Text(c, label).FontSize(fs).SingleLine()
+							if active {
+								txt.Bold().TextColor(t.Text)
 							} else {
-								ui.Icon(c, icons.Close).FontSize(fs - 1.5)
+								txt.TextColor(t.TextMuted)
+							}
+
+							// 未保存圆点与关闭按钮优雅切换：未悬停时未保存显示圆点，悬停或激活时显示清晰的关闭按钮
+							closeBtn := ui.Button(c.Key(fmt.Sprintf("tab-x-%d-%d", paneIdx, item.ID)), "").
+								Label(i18n.T("关闭标签页", "Close Tab")).Size(20, 20).Padding(0).Radius(5).Center().
+								Border(0, ui.Transparent).Background(ui.Transparent)
+							btnHovered := closeBtn.Hovered()
+							if btnHovered {
+								closeBtn.Background(t.Border.Alpha(0.65)).TextColor(t.Text)
+							} else if active || tabHovered {
+								closeBtn.TextColor(t.TextMuted.Alpha(0.82))
+							} else {
+								closeBtn.TextColor(t.TextMuted.Alpha(0.0))
+							}
+							closeBtn.Children(func() {
+								if edited && !btnHovered && !tabHovered {
+									ui.Box(c).Size(6, 6).Radius(3).Background(t.Accent)
+								} else {
+									ui.Icon(c, icons.Close).FontSize(fs - 1.5)
+								}
+							})
+							if closeBtn.Clicked() {
+								closeClicked = true
 							}
 						})
-						if closeBtn.Clicked() {
-							closeClicked = true
-						}
-					})
 
-					tabEl.ContextMenu(func(m *ui.Menu) {
-						if m.Item(i18n.T("关闭标签页", "Close Tab")).Chosen() {
+						tabEl.ContextMenu(func(m *ui.Menu) {
+							if m.Item(i18n.T("关闭标签页", "Close Tab")).Chosen() {
+								w.CloseTab(paneIdx, idx)
+							}
+							if len(pane.Tabs) > 1 {
+								if m.Item(i18n.T("关闭其他标签页", "Close Other Tabs")).Chosen() {
+									w.CloseOtherTabs(paneIdx, idx)
+								}
+							}
+							if itemPath != "" {
+								m.Separator()
+								_, onShelf := cfg.FindReadingShelfItem(itemPath)
+								shelfLbl := i18n.T("★ 加入阅读架", "★ Add to Reading Shelf")
+								if onShelf != nil {
+									shelfLbl = i18n.T("移出阅读架", "Remove from Reading Shelf")
+								}
+								if m.Item(shelfLbl).Chosen() {
+									w.ToggleReadingShelf(itemPath, "")
+									c.AnimationFrame()
+								}
+								if m.Item(i18n.T("在左右分屏中打开", "Open in Split Right")).Chosen() {
+									_ = w.OpenFileInSplit(itemPath, SplitHorizontal)
+								}
+								if m.Item(i18n.T("在上下分屏中打开", "Open in Split Down")).Chosen() {
+									_ = w.OpenFileInSplit(itemPath, SplitVertical)
+								}
+							}
+						})
+
+						if closeClicked {
 							w.CloseTab(paneIdx, idx)
+							c.AnimationFrame()
+							break
 						}
-						if len(pane.Tabs) > 1 {
-							if m.Item(i18n.T("关闭其他标签页", "Close Other Tabs")).Chosen() {
-								w.CloseOtherTabs(paneIdx, idx)
-							}
+						if tabEl.Clicked() {
+							w.SwitchTab(paneIdx, idx)
+							c.AnimationFrame()
 						}
-						if itemPath != "" {
-							m.Separator()
-							_, onShelf := cfg.FindReadingShelfItem(itemPath)
-							shelfLbl := i18n.T("★ 加入阅读架", "★ Add to Reading Shelf")
-							if onShelf != nil {
-								shelfLbl = i18n.T("移出阅读架", "Remove from Reading Shelf")
+					}
+
+					// 紧邻最后一个标签右侧的轻量 "+" 新建标签按钮（28×28）
+					ui.Row(c).FillHeight().Padding(0, 6).AlignItems(ui.Center).Shrink(0).Children(func() {
+						addTabBtn := ui.Button(c.Key(fmt.Sprintf("pane-tab-add-%d", paneIdx)), "").
+							Label(i18n.T("新建标签页 (Ctrl+T)", "New Tab (Ctrl+T)")).Size(28, 28).Padding(0).Radius(6).Center().
+							Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+						if addTabBtn.Hovered() {
+							addTabBtn.Background(t.Border.Alpha(0.45)).TextColor(t.Text)
+						}
+						addTabBtn.Children(func() {
+							ui.Icon(c, icons.Plus).FontSize(fs + 1)
+						})
+						if addTabBtn.Clicked() {
+							if w.ActivePane != paneIdx {
+								w.ActivePane = paneIdx
+								w.syncActivePointers()
 							}
-							if m.Item(shelfLbl).Chosen() {
-								w.ToggleReadingShelf(itemPath, "")
-								c.AnimationFrame()
-							}
-							if m.Item(i18n.T("在左右分屏中打开", "Open in Split Right")).Chosen() {
-								_ = w.OpenFileInSplit(itemPath, SplitHorizontal)
-							}
-							if m.Item(i18n.T("在上下分屏中打开", "Open in Split Down")).Chosen() {
-								_ = w.OpenFileInSplit(itemPath, SplitVertical)
-							}
+							w.NewDocumentInPlace()
+							c.AnimationFrame()
 						}
 					})
 
-					if closeClicked {
-						w.CloseTab(paneIdx, idx)
-						c.AnimationFrame()
-						break
+					// 标签栏末尾留白：点击切换当前窗格焦点，且位于窗口顶部时支持无框拖拽窗口
+					spacer := ui.Box(c.Key(fmt.Sprintf("pane-tab-spacer-%d", paneIdx))).Grow(1).MinWidth(24).FillHeight()
+					if canDragWindow {
+						spacer.DragWindow()
 					}
-					if tabEl.Clicked() {
-						w.SwitchTab(paneIdx, idx)
-						c.AnimationFrame()
-					}
-				}
-
-				// 紧邻最后一个标签右侧的轻量 "+" 新建标签按钮（28×28）
-				ui.Row(c).FillHeight().Padding(0, 6).AlignItems(ui.Center).Shrink(0).Children(func() {
-					addTabBtn := ui.Button(c.Key(fmt.Sprintf("pane-tab-add-%d", paneIdx)), "").
-						Label(i18n.T("新建标签页 (Ctrl+T)", "New Tab (Ctrl+T)")).Size(28, 28).Padding(0).Radius(6).Center().
-						Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-					if addTabBtn.Hovered() {
-						addTabBtn.Background(t.Border.Alpha(0.45)).TextColor(t.Text)
-					}
-					addTabBtn.Children(func() {
-						ui.Icon(c, icons.Plus).FontSize(fs + 1)
-					})
-					if addTabBtn.Clicked() {
-						if w.ActivePane != paneIdx {
-							w.ActivePane = paneIdx
-							w.syncActivePointers()
-						}
-						w.NewDocumentInPlace()
-						c.AnimationFrame()
-					}
+					spacer.ObserveInput(activatePaneOnPress)
 				})
-
-				// 标签栏末尾留白：点击切换当前窗格焦点，且位于窗口顶部时支持无框拖拽窗口
-				spacer := ui.Box(c.Key(fmt.Sprintf("pane-tab-spacer-%d", paneIdx))).Grow(1).MinWidth(24).FillHeight()
-				if canDragWindow {
-					spacer.DragWindow()
-				}
-				spacer.ObserveInput(activatePaneOnPress)
 			})
-		})
 
-		renderRightControls()
+			renderRightControls()
 		})
 	}
 	if cfg.GlassEffect && captionReserve == 0 {
@@ -2808,7 +2808,7 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 								secRadius = 999
 							}
 							secBtn := ui.Button(c.Key(fmt.Sprintf("top-crumb-sec-%d", paneIdx)), secLabel).
-								Label(i18n.T("定位当前大纲章节", "Locate current outline section")).FontSize(fs - 1).Padding(2, 8).Radius(secRadius).
+								Label(i18n.T("定位当前大纲章节", "Locate current outline section")).FontSize(fs-1).Padding(2, 8).Radius(secRadius).
 								Border(0, ui.Transparent).Background(secBg).TextColor(t.Accent)
 							if secBtn.Hovered() {
 								secBtn.Background(t.Accent.Alpha(0.18))
@@ -4400,7 +4400,9 @@ func (w *WindowController) OpenMarkdownLink(rawTarget string) {
 	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "mailto:") {
 		go func() {
 			if err := integration.OpenWithDefaultApp(target); err != nil {
-				w.runOnUI(func() { w.notify(i18n.T("打开外部链接失败", "Failed to Open External Link"), err.Error(), "error") })
+				w.runOnUI(func() {
+					w.notify(i18n.T("打开外部链接失败", "Failed to Open External Link"), err.Error(), "error")
+				})
 			}
 		}()
 		return
@@ -4466,7 +4468,9 @@ func (w *WindowController) OpenMarkdownLink(rawTarget string) {
 
 	go func() {
 		if err := integration.OpenWithDefaultApp(resolved); err != nil {
-			w.runOnUI(func() { w.notify(i18n.T("打开本地文件失败", "Failed to Open Local File"), err.Error(), "error") })
+			w.runOnUI(func() {
+				w.notify(i18n.T("打开本地文件失败", "Failed to Open Local File"), err.Error(), "error")
+			})
 		}
 	}()
 }

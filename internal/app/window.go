@@ -243,11 +243,11 @@ type WindowController struct {
 	lastCustomFontPath string
 	loadedCustomFonts  map[string]bool
 	lastIconTheme      string
-	lastWinBgTheme  string
-	lastVibrancySet bool
-	lastVibrancyOn  bool
-	lastVibrant     bool
-	lastThemeSrc    mygo.ThemeSource
+	lastWinBgTheme     string
+	lastVibrancySet    bool
+	lastVibrancyOn     bool
+	lastVibrant        bool
+	lastThemeSrc       mygo.ThemeSource
 	ctxMenuInstalled   bool
 	ctxMenuChecked     bool
 	ctxMenuChecking    bool
@@ -1777,21 +1777,21 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 	}
 	wsRoots := w.activeWorkspaceRoots(cfg)
 	props := sidebar.Props{
-		GlassMode:          cfg.GlassEffect,
-		ActiveTab:          cfg.SidebarTab,
-		Headings:           w.cachedHeadings,
-		CurrentLine:        w.Editor.CursorPos().Line,
-		TotalLines:         totalLines,
-		ActivePath:         activePath,
-		OutlineOn:          cfg.EnableOutline,
-		UIFontSize:         float32(cfg.UIFontSize),
-		TopInset:           topInset,
-		RecentFolders:      cfg.RecentFolders,
-		WorkspaceName:      w.activeWorkspaceName(cfg),
-		WorkspaceRoots:     wsRoots,
-		FileViewMode:       cfg.FileViewMode,
-		ReadingShelf:       cfg.ReadingShelf,
-		OnChangeTab:        w.SetSidebarTab,
+		GlassMode:             cfg.GlassEffect,
+		ActiveTab:             cfg.SidebarTab,
+		Headings:              w.cachedHeadings,
+		CurrentLine:           w.Editor.CursorPos().Line,
+		TotalLines:            totalLines,
+		ActivePath:            activePath,
+		OutlineOn:             cfg.EnableOutline,
+		UIFontSize:            float32(cfg.UIFontSize),
+		TopInset:              topInset,
+		RecentFolders:         cfg.RecentFolders,
+		WorkspaceName:         w.activeWorkspaceName(cfg),
+		WorkspaceRoots:        wsRoots,
+		FileViewMode:          cfg.FileViewMode,
+		ReadingShelf:          cfg.ReadingShelf,
+		OnChangeTab:           w.SetSidebarTab,
 		OnJumpHeading:         w.JumpToLine,
 		OnOpenFolder:          w.OpenOrCreateLibraryDialog,
 		OnAddProjectFolder:    w.AddProjectFolderDialog,
@@ -1803,18 +1803,18 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 		},
 		OnInitDefaultLibrary: w.InitDefaultLibrary,
 		OnOpenWorkspaces:     w.OpenWorkspacePalette,
-		OnOpenRecentFolder:    w.OpenFolderAndFirstDoc,
-		OnOpenRecents:         w.OpenRecentPalette,
-		OnChangeFileViewMode:  w.SetFileViewMode,
-		OnRefreshDir:          w.RefreshWorkspace,
-		OnLoadDir:             w.loadWorkspaceSubDirAsync,
-		OnLoadProjectDir:      w.loadProjectSubDirAsync,
-		OnOpenFile:            w.openFileFromTree,
-		OnToggleShelf:         w.ToggleReadingShelf,
-		OnAddToShelfGroup:     w.AddToReadingShelf,
-		OnSetShelfGroup:       w.SetReadingShelfGroup,
-		OnMoveShelfItem:       w.MoveReadingShelfItem,
-		OnResetShelfProgress:  w.ResetReadingProgress,
+		OnOpenRecentFolder:   w.OpenFolderAndFirstDoc,
+		OnOpenRecents:        w.OpenRecentPalette,
+		OnChangeFileViewMode: w.SetFileViewMode,
+		OnRefreshDir:         w.RefreshWorkspace,
+		OnLoadDir:            w.loadWorkspaceSubDirAsync,
+		OnLoadProjectDir:     w.loadProjectSubDirAsync,
+		OnOpenFile:           w.openFileFromTree,
+		OnToggleShelf:        w.ToggleReadingShelf,
+		OnAddToShelfGroup:    w.AddToReadingShelf,
+		OnSetShelfGroup:      w.SetReadingShelfGroup,
+		OnMoveShelfItem:      w.MoveReadingShelfItem,
+		OnResetShelfProgress: w.ResetReadingProgress,
 		OnCollapsedProjectsChange: func(collapsed []string) {
 			w.updateConfig(func(c *config.Config) {
 				c.CollapsedProjects = collapsed
@@ -1825,8 +1825,8 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 				c.ShelfCollapsed = collapsed
 			})
 		},
-		OnCopyPath:            w.copyTextToClipboard,
-		OnOpenQuickFinder:     w.OpenQuickOpenPalette,
+		OnCopyPath:        w.copyTextToClipboard,
+		OnOpenQuickFinder: w.OpenQuickOpenPalette,
 		OnOpenInNewTab: func(path string) {
 			if err := w.OpenFileInNewTab(path); err != nil {
 				w.notify(i18n.T("打开文件失败", "Failed to Open File"), err.Error(), "error")
@@ -2037,7 +2037,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			if pillLabel != "" {
 				updBtn := ui.Button(c.Key("sb-update-pill"), "").
 					Label(i18n.T("点击查看更新说明并一键安装", "Click to view release notes and install update")).
-					FontSize(fs - 0.5).Padding(2, 8).Radius(999).Border(1, t.Accent.Alpha(0.35)).
+					FontSize(fs-0.5).Padding(2, 8).Radius(999).Border(1, t.Accent.Alpha(0.35)).
 					Background(t.Accent.Alpha(0.13)).TextColor(t.Accent).Shrink(0).Children(func() {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, icons.Update).FontSize(fs)
@@ -2076,7 +2076,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			if iconOnly {
 				paperLbl = i18n.T("纸面", "Paper")
 			}
-			paperBtn := ui.Button(c.Key("sb-pdf-paper"), paperLbl).FontSize(fs - 0.5).Padding(2, 7).Radius(btnRadius).
+			paperBtn := ui.Button(c.Key("sb-pdf-paper"), paperLbl).FontSize(fs-0.5).Padding(2, 7).Radius(btnRadius).
 				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
 			if paperBtn.Hovered() {
 				paperBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
@@ -2091,7 +2091,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			}
 			pgBtn := ui.Button(c.Key("sb-pdf-page"), pgLabel).
 				Tooltip(i18n.T("点击跳转至下一页", "Click for next page")).
-				FontSize(fs - 0.2).Padding(2, 7).Radius(btnRadius).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
+				FontSize(fs-0.2).Padding(2, 7).Radius(btnRadius).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
 			if pgBtn.Hovered() {
 				pgBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
 			}
@@ -2100,7 +2100,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			}
 
 			if !ultraNarrow {
-				ui.Text(c, fmt.Sprintf("%d%%", int(activeTab.PDF.Zoom*100+0.5))).FontSize(fs - 0.2).TextColor(t.TextMuted).Padding(0, 4).SingleLine()
+				ui.Text(c, fmt.Sprintf("%d%%", int(activeTab.PDF.Zoom*100+0.5))).FontSize(fs-0.2).TextColor(t.TextMuted).Padding(0, 4).SingleLine()
 			}
 			noteCount = pdfMeaningfulNoteCount(activeTab.PDF.Annot.Items)
 		} else {
@@ -2571,7 +2571,7 @@ func (w *WindowController) paletteItems() []palette.Item {
 								tag = i18n.T("当前", "Active")
 							}
 							out = append(out, palette.Item{
-								ID: "paper-tone-" + opt.id, Title: opt.title, ValueText: tag,
+								ID: "paper-tone-" + opt.id, Icon: icons.PDFPaperSepia, Title: opt.title, ValueText: tag,
 								Run: func() bool {
 									w.updateConfig(func(c *config.Config) { c.PaperTone = opt.id })
 									return false
@@ -2606,7 +2606,7 @@ func (w *WindowController) paletteItems() []palette.Item {
 								tag = i18n.T("当前", "Active")
 							}
 							out = append(out, palette.Item{
-								ID: "icon-tone-" + opt.id, Title: opt.title, ValueText: tag,
+								ID: "icon-tone-" + opt.id, Icon: icons.Palette, Title: opt.title, ValueText: tag,
 								Run: func() bool {
 									w.updateConfig(func(c *config.Config) { c.IconTone = opt.id })
 									return false
@@ -2632,9 +2632,9 @@ func (w *WindowController) paletteItems() []palette.Item {
 		},
 		{
 			ID: "import-vscode-icons", Category: i18n.T("主题", "Theme"), Title: i18n.T("导入 VS Code 文件图标主题 (icon-theme.json)…", "Import VS Code File Icon Theme…"),
-			Desc:      i18n.T("当前：", "Active: ") + themes.ActiveIconThemeName(),
-			Keywords:  "import vscode icon theme file icons 图标 文件图标",
-			Run:       func() bool { w.ImportVSCodeIconThemeDialog(); return false },
+			Desc:     i18n.T("当前：", "Active: ") + themes.ActiveIconThemeName(),
+			Keywords: "import vscode icon theme file icons 图标 文件图标",
+			Run:      func() bool { w.ImportVSCodeIconThemeDialog(); return false },
 		},
 		{
 			ID: "glass-effect", Category: i18n.T("外观", "Appearance"), Title: i18n.T("顶部液态玻璃与渐进高斯模糊", "Top Liquid Glass & Blur"),
@@ -2746,17 +2746,20 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Desc:      i18n.T("平滑弹性光标拖尾（支持 Zed 拖尾 / 流星光晕 / 灵动粒子 / 萌宠猫爪）", "Smooth GPU cursor interpolation and trail effects"),
 			Keywords:  "cursor animation animal zed trail smooth smear 光标 动效 拖尾 猫爪",
 			ValueText: onOff(cfg.CursorAnimEnabled),
-			Run:       func() bool { w.updateConfig(func(c *config.Config) { c.CursorAnimEnabled = !c.CursorAnimEnabled }); return false },
+			Run: func() bool {
+				w.updateConfig(func(c *config.Config) { c.CursorAnimEnabled = !c.CursorAnimEnabled })
+				return false
+			},
 		},
 		{
 			ID: "font-family", Category: i18n.T("字体", "Fonts"), Title: i18n.T("正文字体（读取本机系统字体）", "Body Font Family (System Fonts)"), Desc: i18n.T("搜索并实时切换本地已安装字体", "Search and preview installed system fonts"),
 			Keywords: "font family local system 正文 字体 本地", ValueText: fontLabel,
-			SubStep:  func() palette.Step { return w.fontPickerStep(i18n.T("正文字体", "Body Font"), false) },
+			SubStep: func() palette.Step { return w.fontPickerStep(i18n.T("正文字体", "Body Font"), false) },
 		},
 		{
 			ID: "ui-font-family", Category: i18n.T("字体", "Fonts"), Title: i18n.T("UI 界面字体（侧边栏 / 底栏 / 面板）", "UI Font Family (Sidebar / Panels)"), Desc: i18n.T("搜索并实时切换侧边栏与界面字体", "Search and switch sidebar and UI font"),
 			Keywords: "ui sidebar font family 侧边栏 界面 字体", ValueText: uiFontLabel,
-			SubStep:  func() palette.Step { return w.fontPickerStep(i18n.T("UI 界面字体", "UI Font"), true) },
+			SubStep: func() palette.Step { return w.fontPickerStep(i18n.T("UI 界面字体", "UI Font"), true) },
 		},
 		{
 			ID: "ui-font-size", Category: i18n.T("字体", "Fonts"), Title: i18n.T("UI 界面字号（侧边栏 / 底栏 / 面板）", "UI Font Size"), Desc: i18n.T("调整旁边大纲、文件树与面板字号", "Adjust sidebar, file tree, and panel font size"),
@@ -2774,7 +2777,7 @@ func (w *WindowController) paletteItems() []palette.Item {
 								tag = i18n.T("当前", "Active")
 							}
 							out = append(out, palette.Item{
-								ID: fmt.Sprintf("uisz-%d", s), Title: fmt.Sprintf("%d px", s), ValueText: tag,
+								ID: fmt.Sprintf("uisz-%d", s), Icon: icons.TypeFont, Title: fmt.Sprintf("%d px", s), ValueText: tag,
 								Run: func() bool { w.updateConfig(func(c *config.Config) { c.UIFontSize = s }); return false },
 							})
 						}
@@ -2805,7 +2808,7 @@ func (w *WindowController) paletteItems() []palette.Item {
 								tag = i18n.T("当前", "Active")
 							}
 							out = append(out, palette.Item{
-								ID: fmt.Sprintf("sz-%d", s), Title: fmt.Sprintf("%d px", s), ValueText: tag,
+								ID: fmt.Sprintf("sz-%d", s), Icon: icons.TypeFont, Title: fmt.Sprintf("%d px", s), ValueText: tag,
 								Run: func() bool { w.updateConfig(func(c *config.Config) { c.FontSize = s }); return false },
 							})
 						}
@@ -2830,7 +2833,7 @@ func (w *WindowController) paletteItems() []palette.Item {
 								tag = i18n.T("当前", "Active")
 							}
 							out = append(out, palette.Item{
-								ID: fmt.Sprintf("lh-%.2f", lh), Title: i18n.Tf("%.2f 倍行高", "%.2fx Line Height", lh), ValueText: tag,
+								ID: fmt.Sprintf("lh-%.2f", lh), Icon: icons.TypeFont, Title: i18n.Tf("%.2f 倍行高", "%.2fx Line Height", lh), ValueText: tag,
 								Run: func() bool { w.updateConfig(func(c *config.Config) { c.LineHeight = lh }); return false },
 							})
 						}
@@ -2913,14 +2916,20 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Desc:      i18n.T("导出单文件 HTML 时将相对路径本地图片编码为 data URI", "Encode local images as Base64 data URIs in exported HTML"),
 			Keywords:  "export embed images base64 data uri 图片 内嵌",
 			ValueText: onOff(cfg.ExportEmbedImages),
-			Run:       func() bool { w.updateConfig(func(c *config.Config) { c.ExportEmbedImages = !c.ExportEmbedImages }); return false },
+			Run: func() bool {
+				w.updateConfig(func(c *config.Config) { c.ExportEmbedImages = !c.ExportEmbedImages })
+				return false
+			},
 		},
 		{
 			ID: "export-include-toc", Category: i18n.T("导出", "Export"), Title: i18n.T("HTML 导出生成侧边悬浮目录（TOC）", "Include Floating TOC in HTML Export"),
 			Desc:      i18n.T("自动为标题注入锚点 id 并展示可跳转悬浮目录", "Inject heading IDs and generate a floating table of contents"),
 			Keywords:  "export toc outline sidebar 导出 目录",
 			ValueText: onOff(cfg.ExportIncludeTOC),
-			Run:       func() bool { w.updateConfig(func(c *config.Config) { c.ExportIncludeTOC = !c.ExportIncludeTOC }); return false },
+			Run: func() bool {
+				w.updateConfig(func(c *config.Config) { c.ExportIncludeTOC = !c.ExportIncludeTOC })
+				return false
+			},
 		},
 		{
 			ID: "clean-unused-assets", Category: i18n.T("工作区", "Workspace"), Title: i18n.T("清理工作区未引用图片（Unused Assets）…", "Clean Unused Workspace Images…"),
@@ -2933,7 +2942,10 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Desc:      i18n.T("在当前笔记底部展示引用了本篇文档的所有 [[WikiLink]] 与链接", "Show notes referencing the current document via [[WikiLink]] or Markdown links"),
 			Keywords:  "backlinks wikilink graph reference 反向链接 双向链接 引用",
 			ValueText: onOff(cfg.ShowBacklinks),
-			Run:       func() bool { w.updateConfig(func(c *config.Config) { c.ShowBacklinks = !c.ShowBacklinks }); return false },
+			Run: func() bool {
+				w.updateConfig(func(c *config.Config) { c.ShowBacklinks = !c.ShowBacklinks })
+				return false
+			},
 		},
 		{
 			ID: "context-menu-install", Category: i18n.T("系统", "System"), Title: i18n.T("注册右键菜单与「打开方式」（文件 / PDF / 文件夹）", "Register Windows Context Menu (.md / .pdf / Folders)"),
@@ -2950,19 +2962,19 @@ func (w *WindowController) paletteItems() []palette.Item {
 		{
 			ID: "sidebar", Category: i18n.T("视图", "View"), Title: i18n.T("显示 / 隐藏左侧边栏", "Toggle Left Sidebar"), Shortcut: "Ctrl+Shift+L",
 			Keywords: "sidebar outline files 侧边栏 大纲", ValueText: onOff(cfg.ShowSidebar),
-			Run:      func() bool { w.ToggleSidebar(); return false },
+			Run: func() bool { w.ToggleSidebar(); return false },
 		},
 		{
 			ID: "split-horizontal", Category: i18n.T("视图", "View"), Title: i18n.T("左右分屏（水平排列 / 垂直分割）", "Split Right (Side by Side)"), Shortcut: "Ctrl+\\",
-			Desc:      i18n.T("开启或关闭左右双栏分屏视图，支持同文档实时对照或独立打开不同文件", "Toggle horizontal split panes for side-by-side editing"),
-			Keywords:  "split horizontal vertical left right 左右 水平 垂直 分屏 双栏", ValueText: splitModeLabel,
-			Run:       func() bool { w.ToggleSplitMode(SplitHorizontal); return false },
+			Desc:     i18n.T("开启或关闭左右双栏分屏视图，支持同文档实时对照或独立打开不同文件", "Toggle horizontal split panes for side-by-side editing"),
+			Keywords: "split horizontal vertical left right 左右 水平 垂直 分屏 双栏", ValueText: splitModeLabel,
+			Run: func() bool { w.ToggleSplitMode(SplitHorizontal); return false },
 		},
 		{
 			ID: "split-vertical", Category: i18n.T("视图", "View"), Title: i18n.T("上下分屏（垂直排列 / 水平分割）", "Split Down (Top & Bottom)"), Shortcut: "Ctrl+Shift+\\",
-			Desc:      i18n.T("开启或关闭上下双栏分屏视图，支持拖动分割条调整比例", "Toggle vertical split panes with draggable divider"),
-			Keywords:  "split vertical horizontal top bottom 上下 垂直 水平 分屏 双栏", ValueText: splitModeLabel,
-			Run:       func() bool { w.ToggleSplitMode(SplitVertical); return false },
+			Desc:     i18n.T("开启或关闭上下双栏分屏视图，支持拖动分割条调整比例", "Toggle vertical split panes with draggable divider"),
+			Keywords: "split vertical horizontal top bottom 上下 垂直 水平 分屏 双栏", ValueText: splitModeLabel,
+			Run: func() bool { w.ToggleSplitMode(SplitVertical); return false },
 		},
 		{
 			ID: "split-switch-pane", Category: i18n.T("视图", "View"), Title: i18n.T("切换分屏焦点窗格", "Switch Split Pane Focus"),
@@ -2982,8 +2994,8 @@ func (w *WindowController) paletteItems() []palette.Item {
 		},
 		{
 			ID: "same-folder-open-mode", Category: i18n.T("配置", "Settings"), Title: i18n.T("切换同文件夹下打开文件的方式（多标签页 / 原地替换）", "Toggle Same-Folder Open Mode (Tabs / Replace)"),
-			Desc:      i18n.T("多标签页模式在打开 2 个以上文件时显示 VS Code 风格标签栏，仅 1 个标签页时自动隐藏", "Show tab bar when 2+ files are open, or replace in place"),
-			Keywords:  "tab open mode folder replace 标签页 打开方式 文件夹 替换", ValueText: openModeLabel,
+			Desc:     i18n.T("多标签页模式在打开 2 个以上文件时显示 VS Code 风格标签栏，仅 1 个标签页时自动隐藏", "Show tab bar when 2+ files are open, or replace in place"),
+			Keywords: "tab open mode folder replace 标签页 打开方式 文件夹 替换", ValueText: openModeLabel,
 			Run: func() bool {
 				w.updateConfig(func(c *config.Config) {
 					if c.SameFolderOpenMode == config.OpenModeReplace {
@@ -2998,17 +3010,23 @@ func (w *WindowController) paletteItems() []palette.Item {
 		{
 			ID: "statusbar", Category: i18n.T("配置", "Settings"), Title: i18n.T("显示底部状态栏", "Show Bottom Status Bar"),
 			Keywords: "statusbar footer 状态栏", ValueText: onOff(cfg.ShowStatusBar),
-			Run:      func() bool { w.updateConfig(func(c *config.Config) { c.ShowStatusBar = !c.ShowStatusBar }); return false },
+			Run: func() bool {
+				w.updateConfig(func(c *config.Config) { c.ShowStatusBar = !c.ShowStatusBar })
+				return false
+			},
 		},
 		{
 			ID: "linenumbers", Category: i18n.T("配置", "Settings"), Title: i18n.T("显示行号", "Show Line Numbers"), Desc: i18n.T("Typora 默认隐藏左侧行号槽", "Hidden by default for a clean paper canvas"),
 			Keywords: "line number gutter 行号", ValueText: onOff(cfg.ShowLineNumbers),
-			Run:      func() bool { w.updateConfig(func(c *config.Config) { c.ShowLineNumbers = !c.ShowLineNumbers }); return false },
+			Run: func() bool {
+				w.updateConfig(func(c *config.Config) { c.ShowLineNumbers = !c.ShowLineNumbers })
+				return false
+			},
 		},
 		{
 			ID: "softwrap", Category: i18n.T("配置", "Settings"), Title: i18n.T("自动换行", "Toggle Soft Wrap"),
 			Keywords: "wrap soft 换行", ValueText: onOff(cfg.SoftWrap),
-			Run:      func() bool { w.updateConfig(func(c *config.Config) { c.SoftWrap = !c.SoftWrap }); return false },
+			Run: func() bool { w.updateConfig(func(c *config.Config) { c.SoftWrap = !c.SoftWrap }); return false },
 		},
 		{
 			ID: "quick-open-file", Category: i18n.T("文件", "File"), Title: i18n.T("快速跳转工作区文档…", "Quick Open Workspace File…"), Shortcut: "Ctrl+P",
@@ -3035,7 +3053,10 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Desc:      i18n.T("输入或移动光标时自动将当前行保持在视口中段", "Keep the active line vertically centered"),
 			Keywords:  "typewriter center scroll 打字机 居中 滚动",
 			ValueText: onOff(cfg.TypewriterMode),
-			Run:       func() bool { w.updateConfig(func(c *config.Config) { c.TypewriterMode = !c.TypewriterMode }); return false },
+			Run: func() bool {
+				w.updateConfig(func(c *config.Config) { c.TypewriterMode = !c.TypewriterMode })
+				return false
+			},
 		},
 		{
 			ID: "focus-mode", Category: i18n.T("视图", "View"), Title: i18n.T("当前段落聚焦模式 (Focus Mode)", "Toggle Focus Mode"),
@@ -3057,7 +3078,10 @@ func (w *WindowController) paletteItems() []palette.Item {
 		{
 			ID: "mod-live", Category: i18n.T("容错", "Safety"), Title: i18n.T("启用即时渲染引擎", "Enable Live Preview Engine"), Desc: i18n.T("关闭后安全降级为纯文本编辑", "Disable to fall back to plain source editing"),
 			Keywords: "module livepreview fallback 容错 降级", ValueText: onOff(cfg.EnableLivePreview),
-			Run:      func() bool { w.updateConfig(func(c *config.Config) { c.EnableLivePreview = !c.EnableLivePreview }); return false },
+			Run: func() bool {
+				w.updateConfig(func(c *config.Config) { c.EnableLivePreview = !c.EnableLivePreview })
+				return false
+			},
 		},
 		{
 			ID: "check-updates", Category: i18n.T("系统", "System"), Title: i18n.T("检查软件更新 (GitHub Releases)", "Check for Updates (GitHub Releases)"),
@@ -3082,7 +3106,10 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Desc:      i18n.T("折叠 Markdown 块间空分隔行间距，无损保留源文件空行", "Collapse single blank separator lines without editing .md source"),
 			Keywords:  "compact blank line spacing typedown typora 空行 间距 紧凑",
 			ValueText: onOff(cfg.CompactBlankLines),
-			Run:       func() bool { w.updateConfig(func(c *config.Config) { c.CompactBlankLines = !c.CompactBlankLines }); return false },
+			Run: func() bool {
+				w.updateConfig(func(c *config.Config) { c.CompactBlankLines = !c.CompactBlankLines })
+				return false
+			},
 		},
 		{
 			ID: "reset-config", Category: i18n.T("配置", "Settings"), Title: i18n.T("恢复全部默认配置", "Reset All Settings to Defaults"),
@@ -3178,7 +3205,140 @@ func (w *WindowController) paletteItems() []palette.Item {
 			}
 		}
 	}
+	for i := range items {
+		if items[i].Icon == nil {
+			items[i].Icon = resolvePaletteItemIcon(items[i].ID, items[i].Category)
+		}
+	}
 	return items
+}
+
+var paletteIDIcons = map[string]*ui.SVG{
+	"open-settings-view":         icons.Settings,
+	"open-settings-json":         icons.Settings,
+	"reset-config":               icons.Refresh,
+	"check-updates":              icons.Update,
+	"context-menu-install":       icons.Settings,
+	"context-menu-remove":        icons.Trash,
+	"language":                   icons.Globe,
+	"open-plugins-center":        icons.Puzzle,
+	"toggle-cursor-anim":         icons.Puzzle,
+	"workspace-manager":          icons.BenchoLibrary,
+	"library-import-files":       icons.BenchoImport,
+	"library-import-folder":      icons.BenchoImport,
+	"quick-finder":               icons.Search,
+	"quick-open-file":            icons.Search,
+	"workspace-search":           icons.Search,
+	"find":                       icons.Search,
+	"replace":                    icons.Search,
+	"toggle-reading-shelf":       icons.Star,
+	"recent-projects":            icons.History,
+	"theme":                      icons.Palette,
+	"paper-tone":                 icons.PDFPaperSepia,
+	"icon-tone":                  icons.Palette,
+	"import-vscode-theme":        icons.Palette,
+	"scan-vscode-themes":         icons.Palette,
+	"import-vscode-icons":        icons.Palette,
+	"glass-effect":               icons.Palette,
+	"ui-animations":              icons.Palette,
+	"insert-table":               icons.Table,
+	"new-doc-tab":                icons.FilePlus,
+	"new-doc":                    icons.FilePlus,
+	"new-workspace-file":         icons.FilePlus,
+	"new-workspace-folder":       icons.FolderPlus,
+	"open-file":                  icons.FileText,
+	"open-folder":                icons.FolderOpen,
+	"save":                       icons.PDFSave,
+	"save-as":                    icons.PDFSave,
+	"close-tab":                  icons.Close,
+	"toggle-bullet-list":         icons.ListBullet,
+	"toggle-ordered-list":        icons.ListOrdered,
+	"toggle-task-list":           icons.ListTodo,
+	"toggle-quote":               icons.Quote,
+	"insert-hr":                  icons.Divider,
+	"insert-image":               icons.Image,
+	"paste-image":                icons.Image,
+	"clean-unused-assets":        icons.Trash,
+	"insert-inline-math":         icons.MathFormula,
+	"insert-math":                icons.MathFormula,
+	"insert-meeting-notes":       icons.MeetingNotes,
+	"insert-code":                icons.CodeSource,
+	"insert-mermaid":             icons.MermaidDiagram,
+	"font-family":                icons.TypeFont,
+	"ui-font-family":             icons.TypeFont,
+	"ui-font-size":               icons.TypeFont,
+	"import-local-font":          icons.TypeFont,
+	"font-size":                  icons.TypeFont,
+	"line-height":                icons.TypeFont,
+	"add-annotation":             icons.Comment,
+	"toggle-annotation-panel":    icons.Comment,
+	"toggle-show-annotations":    icons.EyeOff,
+	"export-html":                icons.BenchoShare,
+	"export-pdf":                 icons.PDFSave,
+	"export-embed-images":        icons.Image,
+	"export-include-toc":         icons.Outline,
+	"toggle-backlinks":           icons.Link,
+	"sidebar":                    icons.Sidebar,
+	"split-horizontal":           icons.SplitHorizontal,
+	"split-vertical":             icons.SplitVertical,
+	"split-switch-pane":          icons.Workspace,
+	"split-close":                icons.Workspace,
+	"toggle-source-mode":         icons.CodeSource,
+	"zen-mode":                   icons.FocusTarget,
+	"typewriter-mode":            icons.FocusTarget,
+	"focus-mode":                 icons.FocusTarget,
+	"mod-live":                   icons.ShieldCheck,
+	"health":                     icons.ShieldCheck,
+	"pdf-export-annotated":       icons.PDFSave,
+	"pdf-export-md":              icons.PDFSave,
+	"pdf-cycle-paper":            icons.PDFPaperSepia,
+	"pdf-toggle-click-show-note": icons.Comment,
+	"pdf-toggle-spread":          icons.PDFLayoutSpread,
+	"pdf-insert-note-page":       icons.FilePlus,
+	"pdf-rotate-page":            icons.PDFRotate,
+}
+
+func resolvePaletteItemIcon(id, category string) *ui.SVG {
+	if ic, ok := paletteIDIcons[id]; ok {
+		return ic
+	}
+	if strings.HasPrefix(id, "plugin:") {
+		return icons.Puzzle
+	}
+	switch category {
+	case i18n.T("配置", "Settings"), i18n.T("系统", "System"):
+		return icons.Settings
+	case i18n.T("主题", "Theme"), i18n.T("外观", "Appearance"):
+		return icons.Palette
+	case i18n.T("字体", "Fonts"):
+		return icons.TypeFont
+	case i18n.T("文档库", "Library"):
+		return icons.BenchoLibrary
+	case i18n.T("工作区", "Workspace"):
+		return icons.Workspace
+	case i18n.T("文件", "File"):
+		return icons.FileText
+	case i18n.T("格式", "Format"):
+		return icons.Paragraph
+	case i18n.T("插入", "Insert"):
+		return icons.Plus
+	case i18n.T("视图", "View"):
+		return icons.Sidebar
+	case i18n.T("编辑", "Edit"), i18n.T("搜索", "Search"):
+		return icons.Search
+	case i18n.T("批注", "Notes"):
+		return icons.Comment
+	case i18n.T("导出", "Export"):
+		return icons.PDFSave
+	case i18n.T("插件", "Plugin"), "Plugins":
+		return icons.Puzzle
+	case i18n.T("容错", "Safety"), i18n.T("诊断", "Diagnostics"):
+		return icons.ShieldCheck
+	case i18n.T("阅读架", "Shelf"):
+		return icons.Star
+	default:
+		return icons.Command
+	}
 }
 
 func (w *WindowController) languagePickerStep() palette.Step {
@@ -3195,7 +3355,7 @@ func (w *WindowController) languagePickerStep() palette.Step {
 			}
 			return []palette.Item{
 				{
-					ID: "lang-zh", Category: "Language", Title: "简体中文", Desc: "Simplified Chinese",
+					ID: "lang-zh", Category: "Language", Icon: icons.Globe, Title: "简体中文", Desc: "Simplified Chinese",
 					Keywords: "zh zh-cn chinese 简体 中文", ValueText: zhTag,
 					Run: func() bool {
 						w.updateConfig(func(c *config.Config) { c.Language = config.LangZH })
@@ -3205,7 +3365,7 @@ func (w *WindowController) languagePickerStep() palette.Step {
 					},
 				},
 				{
-					ID: "lang-en", Category: "Language", Title: "English", Desc: "英文界面",
+					ID: "lang-en", Category: "Language", Icon: icons.Globe, Title: "English", Desc: "英文界面",
 					Keywords: "en en-us english 英文 英语", ValueText: enTag,
 					Run: func() bool {
 						w.updateConfig(func(c *config.Config) { c.Language = config.LangEN })
@@ -3233,7 +3393,7 @@ func (w *WindowController) themePickerStep() palette.Step {
 				sysTag = i18n.T("当前", "Active")
 			}
 			out = append(out, palette.Item{
-				ID: "th-system", Category: i18n.T("自动", "Auto"), Title: i18n.T("跟随操作系统外观", "Follow System Appearance"), ValueText: sysTag,
+				ID: "th-system", Category: i18n.T("自动", "Auto"), Icon: icons.Palette, Title: i18n.T("跟随操作系统外观", "Follow System Appearance"), ValueText: sysTag,
 				Run: func() bool { w.updateConfig(func(c *config.Config) { c.Theme = config.ThemeSystem }); return false },
 			})
 			for _, sp := range all {
@@ -3247,7 +3407,7 @@ func (w *WindowController) themePickerStep() palette.Step {
 					cat = "VS Code"
 				}
 				out = append(out, palette.Item{
-					ID: "th-" + spec.ID, Category: cat, Title: spec.Name, Desc: spec.Desc, ValueText: tag,
+					ID: "th-" + spec.ID, Category: cat, Icon: icons.Palette, Title: spec.Name, Desc: spec.Desc, ValueText: tag,
 					Run: func() bool {
 						w.updateConfig(func(c *config.Config) { c.Theme = config.ThemeMode(spec.ID) })
 						return false
@@ -3256,11 +3416,11 @@ func (w *WindowController) themePickerStep() palette.Step {
 			}
 			out = append(out,
 				palette.Item{
-					ID: "th-import", Category: i18n.T("导入", "Import"), Title: i18n.T("导入外部 VS Code 主题 JSON 文件…", "Import VS Code Theme JSON…"),
+					ID: "th-import", Category: i18n.T("导入", "Import"), Icon: icons.FolderOpen, Title: i18n.T("导入外部 VS Code 主题 JSON 文件…", "Import VS Code Theme JSON…"),
 					Run: func() bool { w.ImportVSCodeThemeDialog(); return false },
 				},
 				palette.Item{
-					ID: "th-scan", Category: i18n.T("扫描", "Scan"), Title: i18n.T("扫描本机已安装的 VS Code 主题与图标包…", "Scan Local VS Code Themes & Icons…"),
+					ID: "th-scan", Category: i18n.T("扫描", "Scan"), Icon: icons.Search, Title: i18n.T("扫描本机已安装的 VS Code 主题与图标包…", "Scan Local VS Code Themes & Icons…"),
 					SubStep: w.scanVSCodeThemesStep,
 				},
 			)
@@ -3283,6 +3443,7 @@ func (w *WindowController) scanVSCodeThemesStep() palette.Step {
 				out = append(out, palette.Item{
 					ID:       fmt.Sprintf("vsc-icon-%d", i),
 					Category: i18n.T("图标包", "Icon Pack"),
+					Icon:     icons.Palette,
 					Title:    iconItem.Label,
 					Desc:     filepath.Base(iconItem.Path),
 					Run: func() bool {
@@ -3296,6 +3457,7 @@ func (w *WindowController) scanVSCodeThemesStep() palette.Step {
 				out = append(out, palette.Item{
 					ID:       fmt.Sprintf("vsc-th-%d", i),
 					Category: i18n.T("配色主题", "Color Theme"),
+					Icon:     icons.Palette,
 					Title:    themeItem.Label,
 					Desc:     filepath.Base(themeItem.Path),
 					Run: func() bool {
@@ -3307,11 +3469,11 @@ func (w *WindowController) scanVSCodeThemesStep() palette.Step {
 			if len(out) == 0 {
 				out = append(out,
 					palette.Item{
-						ID: "vsc-none-th", Category: i18n.T("提示", "Tip"), Title: i18n.T("未在 ~/.vscode/extensions 检测到主题，点击手动导入 JSON…", "No themes found in ~/.vscode/extensions — click to import JSON…"),
+						ID: "vsc-none-th", Category: i18n.T("提示", "Tip"), Icon: icons.FolderOpen, Title: i18n.T("未在 ~/.vscode/extensions 检测到主题，点击手动导入 JSON…", "No themes found in ~/.vscode/extensions — click to import JSON…"),
 						Run: func() bool { w.ImportVSCodeThemeDialog(); return false },
 					},
 					palette.Item{
-						ID: "vsc-none-ic", Category: i18n.T("提示", "Tip"), Title: i18n.T("手动导入 VS Code 文件图标主题 JSON…", "Manually import VS Code File Icon Theme JSON…"),
+						ID: "vsc-none-ic", Category: i18n.T("提示", "Tip"), Icon: icons.FolderOpen, Title: i18n.T("手动导入 VS Code 文件图标主题 JSON…", "Manually import VS Code File Icon Theme JSON…"),
 						Run: func() bool { w.ImportVSCodeIconThemeDialog(); return false },
 					},
 				)
@@ -3343,6 +3505,7 @@ func (w *WindowController) recentProjectsStep() palette.Step {
 				out = append(out, palette.Item{
 					ID:        fmt.Sprintf("rec-dir-%d", i),
 					Category:  i18n.T("文件夹", "Folder"),
+					Icon:      icons.Folder,
 					Title:     filepath.Base(d),
 					Desc:      d,
 					ValueText: tag,
@@ -3363,6 +3526,7 @@ func (w *WindowController) recentProjectsStep() palette.Step {
 				out = append(out, palette.Item{
 					ID:        fmt.Sprintf("rec-file-%d", i),
 					Category:  i18n.T("文件", "File"),
+					Icon:      icons.FileText,
 					Title:     filepath.Base(fp),
 					Desc:      filepath.Dir(fp),
 					ValueText: tag,
@@ -3379,17 +3543,17 @@ func (w *WindowController) recentProjectsStep() palette.Step {
 			if len(out) == 0 {
 				out = append(out,
 					palette.Item{
-						ID: "rec-open-folder", Category: i18n.T("操作", "Action"), Title: i18n.T("打开笔记文件夹…", "Open Folder…"),
+						ID: "rec-open-folder", Category: i18n.T("操作", "Action"), Icon: icons.FolderOpen, Title: i18n.T("打开笔记文件夹…", "Open Folder…"),
 						Run: func() bool { w.OpenFolderDialog(); return false },
 					},
 					palette.Item{
-						ID: "rec-open-file", Category: i18n.T("操作", "Action"), Title: i18n.T("打开本地文件…", "Open Local File…"),
+						ID: "rec-open-file", Category: i18n.T("操作", "Action"), Icon: icons.File, Title: i18n.T("打开本地文件…", "Open Local File…"),
 						Run: func() bool { w.OpenFileDialog(); return false },
 					},
 				)
 			} else {
 				out = append(out, palette.Item{
-					ID: "rec-clear", Category: i18n.T("管理", "Manage"), Title: i18n.T("清空最近打开的项目记录", "Clear Recent Projects History"),
+					ID: "rec-clear", Category: i18n.T("管理", "Manage"), Icon: icons.Trash, Title: i18n.T("清空最近打开的项目记录", "Clear Recent Projects History"),
 					Run: func() bool {
 						w.updateConfig(func(c *config.Config) { c.ClearRecents() })
 						w.notify(i18n.T("已清空最近项目记录", "Recent History Cleared"), "", "success")
@@ -3424,6 +3588,7 @@ func (w *WindowController) insertTableStep() palette.Step {
 				out = append(out, palette.Item{
 					ID:        fmt.Sprintf("tbl-%dx%d", r, col),
 					Category:  i18n.T("表格", "Table"),
+					Icon:      icons.Table,
 					Title:     p.title,
 					Desc:      p.desc,
 					ValueText: fmt.Sprintf("%d×%d", r+1, col),
@@ -3469,11 +3634,11 @@ func (w *WindowController) fontPickerStep(title string, isUI bool) palette.Step 
 			}
 			out = append(out,
 				palette.Item{
-					ID: "font-default", Category: i18n.T("预设", "Preset"), Title: i18n.T("默认无衬线排版字体", "Default Sans Font Stack"), ValueText: defTag,
+					ID: "font-default", Category: i18n.T("预设", "Preset"), Icon: icons.TypeFont, Title: i18n.T("默认无衬线排版字体", "Default Sans Font Stack"), ValueText: defTag,
 					Run: func() bool { applyFont(""); return false },
 				},
 				palette.Item{
-					ID: "font-import", Category: i18n.T("本地", "Local"), Title: i18n.T("导入本地字体文件 (.ttf / .otf / .ttc)…", "Import Local Font File (.ttf / .otf / .ttc)…"),
+					ID: "font-import", Category: i18n.T("本地", "Local"), Icon: icons.FolderOpen, Title: i18n.T("导入本地字体文件 (.ttf / .otf / .ttc)…", "Import Local Font File (.ttf / .otf / .ttc)…"),
 					Run: func() bool { w.ImportLocalFontDialog(); return false },
 				},
 			)
@@ -3492,6 +3657,7 @@ func (w *WindowController) fontPickerStep(title string, isUI bool) palette.Step 
 				out = append(out, palette.Item{
 					ID:          "sysfont-" + fam,
 					Category:    i18n.T("本机字体", "System Font"),
+					Icon:        icons.TypeFont,
 					Title:       fam,
 					Desc:        desc,
 					ValueText:   tag,
@@ -3516,7 +3682,7 @@ func (w *WindowController) healthStep() palette.Step {
 			snaps := w.Guard.Snapshot()
 			out := make([]palette.Item, 0, len(snaps)+1)
 			out = append(out, palette.Item{
-				ID: "reset-all-health", Category: i18n.T("操作", "Action"), Title: i18n.T("一键恢复所有异常模块", "Recover All Isolated Modules"),
+				ID: "reset-all-health", Category: i18n.T("操作", "Action"), Icon: icons.Refresh, Title: i18n.T("一键恢复所有异常模块", "Recover All Isolated Modules"),
 				Run: func() bool {
 					w.Guard.ResetAll()
 					w.notify(i18n.T("已恢复全部模块", "All Modules Recovered"), i18n.T("故障状态已重置", "Fault state cleared"), "success")
@@ -3532,7 +3698,7 @@ func (w *WindowController) healthStep() palette.Step {
 					desc = mod.LastError
 				}
 				out = append(out, palette.Item{
-					ID: "mod-" + mod.Name, Category: i18n.T("模块", "Module"), Title: mod.Name, Desc: desc, ValueText: tag,
+					ID: "mod-" + mod.Name, Category: i18n.T("模块", "Module"), Icon: icons.ShieldCheck, Title: mod.Name, Desc: desc, ValueText: tag,
 					Run: func() bool {
 						w.Guard.Reset(mod.Name)
 						return true
@@ -4255,7 +4421,9 @@ func (w *WindowController) copyTextToClipboard(text string) {
 func (w *WindowController) revealPath(path string) {
 	go func() {
 		if err := integration.RevealInFileManager(path); err != nil {
-			w.runOnUI(func() { w.notify(i18n.T("无法打开资源管理器", "Unable to Reveal in File Manager"), err.Error(), "error") })
+			w.runOnUI(func() {
+				w.notify(i18n.T("无法打开资源管理器", "Unable to Reveal in File Manager"), err.Error(), "error")
+			})
 		}
 	}()
 }
@@ -4263,7 +4431,9 @@ func (w *WindowController) revealPath(path string) {
 func (w *WindowController) openWithDefaultApp(path string) {
 	go func() {
 		if err := integration.OpenWithDefaultApp(path); err != nil {
-			w.runOnUI(func() { w.notify(i18n.T("无法用默认程序打开", "Unable to Open with Default App"), err.Error(), "error") })
+			w.runOnUI(func() {
+				w.notify(i18n.T("无法用默认程序打开", "Unable to Open with Default App"), err.Error(), "error")
+			})
 		}
 	}()
 }

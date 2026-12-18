@@ -16,6 +16,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/livepreview"
+	"github.com/Liubruh/mdMygo/internal/palette"
 	"github.com/Liubruh/mdMygo/internal/search"
 	"github.com/Liubruh/mdMygo/internal/uianim"
 	"github.com/Liubruh/mdMygo/internal/workspace"
@@ -540,10 +541,10 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 
 				if strings.TrimSpace(w.Query) != "" {
 					if len(hits) == 0 {
-						ui.Text(c, i18n.T("0 处", "0")).FontSize(fs - 1).TextColor(t.Warning).Padding(0, 3).Shrink(0)
+						ui.Text(c, i18n.T("0 处", "0")).FontSize(fs-1).TextColor(t.Warning).Padding(0, 3).Shrink(0)
 					} else {
 						ui.Text(c, fmt.Sprintf("%d/%d", w.MatchIdx+1, len(hits))).
-							FontSize(fs - 1).TextColor(t.TextMuted).Padding(0, 3).Shrink(0)
+							FontSize(fs-1).TextColor(t.TextMuted).Padding(0, 3).Shrink(0)
 					}
 				}
 
@@ -650,15 +651,15 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 
 			if w.Query != "" && w.FindError == "" {
 				if len(w.findMatches) == 0 {
-					ui.Text(c, i18n.T("0 处", "0")).FontSize(fs - 1).TextColor(t.Warning).Padding(0, 3).Shrink(0)
+					ui.Text(c, i18n.T("0 处", "0")).FontSize(fs-1).TextColor(t.Warning).Padding(0, 3).Shrink(0)
 				} else {
 					ui.Text(c, fmt.Sprintf("%d/%d", w.MatchIdx+1, len(w.findMatches))).
-						FontSize(fs - 1).TextColor(t.TextMuted).Padding(0, 3).Shrink(0)
+						FontSize(fs-1).TextColor(t.TextMuted).Padding(0, 3).Shrink(0)
 				}
 			}
 
 			toggleFlag := func(key, label, tip string, active *bool) {
-				b := ui.Button(c.Key(key), label).KeepFocus().Label(tip).FontSize(fs - 1).Padding(3, 5).Radius(5).
+				b := ui.Button(c.Key(key), label).KeepFocus().Label(tip).FontSize(fs-1).Padding(3, 5).Radius(5).
 					Border(1, t.Border.Alpha(0.6))
 				if *active {
 					b.Background(t.Accent.Alpha(0.16)).Border(1, t.Accent.Alpha(0.75)).TextColor(t.Accent).Bold()
@@ -740,7 +741,7 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 				if repIn.Submitted() {
 					w.ReplaceCurrentMatch()
 				}
-				repOneBtn := ui.Button(c.Key("fr-rep-one"), i18n.T("替换", "Replace")).FontSize(fs - 1).Padding(3, 8).Radius(6).
+				repOneBtn := ui.Button(c.Key("fr-rep-one"), i18n.T("替换", "Replace")).FontSize(fs-1).Padding(3, 8).Radius(6).
 					Border(1, t.Border.Alpha(0.8)).Background(t.Background)
 				if cfg.GlassEffect {
 					repOneBtn.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
@@ -748,7 +749,7 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 				if repOneBtn.Clicked() {
 					w.ReplaceCurrentMatch()
 				}
-				if ui.PrimaryButton(c.Key("fr-rep-all"), i18n.T("全部", "All")).FontSize(fs - 1).Padding(3, 8).Radius(6).Clicked() {
+				if ui.PrimaryButton(c.Key("fr-rep-all"), i18n.T("全部", "All")).FontSize(fs-1).Padding(3, 8).Radius(6).Clicked() {
 					w.ReplaceAllMatches()
 				}
 			})
@@ -905,7 +906,7 @@ func (w *WindowController) renderImageLightbox(c *ui.Context, cfg config.Config)
 			ui.Text(c, title).FontSize(fs + 0.5).Bold().TextColor(t.Text).SingleLine().Grow(1)
 			if w.LiveUI.LightboxW > 0 && w.LiveUI.LightboxH > 0 {
 				ui.Text(c, fmt.Sprintf("%d × %d", w.LiveUI.LightboxW, w.LiveUI.LightboxH)).
-					FontSize(fs - 1).TextColor(t.TextMuted).Padding(0, 6, 0, 0)
+					FontSize(fs-1).TextColor(t.TextMuted).Padding(0, 6, 0, 0)
 			}
 			zoomPct := int(math.Round(float64(zoom * 100)))
 			if ui.Button(c.Key("lb-zoom-out"), "-").KeepFocus().Label(i18n.T("缩小 (-25%)", "Zoom Out (-25%)")).
@@ -1022,8 +1023,25 @@ func (w *WindowController) renderImageLightbox(c *ui.Context, cfg config.Config)
 
 // ==================== 4. 行首 / 行间 "/" 与 "\" 快捷组件菜单 ====================
 
+type slashGroup uint8
+
+const (
+	slashGroupInline slashGroup = iota
+	slashGroupHeading
+	slashGroupList
+	slashGroupBlock
+)
+
+type slashHighlightMatch struct {
+	tabID uint64
+}
+
 type slashCommand struct {
 	id       string
+	group    slashGroup
+	icon     *ui.SVG
+	glyph    string
+	kbd      string
 	title    string
 	desc     string
 	keywords string
@@ -1043,30 +1061,46 @@ type slashTrigger struct {
 func getBuiltinSlashCommands() []slashCommand {
 	return []slashCommand{
 		// 行内组件（支持在段落中间随时插入）
-		{id: "inline-math", title: i18n.T("行内公式", "Inline Math"), desc: i18n.T("$LaTeX$ 行内数学", "$LaTeX$ inline math"), keywords: "inline math latex formula gs 行内 数学 公式 $", inline: true, run: func(w *WindowController) { w.InsertInlineMath() }},
-		{id: "inline-code", title: i18n.T("行内代码", "Inline Code"), desc: i18n.T("`code` 代码片段", "`code` snippet"), keywords: "inline code dm 行内 代码", inline: true, run: func(w *WindowController) { w.wrapSelection("`", "`", "code") }},
-		{id: "bold", title: i18n.T("加粗文本", "Bold"), desc: i18n.T("**粗体**", "**bold**"), keywords: "bold strong jc 加粗 粗体", inline: true, run: func(w *WindowController) { w.wrapSelection("**", "**", i18n.T("加粗文本", "bold text")) }},
-		{id: "italic", title: i18n.T("斜体文本", "Italic"), desc: i18n.T("*斜体*", "*italic*"), keywords: "italic em xt 斜体", inline: true, run: func(w *WindowController) { w.wrapSelection("*", "*", i18n.T("斜体文本", "italic text")) }},
-		{id: "link", title: i18n.T("超链接", "Link"), desc: i18n.T("[文本](https://)", "[text](https://)"), keywords: "link url lj 链接 超链接", inline: true, run: func(w *WindowController) { w.wrapSelection("[", "](https://)", i18n.T("链接文本", "link text")) }},
-		{id: "image", title: i18n.T("图片", "Image"), desc: i18n.T("插入本地图片", "Insert local image"), keywords: "image img pic photo tp 图片 插图", inline: true, run: func(w *WindowController) { w.InsertLocalImageDialog() }},
+		{id: "inline-math", group: slashGroupInline, icon: icons.MathFormula, kbd: "$", title: i18n.T("行内公式", "Inline Math"), desc: i18n.T("$LaTeX$ 行内数学", "$LaTeX$ inline math"), keywords: "inline math latex formula gs 行内 数学 公式 $", inline: true, run: func(w *WindowController) { w.InsertInlineMath() }},
+		{id: "inline-code", group: slashGroupInline, icon: icons.CodeSource, kbd: "`", title: i18n.T("行内代码", "Inline Code"), desc: i18n.T("`code` 代码片段", "`code` snippet"), keywords: "inline code dm 行内 代码", inline: true, run: func(w *WindowController) { w.wrapSelection("`", "`", "code") }},
+		{id: "bold", group: slashGroupInline, icon: icons.TextBold, kbd: "**", title: i18n.T("加粗文本", "Bold"), desc: i18n.T("**粗体**", "**bold**"), keywords: "bold strong jc 加粗 粗体", inline: true, run: func(w *WindowController) { w.wrapSelection("**", "**", i18n.T("加粗文本", "bold text")) }},
+		{id: "italic", group: slashGroupInline, icon: icons.TextItalic, kbd: "*", title: i18n.T("斜体文本", "Italic"), desc: i18n.T("*斜体*", "*italic*"), keywords: "italic em xt 斜体", inline: true, run: func(w *WindowController) { w.wrapSelection("*", "*", i18n.T("斜体文本", "italic text")) }},
+		{id: "link", group: slashGroupInline, icon: icons.Link, kbd: "[]()", title: i18n.T("超链接", "Link"), desc: i18n.T("[文本](https://)", "[text](https://)"), keywords: "link url lj 链接 超链接", inline: true, run: func(w *WindowController) { w.wrapSelection("[", "](https://)", i18n.T("链接文本", "link text")) }},
+		{id: "image", group: slashGroupInline, icon: icons.Image, kbd: "![]", title: i18n.T("图片", "Image"), desc: i18n.T("插入本地图片", "Insert local image"), keywords: "image img pic photo tp 图片 插图", inline: true, run: func(w *WindowController) { w.InsertLocalImageDialog() }},
 		// 块级组件与格式转换
-		{id: "paragraph", title: i18n.T("普通段落", "Paragraph"), desc: i18n.T("清除格式恢复正文", "Plain body text"), keywords: "paragraph text p dl 段落 正文", run: func(w *WindowController) { w.ConvertCurrentLineToParagraph() }},
-		{id: "h1", title: i18n.T("一级标题", "Heading 1"), desc: i18n.T("# 标题", "# Heading"), keywords: "h1 heading title bt 标题 一级", run: func(w *WindowController) { w.SetCurrentLineHeading(1) }},
-		{id: "h2", title: i18n.T("二级标题", "Heading 2"), desc: i18n.T("## 标题", "## Heading"), keywords: "h2 heading title bt 标题 二级", run: func(w *WindowController) { w.SetCurrentLineHeading(2) }},
-		{id: "h3", title: i18n.T("三级标题", "Heading 3"), desc: i18n.T("### 标题", "### Heading"), keywords: "h3 heading title bt 标题 三级", run: func(w *WindowController) { w.SetCurrentLineHeading(3) }},
-		{id: "h4", title: i18n.T("四级标题", "Heading 4"), desc: i18n.T("#### 标题", "#### Heading"), keywords: "h4 heading title bt 标题 四级", run: func(w *WindowController) { w.SetCurrentLineHeading(4) }},
-		{id: "h5", title: i18n.T("五级标题", "Heading 5"), desc: i18n.T("##### 标题", "##### Heading"), keywords: "h5 heading title bt 标题 五级", run: func(w *WindowController) { w.SetCurrentLineHeading(5) }},
-		{id: "h6", title: i18n.T("六级标题", "Heading 6"), desc: i18n.T("###### 标题", "###### Heading"), keywords: "h6 heading title bt 标题 六级", run: func(w *WindowController) { w.SetCurrentLineHeading(6) }},
-		{id: "bullet", title: i18n.T("无序列表", "Bulleted List"), desc: i18n.T("- 列表项", "- List item"), keywords: "bullet ul list lb 无序 列表", run: func(w *WindowController) { w.ToggleCurrentLinePrefix("- ") }},
-		{id: "ordered", title: i18n.T("有序列表", "Numbered List"), desc: i18n.T("1. 列表项", "1. List item"), keywords: "ordered ol list lb 有序 列表", run: func(w *WindowController) { w.ToggleCurrentLinePrefix("1. ") }},
-		{id: "todo", title: i18n.T("待办事项", "To-Do List"), desc: i18n.T("- [ ] 复选框", "- [ ] Checkbox"), keywords: "todo task checkbox db 待办 任务 清单", run: func(w *WindowController) { w.ToggleCurrentLinePrefix("- [ ] ") }},
-		{id: "quote", title: i18n.T("引用块", "Blockquote"), desc: i18n.T("> 左侧强调竖线引用", "> Accent border quote"), keywords: "quote blockquote yy 引用", run: func(w *WindowController) { w.ToggleCurrentLinePrefix("> ") }},
-		{id: "table", title: i18n.T("Notion 可视化表格", "Visual Table"), desc: i18n.T("3 列 × 3 行标准表", "3 × 3 table"), keywords: "table grid bg 表格", run: func(w *WindowController) { w.InsertTable(2, 3) }},
-		{id: "code", title: i18n.T("围栏代码块", "Code Block"), desc: i18n.T("```go 语法高亮代码卡片", "```go highlighted code"), keywords: "code block fence dmk 代码 代码块", run: func(w *WindowController) { w.InsertCodeBlock() }},
-		{id: "math", title: i18n.T("块级数学公式", "Math Block"), desc: i18n.T("$$ LaTeX $$ 渲染卡片", "$$ LaTeX $$ display math"), keywords: "math block latex formula gs 数学 公式 公式块", run: func(w *WindowController) { w.InsertMathBlock() }},
-		{id: "mermaid", title: i18n.T("Mermaid 图表", "Mermaid Diagram"), desc: i18n.T("流程图 / 时序图 / 饼图", "Flowchart / Sequence / Pie"), keywords: "mermaid diagram chart lct 流程图 图表", run: func(w *WindowController) { w.InsertMermaidBlock() }},
-		{id: "hr", title: i18n.T("水平分隔线", "Divider"), desc: i18n.T("--- 极简分割线", "--- Horizontal rule"), keywords: "hr divider line fgx 分隔线 分割线", run: func(w *WindowController) { w.InsertHorizontalRule() }},
-		{id: "meeting", title: i18n.T("插入会议记录", "Meeting Notes"), desc: i18n.T("参会人 / 讨论要点 / 行动项", "Attendees / Notes / Action items"), keywords: "meeting notes hy 会议 记录 模板", run: func(w *WindowController) { w.InsertMeetingNotes() }},
+		{id: "paragraph", group: slashGroupHeading, icon: icons.Paragraph, kbd: "P", title: i18n.T("普通段落", "Paragraph"), desc: i18n.T("清除格式恢复正文", "Plain body text"), keywords: "paragraph text p dl 段落 正文", run: func(w *WindowController) { w.ConvertCurrentLineToParagraph() }},
+		{id: "h1", group: slashGroupHeading, glyph: "H1", kbd: "#", title: i18n.T("一级标题", "Heading 1"), desc: i18n.T("# 标题", "# Heading"), keywords: "h1 heading title bt 标题 一级", run: func(w *WindowController) { w.SetCurrentLineHeading(1) }},
+		{id: "h2", group: slashGroupHeading, glyph: "H2", kbd: "##", title: i18n.T("二级标题", "Heading 2"), desc: i18n.T("## 标题", "## Heading"), keywords: "h2 heading title bt 标题 二级", run: func(w *WindowController) { w.SetCurrentLineHeading(2) }},
+		{id: "h3", group: slashGroupHeading, glyph: "H3", kbd: "###", title: i18n.T("三级标题", "Heading 3"), desc: i18n.T("### 标题", "### Heading"), keywords: "h3 heading title bt 标题 三级", run: func(w *WindowController) { w.SetCurrentLineHeading(3) }},
+		{id: "h4", group: slashGroupHeading, glyph: "H4", kbd: "####", title: i18n.T("四级标题", "Heading 4"), desc: i18n.T("#### 标题", "#### Heading"), keywords: "h4 heading title bt 标题 四级", run: func(w *WindowController) { w.SetCurrentLineHeading(4) }},
+		{id: "h5", group: slashGroupHeading, glyph: "H5", kbd: "#####", title: i18n.T("五级标题", "Heading 5"), desc: i18n.T("##### 标题", "##### Heading"), keywords: "h5 heading title bt 标题 五级", run: func(w *WindowController) { w.SetCurrentLineHeading(5) }},
+		{id: "h6", group: slashGroupHeading, glyph: "H6", kbd: "######", title: i18n.T("六级标题", "Heading 6"), desc: i18n.T("###### 标题", "###### Heading"), keywords: "h6 heading title bt 标题 六级", run: func(w *WindowController) { w.SetCurrentLineHeading(6) }},
+		{id: "bullet", group: slashGroupList, icon: icons.ListBullet, kbd: "-", title: i18n.T("无序列表", "Bulleted List"), desc: i18n.T("- 列表项", "- List item"), keywords: "bullet ul list lb 无序 列表", run: func(w *WindowController) { w.ToggleCurrentLinePrefix("- ") }},
+		{id: "ordered", group: slashGroupList, icon: icons.ListOrdered, kbd: "1.", title: i18n.T("有序列表", "Numbered List"), desc: i18n.T("1. 列表项", "1. List item"), keywords: "ordered ol list lb 有序 列表", run: func(w *WindowController) { w.ToggleCurrentLinePrefix("1. ") }},
+		{id: "todo", group: slashGroupList, icon: icons.ListTodo, kbd: "[ ]", title: i18n.T("待办事项", "To-Do List"), desc: i18n.T("- [ ] 复选框", "- [ ] Checkbox"), keywords: "todo task checkbox db 待办 任务 清单", run: func(w *WindowController) { w.ToggleCurrentLinePrefix("- [ ] ") }},
+		{id: "quote", group: slashGroupList, icon: icons.Quote, kbd: ">", title: i18n.T("引用块", "Blockquote"), desc: i18n.T("> 左侧强调竖线引用", "> Accent border quote"), keywords: "quote blockquote yy 引用", run: func(w *WindowController) { w.ToggleCurrentLinePrefix("> ") }},
+		{id: "table", group: slashGroupBlock, icon: icons.Table, kbd: "| |", title: i18n.T("Notion 可视化表格", "Visual Table"), desc: i18n.T("3 列 × 3 行标准表", "3 × 3 table"), keywords: "table grid bg 表格", run: func(w *WindowController) { w.InsertTable(2, 3) }},
+		{id: "code", group: slashGroupBlock, icon: icons.CodeSource, kbd: "```", title: i18n.T("围栏代码块", "Code Block"), desc: i18n.T("```go 语法高亮代码卡片", "```go highlighted code"), keywords: "code block fence dmk 代码 代码块", run: func(w *WindowController) { w.InsertCodeBlock() }},
+		{id: "math", group: slashGroupBlock, icon: icons.MathFormula, kbd: "$$", title: i18n.T("块级数学公式", "Math Block"), desc: i18n.T("$$ LaTeX $$ 渲染卡片", "$$ LaTeX $$ display math"), keywords: "math block latex formula gs 数学 公式 公式块", run: func(w *WindowController) { w.InsertMathBlock() }},
+		{id: "mermaid", group: slashGroupBlock, icon: icons.MermaidDiagram, kbd: "mmd", title: i18n.T("Mermaid 图表", "Mermaid Diagram"), desc: i18n.T("流程图 / 时序图 / 饼图", "Flowchart / Sequence / Pie"), keywords: "mermaid diagram chart lct 流程图 图表", run: func(w *WindowController) { w.InsertMermaidBlock() }},
+		{id: "hr", group: slashGroupBlock, icon: icons.Divider, kbd: "---", title: i18n.T("水平分隔线", "Divider"), desc: i18n.T("--- 极简分割线", "--- Horizontal rule"), keywords: "hr divider line fgx 分隔线 分割线", run: func(w *WindowController) { w.InsertHorizontalRule() }},
+		{id: "meeting", group: slashGroupBlock, icon: icons.MeetingNotes, kbd: "tpl", title: i18n.T("插入会议记录", "Meeting Notes"), desc: i18n.T("参会人 / 讨论要点 / 行动项", "Attendees / Notes / Action items"), keywords: "meeting notes hy 会议 记录 模板", run: func(w *WindowController) { w.InsertMeetingNotes() }},
+	}
+}
+
+func slashSectionTitle(cmd slashCommand, idx int, isMidLine bool, query string) string {
+	if !isMidLine && query == "" && idx == 0 && cmd.id == "inline-math" {
+		return i18n.T("常用", "Quick")
+	}
+	switch cmd.group {
+	case slashGroupInline:
+		return i18n.T("行内格式", "Inline")
+	case slashGroupHeading:
+		return i18n.T("文本与标题", "Text & Headings")
+	case slashGroupList:
+		return i18n.T("列表与引用", "Lists & Quote")
+	default:
+		return i18n.T("插入组件", "Blocks")
 	}
 }
 
@@ -1335,7 +1369,7 @@ func (w *WindowController) executeSlashCommand(tab *EditorTab, trig slashTrigger
 }
 
 func (w *WindowController) renderSlashMenuForTab(c *ui.Context, cfg config.Config, tab *EditorTab, viewW, viewH float32) {
-	if w.Palette.Open || w.Settings.Open || w.Finding {
+	if w.Palette.Open || w.Settings.Open || w.Finding || w.WorkspaceSearchOpen || w.QuickFinderOpen {
 		return
 	}
 	trig, ok := detectActiveSlashQuery(tab)
@@ -1378,98 +1412,156 @@ func (w *WindowController) renderSlashMenuForTab(c *ui.Context, cfg config.Confi
 	if fs < 11 {
 		fs = 12
 	}
-	const menuW = float32(286)
-	estMenuH := min(float32(332), float32(len(cmds)*30+38))
-	px, py := float32(28), float32(84)
-	if cr, ok := tab.Editor.Rect(tab.Editor.Cursor()); ok && cr.H > 0 {
-		px = max(12, cr.X)
-		py = cr.Y + cr.H + 6
-		// 光标靠近编辑器底部空间不足时，自动向上翻转到光标上方，避免下半截被视口裁切
-		if viewH > 0 && py+estMenuH > viewH-8 {
-			flipped := cr.Y - estMenuH - 6
-			if flipped >= 8 {
-				py = flipped
-			} else {
-				py = max(8, viewH-estMenuH-8)
+
+	const menuW = float32(328)
+	const listMaxH = float32(288)
+	grouped := len(cfg.SlashCommandOrder) == 0
+	secCount := 0
+	if grouped {
+		prevSec := ""
+		for i, cm := range cmds {
+			sec := slashSectionTitle(cm, i, trig.isMidLine, trig.query)
+			if sec != "" && sec != prevSec {
+				secCount++
+				prevSec = sec
 			}
 		}
 	}
-	if viewW > 0 && px+menuW > viewW-8 {
-		px = max(8, viewW-menuW-8)
-	}
-	shadowCol := ui.RGBA(15, 23, 42, 0.16)
-	if t.Dark {
-		shadowCol = ui.RGBA(0, 0, 0, 0.55)
-	}
-
-	headerTip := i18n.T("插入组件（/ 或 \\）· 拖动调序", "Insert block (/ or \\) · Drag to reorder")
-	if trig.isMidLine {
-		headerTip = i18n.T("行内插入（/ 或 \\）· 拖动调序", "Insert inline (/ or \\) · Drag to reorder")
-	}
+	estMenuH := min(listMaxH+70, float32(len(cmds)*30+secCount*24+70))
+	cr, hasCaret := tab.Editor.Rect(tab.Editor.Cursor())
+	px, py := palette.AnchorCaretMenu(cr, hasCaret, menuW, estMenuH, viewW, viewH)
 
 	shouldScroll := w.slashScrollPending
 	w.slashScrollPending = false
+	var chosenCmd *slashCommand
 
-	ui.Column(c.Key("slash-menu")).Absolute().Left(px).Top(py).Width(menuW).Padding(5).Gap(2).
-		Radius(11).Background(t.Surface).Border(1, t.Border).Shadow(0, 10, 28, 0, shadowCol).
-		Transition(uianim.MicroPop()).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(3, 8).Gap(6).Children(func() {
-			ui.Text(c, headerTip).FontSize(fs - 2).TextColor(t.TextMuted).Grow(1).SingleLine()
+	headerTip := i18n.T("插入组件 · 拖动调序", "Insert block · Drag to reorder")
+	if len(cfg.SlashCommandOrder) > 0 {
+		headerTip = i18n.T("自定义顺序 · 拖动调序", "Custom order · Drag to reorder")
+	} else if trig.isMidLine {
+		headerTip = i18n.T("行内插入 · 拖动调序", "Insert inline · Drag to reorder")
+	}
+
+	palette.RenderInlineMenu(c, palette.InlineMenuOptions{
+		Key:           "slash-menu",
+		Left:          px,
+		Top:           py,
+		Width:         menuW,
+		ListMaxHeight: listMaxH,
+		GlassEffect:   cfg.GlassEffect,
+		Scroll:        &w.slashScroll,
+		Header: func() {
+			palette.RenderKbd(c, string(trig.trigger), fs, cfg.GlassEffect)
+			ui.Text(c, headerTip).FontSize(max(9.5, fs-2)).TextColor(t.TextMuted).
+				Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+			if trig.query != "" {
+				pBg, pBorder := palette.SubtlePillColors(t, cfg.GlassEffect)
+				ui.Text(c, trig.query).FontSize(max(9.5, fs-2.2)).Bold().TextColor(t.Accent).
+					Padding(1, 6).Radius(999).Background(pBg).Border(1, pBorder).SingleLine().Shrink(0)
+			}
 			if len(cfg.SlashCommandOrder) > 0 {
-				if ui.Button(c.Key("slash-reset-order"), i18n.T("重置", "Reset")).KeepFocus().
-					FontSize(fs - 2.5).Padding(1, 5).Radius(4).Border(0, ui.Transparent).
-					Background(ui.Transparent).TextColor(t.TextMuted).Clicked() {
+				resetBtn := ui.Button(c.Key("slash-reset-order"), i18n.T("重置", "Reset")).KeepFocus().
+					FontSize(max(9.5, fs-2.5)).Padding(1.5, 6).Radius(6).Border(0, ui.Transparent).
+					Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
+				if resetBtn.Hovered() {
+					resetBtn.Background(palette.RowHoverColor(t, cfg.GlassEffect)).TextColor(t.Text)
+				}
+				if resetBtn.Clicked() {
 					w.updateConfig(func(x *config.Config) { x.SlashCommandOrder = nil })
 					w.slashSelected = 0
 					w.slashScroll.Y = 0
 					c.AnimationFrame()
 				}
 			}
-		})
-		ui.Scroll(c.Key("slash-menu-scroll")).TrackScroll(&w.slashScroll).FillWidth().MaxHeight(292).Children(func() {
+		},
+		RenderBody: func() {
 			ui.Column(c).FillWidth().Gap(2).Children(func() {
+				prevSec := ""
 				for i, cm := range cmds {
 					cmd := cm
+					if grouped {
+						sec := slashSectionTitle(cmd, i, trig.isMidLine, trig.query)
+						if sec != "" && sec != prevSec {
+							palette.RenderSectionHeader(c, sec, fs, prevSec == "")
+							prevSec = sec
+						}
+					}
+
 					active := i == w.slashSelected
-					row := ui.Row(c.Key("slash-" + cmd.id)).FillWidth().Padding(5, 8).Gap(6).Radius(7).AlignItems(ui.Center)
-					row.Drag(draggedSlashCmd{ID: cmd.id})
-					dragOverItem, isDragOver := ui.DragOver[draggedSlashCmd](row)
-					if isDragOver && dragOverItem.ID != cmd.id {
-						row.Background(t.Accent.Alpha(0.12)).BorderWidth(2, 0, 0, 0).BorderColor(t.Accent)
-					} else if active {
-						row.Background(t.Accent.Alpha(0.16))
-					} else if row.Hovered() {
-						row.Background(t.Border.Alpha(0.32))
-					}
-					if dropped, ok := ui.Drop[draggedSlashCmd](row); ok && dropped.ID != cmd.id {
-						w.ReorderSlashCommand(dropped.ID, cmd.id, trig.isMidLine)
-						c.AnimationFrame()
-					}
-					row.Children(func() {
-						gripAlpha := float32(0.38)
-						if row.Hovered() || active {
+					var rowHovered bool
+					_, clicked := palette.RenderSelectableRow(c, palette.RowOptions{
+						Key:           "slash-" + cmd.id,
+						MatchKey:      slashHighlightMatch{tabID: tab.ID},
+						Active:        active,
+						GlassEffect:   cfg.GlassEffect,
+						ScrollPending: shouldScroll,
+						PaddingV:      5.5,
+						PaddingH:      7,
+						Gap:           6,
+						Radius:        palette.InlineRowRadius,
+						Configure: func(row ui.Element) bool {
+							rowHovered = row.Hovered()
+							row.Drag(draggedSlashCmd{ID: cmd.id})
+							if dropped, ok := ui.Drop[draggedSlashCmd](row); ok && dropped.ID != cmd.id {
+								w.ReorderSlashCommand(dropped.ID, cmd.id, trig.isMidLine)
+								c.AnimationFrame()
+							}
+							if dragOverItem, isDragOver := ui.DragOver[draggedSlashCmd](row); isDragOver && dragOverItem.ID != cmd.id {
+								row.Background(t.Accent.Alpha(0.12)).BorderWidth(2, 0, 0, 0).BorderColor(t.Accent)
+								return true
+							}
+							return false
+						},
+					}, func() {
+						gripAlpha := float32(0.30)
+						if rowHovered || active {
 							gripAlpha = 0.78
 						}
-						ui.Icon(c, icons.DragHandle).FontSize(12).TextColor(t.TextMuted.Alpha(gripAlpha)).Shrink(0)
-						ttl := ui.Text(c, cmd.title).FontSize(fs - 0.5).Bold().SingleLine()
+						ui.Icon(c, icons.DragHandle).FontSize(11).TextColor(t.TextMuted.Alpha(gripAlpha)).Shrink(0)
+
+						iconCol := t.TextMuted
 						if active {
-							ttl.TextColor(t.Accent)
-						} else {
-							ttl.TextColor(t.Text)
+							iconCol = t.Text
 						}
-						ui.Text(c, cmd.desc).FontSize(fs - 1.5).TextColor(t.TextMuted).SingleLine().Grow(1).TextAlign(ui.End)
+						ui.Box(c).Width(18).Center().Shrink(0).Children(func() {
+							if cmd.icon != nil {
+								ui.Icon(c, cmd.icon).FontSize(fs + 0.5).TextColor(iconCol)
+							} else if cmd.glyph != "" {
+								ui.Text(c, cmd.glyph).FontSize(max(9.5, fs-2)).Bold().TextColor(iconCol).SingleLine()
+							}
+						})
+
+						if spans := palette.BuildMatchHighlightSpans(cmd.title, trig.query, t.Text, t.Accent, t.Accent.Alpha(0.18)); len(spans) > 0 {
+							ui.RichText(c, spans...).FontSize(fs - 0.3).Bold().SingleLine().Shrink(0)
+						} else {
+							ui.Text(c, cmd.title).FontSize(fs - 0.3).Bold().TextColor(t.Text).SingleLine().Shrink(0)
+						}
+
+						ui.Text(c, cmd.desc).FontSize(max(9.5, fs-1.8)).TextColor(t.TextMuted.Alpha(0.82)).
+							Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+
+						if cmd.kbd != "" {
+							palette.RenderKbd(c, cmd.kbd, fs, cfg.GlassEffect)
+						}
 					})
-					if active && shouldScroll {
-						row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
-					}
-					if row.Clicked() {
-						w.executeSlashCommand(tab, trig, cmd)
-						c.AnimationFrame()
+					if clicked && chosenCmd == nil {
+						cCmd := cmd
+						chosenCmd = &cCmd
 					}
 				}
 			})
-		})
+		},
+		Hints: []palette.KeyHint{
+			{Keys: []palette.KeyCap{{Icon: icons.ArrowUp}, {Icon: icons.ArrowDown}}, Label: i18n.T("选择", "Move")},
+			{Keys: []palette.KeyCap{{Icon: icons.CornerDownLeft}}, Label: i18n.T("插入", "Insert")},
+			{Keys: []palette.KeyCap{{Text: "Esc"}}, Label: i18n.T("关闭", "Close")},
+		},
+		FooterRight: i18n.Tf("%d 项", "%d", len(cmds)),
 	})
+	if chosenCmd != nil {
+		w.executeSlashCommand(tab, trig, *chosenCmd)
+		c.AnimationFrame()
+	}
 }
 
 // ==================== 4.5 左侧 "+" 区块选择框（新增或修改 Markdown 格式） ====================
@@ -1575,7 +1667,7 @@ func (w *WindowController) renderBlockPickerForTab(c *ui.Context, cfg config.Con
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 			ui.Text(c, i18n.T("插入区块", "Insert Block")).FontSize(fs + 1.5).Bold().TextColor(t.Text).Grow(1)
 			if w.blockPickerInsertBelow {
-				ui.Text(c, i18n.T("下方新增", "Insert Below")).FontSize(fs - 2).Bold().TextColor(t.Accent).
+				ui.Text(c, i18n.T("下方新增", "Insert Below")).FontSize(fs-2).Bold().TextColor(t.Accent).
 					Padding(2, 6).Radius(999).Background(t.Accent.Alpha(0.12))
 			}
 			modeBtn := ui.Button(c.Key("bp-insert-below-btn"), "").
@@ -1859,6 +1951,10 @@ func (w *WindowController) triggerWorkspaceSearch() {
 		return
 	}
 	w.wsSearchBusy = true
+	w.wsSearchResults = nil
+	w.wsSearchFilesScanned = 0
+	w.wsSearchSelected = 0
+	w.wsSearchErr = ""
 	go func() {
 		matches, scanned, err := search.SearchWorkspaces(roots, q, opts, 400)
 		w.runOnUI(func() {
@@ -2001,6 +2097,47 @@ func (w *WindowController) jumpToBacklinkMatch(m search.WorkspaceMatch) {
 	w.findScrollConverge = 4
 }
 
+type wsHighlightMatch struct{}
+
+type wsMatchGroup struct {
+	FilePath string
+	RelPath  string
+	Items    []search.WorkspaceMatch
+}
+
+func groupWorkspaceMatches(matches []search.WorkspaceMatch) ([]wsMatchGroup, []search.WorkspaceMatch) {
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	groups := make([]wsMatchGroup, 0, 12)
+	idxByPath := make(map[string]int, 12)
+	relCounts := make(map[string]int, 12)
+	for _, m := range matches {
+		key := m.FilePath
+		if key == "" {
+			key = m.RelPath
+		}
+		idx, ok := idxByPath[key]
+		if !ok {
+			idx = len(groups)
+			idxByPath[key] = idx
+			relCounts[m.RelPath]++
+			groups = append(groups, wsMatchGroup{FilePath: m.FilePath, RelPath: m.RelPath})
+		}
+		groups[idx].Items = append(groups[idx].Items, m)
+	}
+	for i := range groups {
+		if relCounts[groups[i].RelPath] > 1 && groups[i].FilePath != "" {
+			groups[i].RelPath = filepath.ToSlash(groups[i].FilePath)
+		}
+	}
+	flat := make([]search.WorkspaceMatch, 0, len(matches))
+	for _, g := range groups {
+		flat = append(flat, g.Items...)
+	}
+	return groups, flat
+}
+
 func (w *WindowController) renderWorkspaceSearchOverlay(c *ui.Context, cfg config.Config) {
 	if !w.WorkspaceSearchOpen {
 		return
@@ -2010,167 +2147,181 @@ func (w *WindowController) renderWorkspaceSearchOverlay(c *ui.Context, cfg confi
 	if fs < 11.5 {
 		fs = 12
 	}
-	shadowCol := ui.RGBA(15, 23, 42, 0.22)
-	backdropBg := ui.RGBA(15, 23, 42, 0.22)
-	if t.Dark {
-		shadowCol = ui.RGBA(0, 0, 0, 0.62)
-		backdropBg = ui.RGBA(0, 0, 0, 0.45)
+
+	groups, flat := groupWorkspaceMatches(w.wsSearchResults)
+	if len(flat) == 0 {
+		w.wsSearchSelected = 0
+	} else if w.wsSearchSelected >= len(flat) {
+		w.wsSearchSelected = len(flat) - 1
+	} else if w.wsSearchSelected < 0 {
+		w.wsSearchSelected = 0
 	}
 
-	_, _ = uianim.Dialog(c, "ws-search-dialog", &w.WorkspaceSearchOpen, backdropBg, uianim.Backdrop(), uianim.ModalPop(), func(modal, panel ui.Element) {
-		if panel.OverlayShortcut(0, ui.KeyEscape) {
-			w.CloseWorkspaceSearch()
-			return
-		}
-		if len(w.wsSearchResults) > 0 {
-			if panel.OverlayShortcut(0, ui.KeyDown) {
-				w.wsSearchSelected = (w.wsSearchSelected + 1) % len(w.wsSearchResults)
-				w.wsSearchScrollPending = true
-			} else if panel.OverlayShortcut(0, ui.KeyUp) {
-				w.wsSearchSelected = (w.wsSearchSelected - 1 + len(w.wsSearchResults)) % len(w.wsSearchResults)
-				w.wsSearchScrollPending = true
-			} else if panel.OverlayShortcut(0, ui.KeyEnter) {
-				idx := w.wsSearchSelected
-				if idx >= 0 && idx < len(w.wsSearchResults) {
-					w.jumpToWorkspaceMatch(w.wsSearchResults[idx])
-					return
-				}
-			}
-		}
-
-		modal.Padding(32, 24)
-		panel.Width(680).MaxWidthPercent(92).MaxHeightPercent(82).Radius(14).
-			Background(t.Surface).Border(1, t.Border).Shadow(0, 18, 48, 0, shadowCol).Clip()
-
-		// 顶部输入栏
-		ui.Column(c).FillWidth().Padding(14, 16, 10, 16).Gap(8).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.Search).FontSize(fs + 2).TextColor(t.Accent)
-				ui.Text(c, i18n.T("工作区全文搜索", "Search in Workspace")).FontSize(fs + 1).Bold().TextColor(t.Text)
-				root := w.workspaceRootDir()
-				if root != "" {
-					ui.Text(c, filepath.Base(root)).FontSize(fs - 1.5).TextColor(t.TextMuted).
-						Padding(2, 7).Radius(999).Background(t.Border.Alpha(0.32)).SingleLine()
-				}
-				ui.Spacer(c)
-				ui.Text(c, "Ctrl+Shift+F").FontSize(fs - 1.5).TextColor(t.TextMuted)
+	var subHeader func()
+	if w.wsSearchErr != "" {
+		subHeader = func() {
+			ui.Row(c).FillWidth().Padding(6, 14).BorderWidth(0, 0, 1, 0).
+				BorderColor(palette.SeparatorColor(t, cfg.GlassEffect)).Children(func() {
+				ui.Text(c, w.wsSearchErr).FontSize(max(10, fs-1.2)).TextColor(t.Danger).SingleLine()
 			})
+		}
+	}
 
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				in := ui.TextInput(c.Key("ws-search-input"), &w.wsSearchQuery).
-					Placeholder(i18n.T("输入关键词在工作区所有 .md / .txt 文档中全文检索…", "Search across all .md / .txt files in workspace…")).
-					FontSize(fs + 0.5).Radius(8).Grow(1)
-				if w.wsSearchFocusNeeded {
-					in.AutoFocus()
-					in.Focus()
-					w.wsSearchFocusNeeded = false
-				}
-				if in.Changed() {
-					w.triggerWorkspaceSearch()
-				}
-				if in.Submitted() && len(w.wsSearchResults) > 0 {
-					idx := w.wsSearchSelected
-					if idx < 0 || idx >= len(w.wsSearchResults) {
-						idx = 0
-					}
-					w.jumpToWorkspaceMatch(w.wsSearchResults[idx])
-					return
-				}
+	hints := []palette.KeyHint{
+		{Keys: []palette.KeyCap{{Icon: icons.ArrowUp}, {Icon: icons.ArrowDown}}, Label: i18n.T("导航", "Navigate")},
+		{Keys: []palette.KeyCap{{Icon: icons.CornerDownLeft}}, Label: i18n.T("跳转", "Jump")},
+		{Keys: []palette.KeyCap{{Text: "Esc"}}, Label: i18n.T("关闭", "Close")},
+	}
+	footerRight := ""
+	switch {
+	case w.wsSearchBusy:
+		footerRight = i18n.T("搜索中…", "Searching…")
+	case len(flat) > 0:
+		footerRight = i18n.Tf("%d 处匹配 · %d 文档", "%d matches · %d docs", len(flat), w.wsSearchFilesScanned)
+	default:
+		if root := w.workspaceRootDir(); root != "" {
+			footerRight = filepath.Base(root)
+		}
+	}
 
+	if dismissed := palette.RenderShell(c, palette.ShellOptions{
+		Key:           "ws-search-dialog",
+		Open:          &w.WorkspaceSearchOpen,
+		GlassEffect:   cfg.GlassEffect,
+		Width:         660,
+		MaxHeight:     560,
+		ListMaxHeight: 416,
+		Query:         &w.wsSearchQuery,
+		Placeholder:   i18n.T("在工作区所有 .md / .txt 文档中全文检索…", "Search across all .md / .txt files in workspace…"),
+		FocusInput:    &w.wsSearchFocusNeeded,
+		Scroll:        &w.wsSearchScroll,
+		SubHeader:     subHeader,
+		Hints:         hints,
+		FooterRight:   footerRight,
+		OnKey: func(panel ui.Element) bool {
+			if panel.OverlayShortcut(ui.Cmd|ui.Shift, ui.KeyF) || (ui.Cmd != ui.Ctrl && panel.OverlayShortcut(ui.Ctrl|ui.Shift, ui.KeyF)) {
+				w.CloseWorkspaceSearch()
+				return true
+			}
+			palette.HandleListKeys(c, len(flat), &w.wsSearchSelected, &w.wsSearchScrollPending)
+			return false
+		},
+		OnQueryChanged: func() {
+			w.triggerWorkspaceSearch()
+			groups, flat = groupWorkspaceMatches(w.wsSearchResults)
+			c.AnimationFrame()
+		},
+		OnQueryCleared: func() {
+			w.triggerWorkspaceSearch()
+			groups, flat = groupWorkspaceMatches(w.wsSearchResults)
+			c.AnimationFrame()
+		},
+		OnSubmit: func() {
+			if !w.wsSearchBusy && len(flat) > 0 && w.wsSearchSelected >= 0 && w.wsSearchSelected < len(flat) {
+				w.jumpToWorkspaceMatch(flat[w.wsSearchSelected])
+			}
+		},
+		HeaderRight: func() {
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 				toggleChip := func(key, label, tip string, active bool, onToggle func()) {
-					btn := ui.Button(c.Key(key), label).Label(tip).
-						FontSize(fs - 1).Padding(4, 7).Radius(6).
-						Border(1, t.Border).Background(t.Background).TextColor(t.TextMuted)
+					btn := ui.Button(c.Key(key), label).KeepFocus().Label(tip).
+						FontSize(max(10, fs-1.2)).Padding(3, 6).Radius(6)
 					if active {
-						btn.Border(1, t.Accent).Background(t.Accent.Alpha(0.14)).TextColor(t.Accent).Bold()
+						btn.Border(1, t.Accent.Alpha(0.75)).Background(t.Accent.Alpha(0.15)).TextColor(t.Accent).Bold()
+					} else if cfg.GlassEffect {
+						btn.Border(1, liquidglass.HairlineBorder(t.Dark)).Background(liquidglass.FillSubtle(t.Dark)).TextColor(t.TextMuted)
+					} else {
+						btn.Border(1, t.Border.Alpha(0.8)).Background(t.Background).TextColor(t.TextMuted)
 					}
 					if btn.Clicked() {
 						onToggle()
+						w.wsSearchFocusNeeded = true
 						w.triggerWorkspaceSearch()
+						groups, flat = groupWorkspaceMatches(w.wsSearchResults)
+						c.AnimationFrame()
 					}
 				}
 				toggleChip("ws-opt-case", "Aa", i18n.T("区分大小写", "Match Case"), w.wsSearchCase, func() { w.wsSearchCase = !w.wsSearchCase })
 				toggleChip("ws-opt-word", "ab", i18n.T("全词匹配", "Whole Word"), w.wsSearchWord, func() { w.wsSearchWord = !w.wsSearchWord })
 				toggleChip("ws-opt-regex", ".*", i18n.T("正则表达式", "Regular Expression"), w.wsSearchRegex, func() { w.wsSearchRegex = !w.wsSearchRegex })
 			})
-
-			// 状态摘要行
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				statusText := ""
-				statusCol := t.TextMuted
+		},
+		RenderBody: func() {
+			if len(flat) == 0 {
 				root := w.workspaceRootDir()
 				switch {
 				case root == "":
-					statusText = i18n.T("尚未打开工作区文件夹，请先通过「打开文件夹」载入笔记目录", "No workspace folder open. Use Open Folder first.")
-				case w.wsSearchErr != "":
-					statusText = w.wsSearchErr
-					statusCol = ui.Hex("#EF4444")
+					palette.RenderEmptyState(c,
+						i18n.T("尚未打开工作区文件夹", "No workspace folder open"),
+						i18n.T("请先通过「打开文件夹」载入笔记目录", "Use Open Folder to load a notes directory first"),
+						fs)
 				case w.wsSearchBusy:
-					statusText = i18n.T("正在并发扫描工作区文档…", "Scanning workspace documents…")
+					palette.RenderEmptyState(c, i18n.T("正在并发扫描工作区文档…", "Scanning workspace documents…"), "", fs)
 				case strings.TrimSpace(w.wsSearchQuery) == "":
-					statusText = i18n.T("输入关键词立即搜索，↑/↓ 切换结果，Enter 跳转至对应文件与行号", "Type to search · ↑/↓ to navigate · Enter to jump to match")
-				case len(w.wsSearchResults) == 0:
-					statusText = i18n.Tf("已扫描 %d 个文档，未找到匹配结果", "Scanned %d docs, no matches found", w.wsSearchFilesScanned)
+					palette.RenderEmptyState(c,
+						i18n.T("输入关键词开始跨文件全文搜索", "Type to search across workspace files"),
+						i18n.T("支持区分大小写、全词匹配与正则表达式", "Supports match case, whole word, and regex"),
+						fs)
+				case w.wsSearchErr != "":
+					palette.RenderEmptyState(c,
+						i18n.T("请检查正则表达式语法", "Check regular expression syntax"),
+						i18n.T("关闭 .* 开关可切换为纯文本检索", "Turn off .* to search plain text instead"),
+						fs)
 				default:
-					statusText = i18n.Tf("共找到 %d 处匹配（已扫描 %d 个文档）", "%d matches found (%d docs scanned)", len(w.wsSearchResults), w.wsSearchFilesScanned)
+					palette.RenderEmptyState(c,
+						i18n.Tf("已扫描 %d 个文档，未找到匹配结果", "Scanned %d docs, no matches found", w.wsSearchFilesScanned),
+						i18n.T("试试调整关键词或放宽大小写/全词限制", "Try another keyword or relax case/whole-word filters"),
+						fs)
 				}
-				ui.Text(c, statusText).FontSize(fs - 1.5).TextColor(statusCol).Grow(1).SingleLine()
-			})
-		})
-
-		// 结果列表
-		if len(w.wsSearchResults) > 0 {
-			if w.wsSearchSelected >= len(w.wsSearchResults) {
-				w.wsSearchSelected = 0
+				return
 			}
-			ui.Scroll(c.Key("ws-search-scroll")).TrackScroll(&w.wsSearchScroll).FillWidth().MaxHeight(430).
-				Padding(8, 10).Children(func() {
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					for i, item := range w.wsSearchResults {
+
+			shouldScroll := w.wsSearchScrollPending
+			w.wsSearchScrollPending = false
+			ui.Column(c).FillWidth().Gap(2).Children(func() {
+				flatIdx := 0
+				for gi, grp := range groups {
+					g := grp
+					palette.RenderSectionHeaderRow(c, gi == 0, func() {
+						ui.Icon(c, icons.FileText).FontSize(max(10, fs-1)).TextColor(t.Accent.Alpha(0.85)).Shrink(0)
+						ui.Text(c, g.RelPath).FontSize(max(10, fs-1.5)).Bold().TextColor(t.TextMuted).SingleLine().Grow(1)
+						ui.Text(c, fmt.Sprintf("%d", len(g.Items))).FontSize(max(9.5, fs-2)).TextColor(t.TextMuted.Alpha(0.75)).Shrink(0)
+					})
+					for _, item := range g.Items {
+						idx := flatIdx
+						flatIdx++
 						m := item
-						sel := i == w.wsSearchSelected
-						row := ui.Column(c.Key(fmt.Sprintf("ws-res-%d", i))).FillWidth().
-							Padding(7, 10).Gap(3).Radius(8)
-						if sel {
-							row.Background(t.Accent.Alpha(0.14)).Border(1, t.Accent.Alpha(0.32))
-						} else if row.Hovered() {
-							row.Background(t.Border.Alpha(0.24))
-						}
-						row.Children(func() {
-							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Icon(c, icons.FileText).FontSize(fs - 0.5).TextColor(t.Accent)
-								pathTxt := ui.Text(c, m.RelPath).FontSize(fs - 0.5).Bold().SingleLine().Grow(1)
-								if sel {
-									pathTxt.TextColor(t.Accent)
-								} else {
-									pathTxt.TextColor(t.Text)
-								}
-								ui.Text(c, i18n.Tf("第 %d 行", "Line %d", m.Line)).FontSize(fs - 1.5).
-									TextColor(t.TextMuted).Padding(1, 6).Radius(999).Background(t.Border.Alpha(0.28))
+						sel := idx == w.wsSearchSelected
+
+						_, clicked := palette.RenderSelectableRow(c, palette.RowOptions{
+							Key:           fmt.Sprintf("ws-res-%d", idx),
+							MatchKey:      wsHighlightMatch{},
+							Active:        sel,
+							GlassEffect:   cfg.GlassEffect,
+							ScrollPending: shouldScroll,
+							PaddingV:      5.5,
+							PaddingH:      9,
+							Gap:           9,
+						}, func() {
+							badgeBg, _ := palette.SubtlePillColors(t, cfg.GlassEffect)
+							ui.Text(c, fmt.Sprintf("L%d", m.Line)).
+								FontSize(max(9.5, fs-2)).Bold().TextColor(t.TextMuted).
+								Padding(1.5, 6).Radius(999).Background(badgeBg).SingleLine().Shrink(0)
+							ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+								renderHighlightedSnippet(c, m.LineText, m.MatchText, fs-0.5, t)
 							})
-							renderHighlightedSnippet(c, m.LineText, m.MatchText, fs-1, t)
 						})
-						if sel && w.wsSearchScrollPending {
-							row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
-							w.wsSearchScrollPending = false
-						}
-						if row.Clicked() {
+						if clicked && !w.wsSearchBusy {
 							w.jumpToWorkspaceMatch(m)
+							return
 						}
 					}
-				})
-			})
-		} else {
-			ui.Column(c).FillWidth().Height(110).Center().Padding(16).Children(func() {
-				hint := i18n.T("输入内容开始跨文件全文搜索", "Type to search across workspace files")
-				if strings.TrimSpace(w.wsSearchQuery) != "" && !w.wsSearchBusy && w.wsSearchErr == "" {
-					hint = i18n.T("未找到匹配条目，试试调整关键词或关闭大小写/全词限制", "No matches found. Try another keyword or relax case/whole-word filters.")
 				}
-				ui.Text(c, hint).FontSize(fs - 0.5).TextColor(t.TextMuted)
 			})
-		}
-	})
+		},
+	}); dismissed {
+		w.CloseWorkspaceSearch()
+	}
 }
 
 // renderHighlightedSnippet 在工作区搜索结果预览行中高亮命中的关键词片段。
@@ -2368,8 +2519,12 @@ func (w *WindowController) executeWikiLinkCompletion(tab *EditorTab, trig wikiLi
 	w.wikiSelected = 0
 }
 
+type wikiHighlightMatch struct {
+	tabID uint64
+}
+
 func (w *WindowController) renderWikiLinkMenuForTab(c *ui.Context, cfg config.Config, tab *EditorTab, viewW, viewH float32) {
-	if w.Palette.Open || w.Settings.Open || w.Finding || w.WorkspaceSearchOpen {
+	if w.Palette.Open || w.Settings.Open || w.Finding || w.WorkspaceSearchOpen || w.QuickFinderOpen {
 		return
 	}
 	trig, ok := detectActiveWikiLinkQuery(tab)
@@ -2400,77 +2555,95 @@ func (w *WindowController) renderWikiLinkMenuForTab(c *ui.Context, cfg config.Co
 		w.wikiSelected = len(items) - 1
 		w.wikiScrollPending = true
 	}
+	if c.Shortcut(0, ui.KeyEscape) {
+		w.wikiDismissedVer = tab.Editor.Buffer.Version()
+		w.wikiDismissedLine = trig.lineIdx
+		return
+	}
 
 	t := c.Theme()
 	fs := float32(cfg.UIFontSize)
 	if fs < 11 {
 		fs = 12
 	}
-	const menuW = float32(300)
-	estH := min(float32(280), float32(len(items)*32+34))
-	px, py := float32(28), float32(84)
-	if cr, ok := tab.Editor.Rect(tab.Editor.Cursor()); ok && cr.H > 0 {
-		px = max(12, cr.X)
-		py = cr.Y + cr.H + 6
-		if viewH > 0 && py+estH > viewH-8 {
-			flipped := cr.Y - estH - 6
-			if flipped >= 8 {
-				py = flipped
-			} else {
-				py = max(8, viewH-estH-8)
-			}
-		}
-	}
-	if viewW > 0 && px+menuW > viewW-8 {
-		px = max(8, viewW-menuW-8)
-	}
-	shadowCol := ui.RGBA(15, 23, 42, 0.16)
-	if t.Dark {
-		shadowCol = ui.RGBA(0, 0, 0, 0.55)
-	}
+	const menuW = float32(316)
+	const listMaxH = float32(248)
+	estH := min(listMaxH+70, float32(len(items)*30+70))
+	cr, hasCaret := tab.Editor.Rect(tab.Editor.Cursor())
+	px, py := palette.AnchorCaretMenu(cr, hasCaret, menuW, estH, viewW, viewH)
 
 	shouldScroll := w.wikiScrollPending
 	w.wikiScrollPending = false
+	var chosenCand *wikiLinkCandidate
 
-	ui.Column(c.Key("wikilink-menu")).Absolute().Left(px).Top(py).Width(menuW).Padding(5).Gap(2).
-		Radius(11).Background(t.Surface).Border(1, t.Border).Shadow(0, 10, 28, 0, shadowCol).
-		Transition(uianim.MicroPop()).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(3, 8).Gap(6).Children(func() {
-			ui.Icon(c, icons.Link).FontSize(fs - 1).TextColor(t.Accent)
-			ui.Text(c, i18n.T("插入双向链接 [[WikiLink]]", "Insert [[WikiLink]]")).FontSize(fs - 2).TextColor(t.TextMuted).Grow(1).SingleLine()
-			ui.Text(c, "Enter").FontSize(fs - 2.5).TextColor(t.TextMuted)
-		})
-		ui.Scroll(c.Key("wikilink-menu-scroll")).TrackScroll(&w.wikiScroll).FillWidth().MaxHeight(240).Children(func() {
+	palette.RenderInlineMenu(c, palette.InlineMenuOptions{
+		Key:           "wikilink-menu",
+		Left:          px,
+		Top:           py,
+		Width:         menuW,
+		ListMaxHeight: listMaxH,
+		GlassEffect:   cfg.GlassEffect,
+		Scroll:        &w.wikiScroll,
+		Header: func() {
+			linkCol := t.TextMuted
+			if trig.query != "" {
+				linkCol = t.Text
+			}
+			ui.Icon(c, icons.Link).FontSize(fs + 0.5).TextColor(linkCol).Shrink(0)
+			ui.Text(c, i18n.T("双向链接", "WikiLink")).FontSize(max(10, fs-1.5)).Bold().TextColor(t.TextMuted).SingleLine().Grow(1)
+			if trig.query != "" {
+				pBg, pBorder := palette.SubtlePillColors(t, cfg.GlassEffect)
+				ui.Text(c, "[["+trig.query).FontSize(max(9.5, fs-2.2)).Bold().TextColor(t.Accent).
+					Padding(1, 6).Radius(999).Background(pBg).Border(1, pBorder).SingleLine().Shrink(0)
+			}
+		},
+		RenderBody: func() {
 			ui.Column(c).FillWidth().Gap(2).Children(func() {
 				for i, it := range items {
 					cand := it
 					active := i == w.wikiSelected
-					row := ui.Row(c.Key(fmt.Sprintf("wl-item-%d", i))).FillWidth().Padding(5, 8).Gap(6).Radius(7).AlignItems(ui.Center)
-					if active {
-						row.Background(t.Accent.Alpha(0.16))
-					} else if row.Hovered() {
-						row.Background(t.Border.Alpha(0.30))
-					}
-					row.Children(func() {
-						ttl := ui.Text(c, cand.Name).FontSize(fs - 0.5).Bold().SingleLine()
+					_, clicked := palette.RenderSelectableRow(c, palette.RowOptions{
+						Key:           fmt.Sprintf("wl-item-%d-%s", i, cand.RelPath),
+						MatchKey:      wikiHighlightMatch{tabID: tab.ID},
+						Active:        active,
+						GlassEffect:   cfg.GlassEffect,
+						ScrollPending: shouldScroll,
+						PaddingV:      5.5,
+						PaddingH:      8,
+						Gap:           7,
+						Radius:        palette.InlineRowRadius,
+					}, func() {
+						iconCol := t.TextMuted
 						if active {
-							ttl.TextColor(t.Accent)
-						} else {
-							ttl.TextColor(t.Text)
+							iconCol = t.Text
 						}
-						ui.Text(c, cand.RelPath).FontSize(fs - 2).TextColor(t.TextMuted).SingleLine().Grow(1).TextAlign(ui.End)
+						ui.Icon(c, icons.FileText).FontSize(fs + 0.5).TextColor(iconCol).Shrink(0)
+						if spans := palette.BuildMatchHighlightSpans(cand.Name, trig.query, t.Text, t.Accent, t.Accent.Alpha(0.18)); len(spans) > 0 {
+							ui.RichText(c, spans...).FontSize(fs - 0.2).Bold().MaxWidth(185).SingleLine().Ellipsis("…").Shrink(0)
+						} else {
+							ui.Text(c, cand.Name).FontSize(fs - 0.2).Bold().TextColor(t.Text).MaxWidth(185).SingleLine().Ellipsis("…").Shrink(0)
+						}
+						ui.Text(c, cand.RelPath).FontSize(max(9.5, fs-2)).TextColor(t.TextMuted.Alpha(0.82)).
+							Grow(1).MinWidth(0).SingleLine().Ellipsis("…").TextAlign(ui.End)
 					})
-					if active && shouldScroll {
-						row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
-					}
-					if row.Clicked() {
-						w.executeWikiLinkCompletion(tab, trig, cand)
-						c.AnimationFrame()
+					if clicked && chosenCand == nil {
+						cCand := cand
+						chosenCand = &cCand
 					}
 				}
 			})
-		})
+		},
+		Hints: []palette.KeyHint{
+			{Keys: []palette.KeyCap{{Icon: icons.ArrowUp}, {Icon: icons.ArrowDown}}, Label: i18n.T("选择", "Move")},
+			{Keys: []palette.KeyCap{{Icon: icons.CornerDownLeft}, {Text: "Tab"}}, Label: i18n.T("插入", "Insert")},
+			{Keys: []palette.KeyCap{{Text: "Esc"}}},
+		},
+		FooterRight: i18n.Tf("%d 篇", "%d", len(items)),
 	})
+	if chosenCand != nil {
+		w.executeWikiLinkCompletion(tab, trig, *chosenCand)
+		c.AnimationFrame()
+	}
 }
 
 // renderFootnotePopupForTab 在点击 [^1] 上标后呈现悬浮注文预览卡片，支持一键跳转至脚注定义行。
@@ -2499,11 +2672,11 @@ func (w *WindowController) renderFootnotePopupForTab(c *ui.Context, cfg config.C
 		Transition(uianim.PopoverRise())
 	popup.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, fmt.Sprintf("[^%s]", tab.LiveUI.FootnotePopupID)).FontSize(fs - 1).Bold().
+			ui.Text(c, fmt.Sprintf("[^%s]", tab.LiveUI.FootnotePopupID)).FontSize(fs-1).Bold().
 				TextColor(t.Accent).Padding(1, 7).Radius(999).Background(t.Accent.Alpha(0.12))
 			ui.Text(c, i18n.T("脚注预览", "Footnote Preview")).FontSize(fs - 0.5).Bold().TextColor(t.Text).Grow(1)
 			if tab.LiveUI.FootnotePopupDefLine >= 0 {
-				if ui.Button(c.Key("fn-jump-def"), i18n.T("跳转定义", "Go to Definition")).KeepFocus().FontSize(fs - 1.5).
+				if ui.Button(c.Key("fn-jump-def"), i18n.T("跳转定义", "Go to Definition")).KeepFocus().FontSize(fs-1.5).
 					Padding(2, 8).Radius(6).Border(1, t.Border).Background(t.Background).TextColor(t.Accent).Clicked() {
 					line := tab.LiveUI.FootnotePopupDefLine
 					tab.LiveUI.FootnotePopupOpen = false

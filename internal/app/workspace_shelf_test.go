@@ -137,6 +137,22 @@ func TestMultiProjectWorkspaceReadmeViewReadingShelfAndQuickFinder(t *testing.T)
 	if _, item := cfgAfterD.FindReadingShelfItem(p1RootRM); item == nil {
 		t.Fatalf("expected Ctrl+D in QuickFinder to add %s to reading shelf", p1RootRM)
 	}
+
+	// 验证清空按钮可清空筛选词并恢复完整分组视图，且液态玻璃模式渲染稳定
+	if clearBtn, ok := tester.AccessByRole(ui.RoleButton, "清空搜索"); !ok {
+		t.Fatalf("expected clear search button visible inside QuickFinder when query is non-empty")
+	} else {
+		tester.ClickAt(clearBtn.Bounds.X+clearBtn.Bounds.W/2, clearBtn.Bounds.Y+clearBtn.Bounds.H/2)
+		tester.Frame()
+	}
+	if ctrl.qfQuery != "" || !tester.HasText("★ 阅读架") {
+		t.Fatalf("expected QuickFinder clear button to reset query and restore shelf section, got query=%q", ctrl.qfQuery)
+	}
+	ctrl.updateConfig(func(c *config.Config) { c.GlassEffect = true })
+	tester.Frame()
+	if !tester.HasText("★ 阅读架") {
+		t.Fatalf("expected QuickFinder to render cleanly with GlassEffect=true")
+	}
 	ctrl.CloseQuickFinder()
 	tester.Frame()
 

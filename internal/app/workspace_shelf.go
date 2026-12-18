@@ -15,6 +15,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/docstore"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
+	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/palette"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/sidebar"
@@ -1317,7 +1318,7 @@ func (w *WindowController) workspaceManagerStep() palette.Step {
 			if tab := w.activeTab(); tab != nil && tab.Host != nil {
 				if p := tab.Host.State().Path; p != "" && w.isExternalFileForLibrary(cfg, p) {
 					out = append(out, palette.Item{
-						ID: "lib-import-active", Category: i18n.T("文档库", "Library"), Title: i18n.T("将当前外部文件收入文档库", "Copy-Import Current File to Library"),
+						ID: "lib-import-active", Category: i18n.T("文档库", "Library"), Icon: icons.BenchoImport, Title: i18n.T("将当前外部文件收入文档库", "Copy-Import Current File to Library"),
 						Desc: i18n.T("保留原文件与全部批注，复制沉淀到当前文档库", "Keep original file and annotations while copying into active library"),
 						Run:  func() bool { w.ImportActiveFileToLibraryAsync(); return false },
 					})
@@ -1326,24 +1327,24 @@ func (w *WindowController) workspaceManagerStep() palette.Step {
 
 			out = append(out,
 				palette.Item{
-					ID: "lib-import-files", Category: i18n.T("导入", "Import"), Title: i18n.T("导入文件到当前文档库…", "Import Files to Current Library…"),
+					ID: "lib-import-files", Category: i18n.T("导入", "Import"), Icon: icons.BenchoImport, Title: i18n.T("导入文件到当前文档库…", "Import Files to Current Library…"),
 					Desc: i18n.T("选择外部 Markdown / PDF 复制导入文档库，自动带上图片与批注", "Copy external Markdown / PDF files with images & annotations into library"),
 					Run:  func() bool { w.ImportFilesDialog(""); return false },
 				},
 				palette.Item{
-					ID: "lib-import-folder", Category: i18n.T("导入", "Import"), Title: i18n.T("导入文件夹到当前文档库…", "Import Folder to Current Library…"),
+					ID: "lib-import-folder", Category: i18n.T("导入", "Import"), Icon: icons.BenchoImport, Title: i18n.T("导入文件夹到当前文档库…", "Import Folder to Current Library…"),
 					Desc: i18n.T("保留文件夹层级复制导入全部文档与批注", "Copy folder hierarchy of docs & annotations into library"),
 					Run:  func() bool { w.ImportFolderDialog(""); return false },
 				},
 				palette.Item{
-					ID: "lib-switch-dir", Category: i18n.T("文档库", "Library"), Title: i18n.T("切换 / 打开其他文档库文件夹…", "Switch / Open Other Library Folder…"),
+					ID: "lib-switch-dir", Category: i18n.T("文档库", "Library"), Icon: icons.FolderOpen, Title: i18n.T("切换 / 打开其他文档库文件夹…", "Switch / Open Other Library Folder…"),
 					Desc: i18n.T("指定本地目录作为单一统一文档库（Quiet 风格）", "Choose a local folder as your unified single-root library"),
 					Run:  func() bool { w.OpenOrCreateLibraryDialog(); return false },
 				},
 			)
 			if activeLib == "" || !sameFilePathClean(activeLib, defaultLib) {
 				out = append(out, palette.Item{
-					ID: "lib-init-default", Category: i18n.T("文档库", "Library"), Title: i18n.T("初始化 / 切换至默认文档库", "Initialize / Switch to Default Library"),
+					ID: "lib-init-default", Category: i18n.T("文档库", "Library"), Icon: icons.BenchoLibrary, Title: i18n.T("初始化 / 切换至默认文档库", "Initialize / Switch to Default Library"),
 					Desc: defaultLib,
 					Run:  func() bool { w.InitDefaultLibrary(); return false },
 				})
@@ -1357,7 +1358,7 @@ func (w *WindowController) workspaceManagerStep() palette.Step {
 					tag = i18n.T("当前", "Active")
 				}
 				out = append(out, palette.Item{
-					ID: fmt.Sprintf("lib-saved-%d", i), Category: i18n.T("已保存文档库", "Libraries"), Title: filepath.Base(l),
+					ID: fmt.Sprintf("lib-saved-%d", i), Category: i18n.T("已保存文档库", "Libraries"), Icon: icons.BenchoLibrary, Title: filepath.Base(l),
 					Desc: l, ValueText: tag,
 					Run: func() bool { w.SwitchLibrary(l); return false },
 				})
@@ -1380,7 +1381,7 @@ func (w *WindowController) workspaceManagerStep() palette.Step {
 					continue
 				}
 				out = append(out, palette.Item{
-					ID: fmt.Sprintf("lib-compat-rec-%d", i), Category: i18n.T("兼容文件夹", "Folders"),
+					ID: fmt.Sprintf("lib-compat-rec-%d", i), Category: i18n.T("兼容文件夹", "Folders"), Icon: icons.FolderOpen,
 					Title: i18n.Tf("作为文档库打开「%s」", "Open \"%s\" as Library", filepath.Base(d)),
 					Desc:  d,
 					Run:   func() bool { w.SwitchLibrary(d); return false },
@@ -1397,7 +1398,7 @@ func (w *WindowController) workspaceManagerStep() palette.Step {
 					tag = i18n.T("当前 · ", "Active · ") + tag
 				}
 				out = append(out, palette.Item{
-					ID: "ws-switch-" + item.ID, Category: i18n.T("旧版多项目", "Legacy Multi-Root"), Title: item.Name,
+					ID: "ws-switch-" + item.ID, Category: i18n.T("旧版多项目", "Legacy Multi-Root"), Icon: icons.Workspace, Title: item.Name,
 					Desc: strings.Join(names, " · "), ValueText: tag,
 					Keywords: item.Name + " " + strings.Join(names, " "),
 					Run:      func() bool { w.SwitchWorkspace(item.ID); return false },
@@ -1679,6 +1680,8 @@ func (w *WindowController) buildQuickFinderGroups(cfg config.Config) ([]qfGroup,
 	return []qfGroup{{Label: i18n.Tf("%d 个结果", "%d results", len(matched)), Items: matched}}, matched, projPrefix
 }
 
+type qfHighlightMatch struct{}
+
 func (w *WindowController) renderQuickFinderOverlay(c *ui.Context, cfg config.Config) {
 	if !w.QuickFinderOpen {
 		return
@@ -1688,33 +1691,19 @@ func (w *WindowController) renderQuickFinderOverlay(c *ui.Context, cfg config.Co
 	if fs < 11 {
 		fs = 12
 	}
-	shadowColor := ui.RGBA(15, 23, 42, 0.20)
-	if t.Dark {
-		shadowColor = ui.RGBA(0, 0, 0, 0.56)
-	}
 	starGold := ui.RGB(229, 169, 60)
 	readmeGreen := ui.RGB(47, 158, 99)
+	roots := w.activeWorkspaceRoots(cfg)
 
-	_, _ = uianim.Dialog(c, "qf-dialog", &w.QuickFinderOpen, ui.RGBA(15, 23, 42, 0.14), uianim.BackdropFast(), uianim.ModalDropDown(), func(modal, panel ui.Element) {
-		if panel.OverlayShortcut(ui.Cmd, ui.KeyP) || (ui.Cmd != ui.Ctrl && panel.OverlayShortcut(ui.Ctrl, ui.KeyP)) {
-			w.CloseQuickFinder()
-			return
-		}
-		if panel.OverlayShortcut(0, ui.KeyTab) {
-			w.qfOnlyReadme = !w.qfOnlyReadme
-			w.qfSelected = 0
-			w.qfScroll.Y = 0
-			w.qfScrollPending = true
-			c.AnimationFrame()
-		}
-
-		modal.Justify(ui.Start).AlignItems(ui.Center).Padding(46, 16, 0, 16).TransformOrigin(0.5, 0.12)
-		panel.Width(640).MaxHeight(540).Radius(13).
-			Background(t.Background).Border(1, t.Border).
-			Shadow(0, 18, 44, 0, shadowColor).Clip()
-
-		groups, flat, activeProjPrefix := w.buildQuickFinderGroups(cfg)
-
+	type qfSnap struct {
+		groups           []qfGroup
+		flat             []qfDocEntry
+		activeProjPrefix string
+		matchQuery       string
+	}
+	compute := func() qfSnap {
+		curCfg := w.currentConfig()
+		groups, flat, activeProjPrefix := w.buildQuickFinderGroups(curCfg)
 		if w.qfQuery != w.qfLastQuery {
 			w.qfSelected = 0
 			w.qfScroll.Y = 0
@@ -1728,164 +1717,187 @@ func (w *WindowController) renderQuickFinderOverlay(c *ui.Context, cfg config.Co
 		} else if w.qfSelected < 0 {
 			w.qfSelected = 0
 		}
+		return qfSnap{
+			groups:           groups,
+			flat:             flat,
+			activeProjPrefix: activeProjPrefix,
+			matchQuery:       removeAtProjectToken(w.qfQuery),
+		}
+	}
+	snap := compute()
 
-		// Ctrl+D 快速将当前选中结果加入 / 移出阅读架（不关闭浮层）
-		if len(flat) > 0 && (panel.OverlayShortcut(ui.Cmd, ui.KeyD) || (ui.Cmd != ui.Ctrl && panel.OverlayShortcut(ui.Ctrl, ui.KeyD))) {
-			sel := flat[w.qfSelected]
-			w.ToggleReadingShelf(sel.Path, sel.Title)
+	hints := []palette.KeyHint{
+		{Keys: []palette.KeyCap{{Icon: icons.ArrowUp}, {Icon: icons.ArrowDown}}, Label: i18n.T("导航", "Navigate")},
+		{Keys: []palette.KeyCap{{Icon: icons.CornerDownLeft}}, Label: i18n.T("打开", "Open")},
+		{Keys: []palette.KeyCap{{Text: "Ctrl+D"}}, Label: i18n.T("阅读架", "Shelf")},
+		{Keys: []palette.KeyCap{{Text: "Tab"}}, Label: "README"},
+	}
+
+	palette.RenderShell(c, palette.ShellOptions{
+		Key:           "qf-dialog",
+		Open:          &w.QuickFinderOpen,
+		GlassEffect:   cfg.GlassEffect,
+		Width:         620,
+		MaxHeight:     540,
+		ListMaxHeight: 356,
+		Query:         &w.qfQuery,
+		Placeholder:   i18n.T("跨项目查找文档，如：core readme · @项目名 限定项目 · 空格分词", "Search docs across projects, e.g. core readme · @project · space-separated"),
+		FocusInput:    &w.qfFocusNeeded,
+		Scroll:        &w.qfScroll,
+		Hints:         hints,
+		FooterRight:   i18n.Tf("%d 项", "%d items", len(snap.flat)),
+		OnKey: func(panel ui.Element) bool {
+			if panel.OverlayShortcut(ui.Cmd, ui.KeyP) || (ui.Cmd != ui.Ctrl && panel.OverlayShortcut(ui.Ctrl, ui.KeyP)) {
+				w.CloseQuickFinder()
+				return true
+			}
+			if panel.OverlayShortcut(0, ui.KeyTab) {
+				w.qfOnlyReadme = !w.qfOnlyReadme
+				w.qfSelected = 0
+				w.qfScroll.Y = 0
+				w.qfScrollPending = true
+				snap = compute()
+				c.AnimationFrame()
+			}
+			if len(snap.flat) > 0 && (panel.OverlayShortcut(ui.Cmd, ui.KeyD) || (ui.Cmd != ui.Ctrl && panel.OverlayShortcut(ui.Ctrl, ui.KeyD))) {
+				sel := snap.flat[w.qfSelected]
+				w.ToggleReadingShelf(sel.Path, sel.Title)
+				snap = compute()
+				c.AnimationFrame()
+			}
+			palette.HandleListKeys(c, len(snap.flat), &w.qfSelected, &w.qfScrollPending)
+			return false
+		},
+		OnQueryChanged: func() {
+			snap = compute()
 			c.AnimationFrame()
-		}
-
-		// 键盘上下导航
-		if len(flat) > 0 {
-			if c.Shortcut(0, ui.KeyDown) {
-				w.qfSelected = (w.qfSelected + 1) % len(flat)
-				w.qfScrollPending = true
-			}
-			if c.Shortcut(0, ui.KeyUp) {
-				w.qfSelected = (w.qfSelected - 1 + len(flat)) % len(flat)
-				w.qfScrollPending = true
-			}
-			if c.Shortcut(0, ui.KeyPageDown) {
-				w.qfSelected = min(len(flat)-1, w.qfSelected+8)
-				w.qfScrollPending = true
-			}
-			if c.Shortcut(0, ui.KeyPageUp) {
-				w.qfSelected = max(0, w.qfSelected-8)
-				w.qfScrollPending = true
-			}
-		}
-
-		// 1. 顶部搜索输入框
-		ui.Row(c).FillWidth().Padding(10, 14).Gap(8).AlignItems(ui.Center).
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			ui.Icon(c, icons.Search).FontSize(fs + 2).TextColor(t.TextMuted)
-			inp := ui.TextInput(c.Key("qf-input"), &w.qfQuery).
-				Placeholder(i18n.T("跨项目查找文档，如：core readme · @项目名 限定项目 · 空格分词", "Search docs across projects, e.g. core readme · @project · space-separated")).
-				FontSize(fs + 1).Border(0, ui.Transparent).Background(ui.Transparent).FocusRing(false).Grow(1).AutoFocus()
-			if w.qfFocusNeeded {
-				inp.Focus()
-				w.qfFocusNeeded = false
-			}
-			if inp.Submitted() && len(flat) > 0 {
-				target := flat[w.qfSelected]
+		},
+		OnQueryCleared: func() {
+			w.qfSelected = 0
+			w.qfScroll.Y = 0
+			w.qfScrollPending = true
+			snap = compute()
+			c.AnimationFrame()
+		},
+		OnSubmit: func() {
+			snap = compute()
+			if len(snap.flat) > 0 && w.qfSelected >= 0 && w.qfSelected < len(snap.flat) {
+				target := snap.flat[w.qfSelected]
 				w.CloseQuickFinder()
 				if err := w.OpenFileInPlace(target.Path); err != nil {
 					w.notify(i18n.T("打开文件失败", "Failed to open file"), err.Error(), "error")
 				}
-				return
 			}
-		})
-
-		// 2. 筛选芯片栏（仅 README / ★ 仅阅读架 / 各项目色标芯片）
-		roots := w.activeWorkspaceRoots(cfg)
-		ui.Row(c).FillWidth().Padding(7, 12).Gap(6).AlignItems(ui.Center).Wrap().
-			BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.75)).Children(func() {
-			renderChip := func(key, label string, active bool, dotCol *ui.Color, onClick func()) {
-				chip := ui.Row(c.Key(key)).Padding(2.5, 9).Gap(5).Radius(12).AlignItems(ui.Center).Cursor(ui.CursorPointer)
-				if active {
-					chip.Background(t.Accent.Alpha(0.14)).Border(1, t.Accent.Alpha(0.55))
-				} else if chip.Hovered() {
-					chip.Background(t.Border.Alpha(0.32)).Border(1, t.Border)
-				} else {
-					chip.Background(t.Surface).Border(1, t.Border.Alpha(0.85))
-				}
-				chip.Children(func() {
-					if dotCol != nil {
-						ui.Box(c).Size(6.5, 6.5).Radius(2).Background(*dotCol).Shrink(0)
-					}
-					txt := ui.Text(c, label).FontSize(fs - 1.2).SingleLine()
+		},
+		SubHeader: func() {
+			ui.Row(c).FillWidth().Padding(7, 12).Gap(6).AlignItems(ui.Center).Wrap().
+				BorderWidth(0, 0, 1, 0).BorderColor(palette.SeparatorColor(t, cfg.GlassEffect)).Children(func() {
+				renderChip := func(key, label string, active bool, dotCol *ui.Color, onClick func()) {
+					chip := ui.Row(c.Key(key)).KeepFocus().Padding(2.5, 9).Gap(5).Radius(999).
+						AlignItems(ui.Center).Cursor(ui.CursorPointer)
 					if active {
-						txt.Bold().TextColor(t.Accent)
+						chip.Background(t.Accent.Alpha(0.14)).Border(1, t.Accent.Alpha(0.55))
+					} else if chip.Hovered() {
+						chip.Background(palette.RowHoverColor(t, cfg.GlassEffect)).Border(1, palette.SeparatorColor(t, cfg.GlassEffect))
+					} else if cfg.GlassEffect {
+						chip.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
 					} else {
-						txt.TextColor(t.TextMuted)
+						chip.Background(t.Surface).Border(1, t.Border.Alpha(0.85))
 					}
-				})
-				if chip.Clicked() {
-					onClick()
-					w.qfSelected = 0
-					w.qfScroll.Y = 0
-					w.qfFocusNeeded = true
-					c.AnimationFrame()
-				}
-			}
-
-			renderChip("qf-chip-readme", i18n.T("仅 README", "README only"), w.qfOnlyReadme, nil, func() {
-				w.qfOnlyReadme = !w.qfOnlyReadme
-			})
-			renderChip("qf-chip-shelf", i18n.T("★ 仅阅读架", "★ Shelf only"), w.qfOnlyShelf, nil, func() {
-				w.qfOnlyShelf = !w.qfOnlyShelf
-			})
-
-			if len(roots) > 0 {
-				ui.Box(c).Width(1).Height(13).Background(t.Border).Margin(0, 2)
-				limit := min(len(roots), 6)
-				for i := 0; i < limit; i++ {
-					pName := filepath.Base(filepath.Clean(roots[i]))
-					pCol := sidebar.ProjectColor(i)
-					active := activeProjPrefix != "" && strings.HasPrefix(strings.ToLower(pName), activeProjPrefix)
-					pn := pName
-					renderChip(fmt.Sprintf("qf-chip-p-%d", i), pn, active, &pCol, func() {
-						// 切换 @项目名 前缀
-						cleaned := removeAtProjectToken(w.qfQuery)
+					chip.Children(func() {
+						if dotCol != nil {
+							ui.Box(c).Size(6.5, 6.5).Radius(2).Background(*dotCol).Shrink(0)
+						}
+						txt := ui.Text(c, label).FontSize(max(10, fs-1.2)).SingleLine()
 						if active {
-							w.qfQuery = cleaned
+							txt.Bold().TextColor(t.Accent)
 						} else {
-							w.qfQuery = strings.TrimSpace("@"+pn+" "+cleaned) + " "
+							txt.TextColor(t.TextMuted)
 						}
 					})
-				}
-			}
-		})
-
-		// 3. 结果列表
-		shouldScroll := w.qfScrollPending
-		w.qfScrollPending = false
-
-		ui.Scroll(c.Key("qf-scroll")).TrackScroll(&w.qfScroll).MaxHeight(350).FillWidth().Padding(4, 0, 6, 0).Children(func() {
-			if w.qfLoading && len(flat) == 0 {
-				ui.Column(c).FillWidth().Padding(28).Center().Children(func() {
-					ui.Text(c, i18n.T("正在索引工作区文档…", "Indexing workspace docs…")).FontSize(fs).TextColor(t.TextMuted)
-				})
-				return
-			}
-			if len(flat) == 0 {
-				ui.Column(c).FillWidth().Padding(28).Gap(6).Center().Children(func() {
-					msg := i18n.T("没有匹配的文档", "No matching documents")
-					if len(roots) == 0 && len(cfg.ReadingShelf) == 0 {
-						msg = i18n.T("尚未打开项目文件夹，可先添加项目到工作区", "No project folder open yet. Add a project to your workspace first.")
+					if chip.Clicked() {
+						onClick()
+						w.qfSelected = 0
+						w.qfScroll.Y = 0
+						w.qfFocusNeeded = true
+						snap = compute()
+						c.AnimationFrame()
 					}
-					ui.Text(c, msg).FontSize(fs).TextColor(t.TextMuted)
+				}
+
+				renderChip("qf-chip-readme", i18n.T("仅 README", "README only"), w.qfOnlyReadme, nil, func() {
+					w.qfOnlyReadme = !w.qfOnlyReadme
 				})
+				renderChip("qf-chip-shelf", i18n.T("★ 仅阅读架", "★ Shelf only"), w.qfOnlyShelf, nil, func() {
+					w.qfOnlyShelf = !w.qfOnlyShelf
+				})
+
+				if len(roots) > 0 {
+					ui.Box(c).Width(1).Height(13).Background(palette.SeparatorColor(t, cfg.GlassEffect)).Margin(0, 2)
+					limit := min(len(roots), 6)
+					for i := 0; i < limit; i++ {
+						pName := filepath.Base(filepath.Clean(roots[i]))
+						pCol := sidebar.ProjectColor(i)
+						active := snap.activeProjPrefix != "" && strings.HasPrefix(strings.ToLower(pName), snap.activeProjPrefix)
+						pn := pName
+						renderChip(fmt.Sprintf("qf-chip-p-%d", i), pn, active, &pCol, func() {
+							cleaned := removeAtProjectToken(w.qfQuery)
+							if active {
+								w.qfQuery = cleaned
+							} else {
+								w.qfQuery = strings.TrimSpace("@"+pn+" "+cleaned) + " "
+							}
+						})
+					}
+				}
+			})
+		},
+		RenderBody: func() {
+			if w.qfLoading && len(snap.flat) == 0 {
+				palette.RenderEmptyState(c, i18n.T("正在索引工作区文档…", "Indexing workspace docs…"), "", fs)
+				return
+			}
+			if len(snap.flat) == 0 {
+				msg := i18n.T("没有匹配的文档", "No matching documents")
+				if len(roots) == 0 && len(cfg.ReadingShelf) == 0 {
+					msg = i18n.T("尚未打开项目文件夹，可先添加项目到工作区", "No project folder open yet. Add a project to your workspace first.")
+				}
+				palette.RenderEmptyState(c, msg, "", fs)
 				return
 			}
 
-			ui.Column(c).FillWidth().Gap(1).Children(func() {
+			shouldScroll := w.qfScrollPending
+			w.qfScrollPending = false
+
+			ui.Column(c).FillWidth().Gap(2).Children(func() {
 				flatIdx := 0
-				for _, grp := range groups {
-					ui.Text(c, grp.Label).FontSize(fs - 1.8).Bold().TextColor(t.TextMuted.Alpha(0.8)).
-						Padding(7, 16, 3, 16)
+				for gi, grp := range snap.groups {
+					palette.RenderSectionHeader(c, grp.Label, fs, gi == 0)
 					for _, item := range grp.Items {
 						idx := flatIdx
 						flatIdx++
 						it := item
 						selected := idx == w.qfSelected
-
-						row := ui.Row(c.Key(fmt.Sprintf("qf-row-%d-%s", idx, it.Path))).
-							Margin(0, 6).Padding(6, 10).Gap(9).Radius(7).
-							AlignItems(ui.Center).Cursor(ui.CursorPointer)
-						if selected {
-							row.Background(t.Accent.Alpha(0.14))
-						} else if row.Hovered() {
-							row.Background(t.Border.Alpha(0.26))
-						}
-
 						var starClicked bool
-						row.Children(func() {
+
+						_, clicked := palette.RenderSelectableRow(c, palette.RowOptions{
+							Key:           fmt.Sprintf("qf-row-%d-%s", idx, it.Path),
+							MatchKey:      qfHighlightMatch{},
+							Active:        selected,
+							GlassEffect:   cfg.GlassEffect,
+							ScrollPending: shouldScroll,
+							PaddingV:      6,
+							PaddingH:      9,
+							Gap:           9,
+						}, func() {
 							if it.IsReadme {
-								ui.Icon(c, icons.BookOpen).FontSize(fs + 2).TextColor(readmeGreen)
+								ui.Icon(c, icons.BookOpen).FontSize(fs + 2).TextColor(readmeGreen).Shrink(0)
 							} else {
-								ui.Icon(c, icons.FileText).FontSize(fs + 1.5).TextColor(t.Accent.Alpha(0.85))
+								iconCol := t.TextMuted
+								if selected {
+									iconCol = t.Accent
+								}
+								ui.Icon(c, icons.FileText).FontSize(fs + 1.5).TextColor(iconCol).Shrink(0)
 							}
 
 							dispTitle := it.Title
@@ -1894,14 +1906,13 @@ func (w *WindowController) renderQuickFinderOverlay(c *ui.Context, cfg config.Co
 							}
 							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-									tt := ui.Text(c, dispTitle).FontSize(fs + 0.2).Bold().SingleLine()
-									if selected {
-										tt.TextColor(t.Accent)
+									if spans := palette.BuildMatchHighlightSpans(dispTitle, snap.matchQuery, t.Text, t.Accent, t.Accent.Alpha(0.18)); len(spans) > 0 {
+										ui.RichText(c, spans...).FontSize(fs + 0.2).Bold().SingleLine()
 									} else {
-										tt.TextColor(t.Text)
+										ui.Text(c, dispTitle).FontSize(fs + 0.2).Bold().TextColor(t.Text).SingleLine()
 									}
 									if it.Subtitle != "" {
-										ui.Text(c, it.Subtitle).FontSize(fs - 1.5).TextColor(t.TextMuted.Alpha(0.82)).SingleLine().Grow(1)
+										ui.Text(c, it.Subtitle).FontSize(max(10, fs-1.5)).TextColor(t.TextMuted.Alpha(0.82)).SingleLine().Grow(1)
 									} else {
 										ui.Box(c).Grow(1)
 									}
@@ -1912,15 +1923,15 @@ func (w *WindowController) renderQuickFinderOverlay(c *ui.Context, cfg config.Co
 										dotCol = sidebar.ProjectColor(it.ProjectIdx)
 									}
 									ui.Box(c).Size(6.5, 6.5).Radius(2).Background(dotCol).Shrink(0)
-									ui.Text(c, it.ProjectName+" / "+it.RelPath).FontSize(fs - 1.5).
+									ui.Text(c, it.ProjectName+" / "+it.RelPath).FontSize(max(10, fs-1.5)).
 										TextColor(t.TextMuted).SingleLine().Grow(1)
 								})
 							})
 
 							if selected && !it.OnShelf {
-								ui.Text(c, i18n.T("Ctrl+D 加入", "Ctrl+D Shelf")).FontSize(fs - 2).TextColor(t.TextMuted.Alpha(0.85)).Shrink(0)
+								palette.RenderKbd(c, "Ctrl+D", fs, cfg.GlassEffect)
 							}
-							starBtn := ui.Button(c.Key(fmt.Sprintf("qf-star-%d-%s", idx, it.Path)), "").
+							starBtn := ui.Button(c.Key(fmt.Sprintf("qf-star-%d-%s", idx, it.Path)), "").KeepFocus().
 								Label(func() string {
 									if it.OnShelf {
 										return i18n.T("移出阅读架 (Ctrl+D)", "Remove from Reading Shelf (Ctrl+D)")
@@ -1948,15 +1959,13 @@ func (w *WindowController) renderQuickFinderOverlay(c *ui.Context, cfg config.Co
 							}
 						})
 
-						if selected && shouldScroll {
-							row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
-						}
 						if starClicked {
 							w.ToggleReadingShelf(it.Path, it.Title)
+							snap = compute()
 							c.AnimationFrame()
 							continue
 						}
-						if row.Clicked() {
+						if clicked {
 							w.CloseQuickFinder()
 							if err := w.OpenFileInPlace(it.Path); err != nil {
 								w.notify(i18n.T("打开文件失败", "Failed to open file"), err.Error(), "error")
@@ -1966,15 +1975,7 @@ func (w *WindowController) renderQuickFinderOverlay(c *ui.Context, cfg config.Co
 					}
 				}
 			})
-		})
-
-		// 4. 底部快捷键说明条
-		ui.Row(c).FillWidth().Padding(6, 14).Gap(12).AlignItems(ui.Center).
-			Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, i18n.T("↑↓ 选择 · Enter 打开 · Ctrl+D 加入/移出阅读架 · Tab 仅 README · Esc 关闭", "↑↓ Navigate · Enter Open · Ctrl+D Shelf · Tab README only · Esc Close")).
-				FontSize(fs - 1.5).TextColor(t.TextMuted).Grow(1)
-			ui.Text(c, i18n.Tf("%d 项", "%d items", len(flat))).FontSize(fs - 1.5).TextColor(t.TextMuted)
-		})
+		},
 	})
 }
 
@@ -2027,11 +2028,11 @@ func (w *WindowController) renderResumeReadingBanner(c *ui.Context, cfg config.C
 			Background(t.Background).Border(1, t.Border).Shadow(0, 8, 22, 0, shadowColor).Children(func() {
 			ui.Icon(c, icons.BookOpen).FontSize(fs + 1).TextColor(t.Accent)
 			ui.Text(c, msg).FontSize(fs - 0.5).Bold().TextColor(t.Text)
-			if ui.PrimaryButton(c.Key("resume-go"), i18n.T("继续阅读", "Resume")).FontSize(fs - 1).Padding(3, 10).Radius(6).Clicked() {
+			if ui.PrimaryButton(c.Key("resume-go"), i18n.T("继续阅读", "Resume")).FontSize(fs-1).Padding(3, 10).Radius(6).Clicked() {
 				w.ApplyResumeReading()
 				c.AnimationFrame()
 			}
-			dismissBtn := ui.Button(c.Key("resume-dismiss"), i18n.T("从头看", "Start Over")).FontSize(fs - 1).Padding(3, 8).Radius(6).
+			dismissBtn := ui.Button(c.Key("resume-dismiss"), i18n.T("从头看", "Start Over")).FontSize(fs-1).Padding(3, 8).Radius(6).
 				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
 			if dismissBtn.Hovered() {
 				dismissBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
