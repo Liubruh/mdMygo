@@ -977,10 +977,10 @@ func (w *WindowController) View(c *ui.Context) {
 				if sbSplitter.DoubleClicked() {
 					w.sidebarDragActive = false
 					w.sidebarDragAccum = 0
-					w.sidebarWidthLive = 264
+					w.sidebarWidthLive = 244
 					if w.Store != nil {
 						_ = w.Store.Update(func(x *config.Config) {
-							x.SidebarWidth = 264
+							x.SidebarWidth = 244
 						})
 					}
 				} else if held {

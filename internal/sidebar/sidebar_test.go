@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Liubruh/mdMygo/internal/config"
+	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/workspace"
 	"github.com/egoist/mygo/ui"
 )
@@ -157,6 +159,10 @@ func TestInlineRenameCancelButtonEscAndSubmit(t *testing.T) {
 }
 
 func TestSidebarTabAndFileViewTransitions(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(config.LangZH))
+	defer i18n.Set(string(prevLang))
+
 	tmpDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(tmpDir, "README.md"), []byte("# Title\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -245,51 +251,192 @@ func TestSidebarActiveTabLabelVisibleOverPill(t *testing.T) {
 	}
 }
 
-func TestReadingShelfCenteredAndMiddleTruncated(t *testing.T) {
-	dir := t.TempDir()
-	pdfPath := filepath.Join(dir, "MEDI-SOL：用于估计入睡潜伏期的可解释分布动力学模型与多模态实验分析.pdf")
-	_ = os.WriteFile(pdfPath, []byte("%PDF-1.4\n"), 0o644)
+func TestBoardUITreeViewAndMinimalHeader(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(config.LangZH))
+	defer i18n.Set(string(prevLang))
+
+	libDir := filepath.Join(t.TempDir(), "mdMygo Library")
+	subDir := filepath.Join(libDir, "论文复现")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rootDoc := filepath.Join(libDir, "notes.md")
+	childDoc := filepath.Join(subDir, "paper.md")
+	if err := os.WriteFile(rootDoc, []byte("# Notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(childDoc, []byte("# Paper\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	st := New()
+	if err := st.LoadFolder(libDir); err != nil {
+		t.Fatal(err)
+	}
+	st.TreeOutline.Open.Add(subDir)
+	entries, listErr := workspace.ListDir(subDir)
+	st.ApplyDirEntries(subDir, entries, listErr)
+
+	activeTab := config.SidebarFiles
 	const sbW = float32(280)
+	glass := false
+	draft := "a"
+	needFocus := true
+	roots := []string{libDir}
+	openedWorkspaces := false
 	tester := ui.NewTester(func(c *ui.Context) {
-		st.View(c, Props{
-			ActiveTab:      config.SidebarFiles,
-			WorkspaceRoots: []string{dir},
-			FileViewMode:   config.FileViewDocs,
-			GlassMode:      true,
-			ReadingShelf: []config.ReadingShelfItem{
-				{
-					Path:     pdfPath,
-					Title:    "MEDI-SOL：用于估计入睡潜伏期的可解释分布动力学模型（中文翻译）-annotated",
-					Group:    config.ShelfGroupReading,
-					Progress: 40,
-				},
-			},
+		ui.Column(c).Fill().Children(func() {
+			ui.Box(c).FillWidth().Height(480).Children(func() {
+				st.View(c, Props{
+					ActiveTab:      activeTab,
+					WorkspaceName:  "mdMygo Library",
+					WorkspaceRoots: roots,
+					GlassMode:      glass,
+					OnChangeTab: func(tab config.SidebarTab) {
+						activeTab = tab
+					},
+					OnOpenFolder: func() {},
+					OnOpenWorkspaces: func() {
+						openedWorkspaces = true
+					},
+					OnAddProjectFolder: func() {},
+					OnImportFiles:      func(string) {},
+					OnRefreshDir:       func() {},
+				})
+			})
+			in := ui.TextInput(c.Key("focus-sentinel"), &draft).FillWidth().Height(32)
+			if needFocus {
+				in.Focus()
+				needFocus = false
+			}
 		})
-	}, int(sbW), 480)
+	}, int(sbW), 560)
 	tester.Frame()
 
-	// 验证阅读架卡片内标题与右侧进度对称居中，且长标题在布局宽度内被单行截断（TruncateMiddle）
-	titleRect, ok := tester.Find("MEDI-SOL：用于估计入睡潜伏期的可解释分布动力学模型（中文翻译）-annotated")
-	if !ok || titleRect.W <= 0 {
-		t.Fatalf("expected shelf title rect, ok=%v rect=%+v", ok, titleRect)
+	// Compact Claude-Code top tabs: small height & width, not full-width.
+	outlineTab, okO := tester.AccessByRole(ui.RoleTab, "大纲")
+	filesTab, okF := tester.AccessByRole(ui.RoleTab, "文件")
+	if !okO || !okF {
+		t.Fatalf("expected compact 大纲 and 文件 RoleTabs")
 	}
-	pctRect, ok := tester.Find("40%")
-	if !ok || pctRect.W <= 0 {
-		t.Fatalf("expected shelf pct rect, ok=%v rect=%+v", ok, pctRect)
+	if outlineTab.Bounds.H <= 0 || outlineTab.Bounds.H > 24 || outlineTab.Bounds.W >= 80 {
+		t.Fatalf("expected compact 大纲 tab bounds (H<=24, W<80), got %+v", outlineTab.Bounds)
 	}
-	if titleRect.X+titleRect.W > pctRect.X {
-		t.Fatalf("expected middle-truncated title to fit before pct badge, title=%+v pct=%+v", titleRect, pctRect)
+	if filesTab.Bounds.H <= 0 || filesTab.Bounds.H > 24 || filesTab.Bounds.W >= 80 {
+		t.Fatalf("expected compact 文件 tab bounds (H<=24, W<80), got %+v", filesTab.Bounds)
 	}
-	leftMargin := titleRect.X
-	rightMargin := sbW - (pctRect.X + pctRect.W)
-	if math.Abs(float64(leftMargin-rightMargin)) > 1.5 {
-		t.Fatalf("expected Reading Shelf card horizontally centered, left=%v right=%v title=%+v pct=%+v", leftMargin, rightMargin, titleRect, pctRect)
+
+	// Clean Quiet parent header at rest: shows parent folder name, no Reading Shelf or permanent 5-icon toolbar.
+	if tester.HasText("阅读架") {
+		t.Fatalf("expected 阅读架 removed, got texts=%v", tester.Texts())
+	}
+	if !tester.HasText("mdMygo Library") {
+		t.Fatalf("expected parent folder name 'mdMygo Library' in Quiet header, got texts=%v", tester.Texts())
+	}
+	for _, hidden := range []string{"新建 Markdown 文件", "新建文件夹", "导入文件到文档库", "刷新文档库", "折叠全部文件夹", "更多操作", "新建"} {
+		if _, ok := tester.Access(hidden); ok {
+			t.Fatalf("expected %q hidden at rest (Quiet hover-only controls), got access", hidden)
+		}
+	}
+
+	libInfo, okLib := tester.Access("文档库")
+	if !okLib || libInfo.Bounds.H <= 0 || libInfo.Bounds.X+libInfo.Bounds.W > sbW {
+		t.Fatalf("expected accessible parent folder button 文档库 within sidebar width, ok=%v info=%+v", okLib, libInfo)
+	}
+
+	// Hovering parent folder header reveals ONLY 2 circular buttons: 更多操作 (...) and 新建 (+).
+	tester.Move(libInfo.Bounds.X+20, libInfo.Bounds.Y+libInfo.Bounds.H*0.5)
+	tester.Frame()
+	moreInfo, okM := tester.Access("更多操作")
+	newInfo, okN := tester.Access("新建")
+	if !okM || !okN || moreInfo.Bounds.H <= 0 || newInfo.Bounds.H <= 0 {
+		t.Fatalf("expected 更多操作 and 新建 revealed on hover, more=%v/%+v new=%v/%+v", okM, moreInfo, okN, newInfo)
+	}
+	if math.Abs(float64((moreInfo.Bounds.Y+moreInfo.Bounds.H*0.5)-(newInfo.Bounds.Y+newInfo.Bounds.H*0.5))) > 3 {
+		t.Fatalf("expected hover buttons aligned on header row, more=%+v new=%+v", moreInfo.Bounds, newInfo.Bounds)
+	}
+
+	// Clicking 新建 opens BoardUI Dropdown with New + Import sections.
+	tester.ClickAt(newInfo.Bounds.X+newInfo.Bounds.W*0.5, newInfo.Bounds.Y+newInfo.Bounds.H*0.5)
+	tester.Frame()
+	for _, label := range []string{"Markdown 文档", "文件夹", "导入文件…"} {
+		if !tester.HasText(label) {
+			t.Fatalf("expected BoardUI new/import dropdown item %q, texts=%v", label, tester.Texts())
+		}
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+
+	// Clicking parent folder name opens parent-folder switcher BoardUI Dropdown.
+	tester.ClickAt(libInfo.Bounds.X+20, libInfo.Bounds.Y+libInfo.Bounds.H*0.5)
+	tester.Frame()
+	if !tester.HasText("设置 / 切换父文件夹…") {
+		t.Fatalf("expected parent folder switcher dropdown item, texts=%v", tester.Texts())
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+
+	// BoardUI indentation: nested child row text is indented right of root folder, and root leaf aligns with root folder.
+	parentR, okP := tester.Find("论文复现")
+	childR, okC := tester.Find("paper.md")
+	rootR, okR := tester.Find("notes.md")
+	if !okP || !okC || !okR {
+		t.Fatalf("expected 论文复现, paper.md, notes.md visible, texts=%v", tester.Texts())
+	}
+	if childR.X <= parentR.X {
+		t.Fatalf("expected child paper.md indented right of 论文复现, parent=%+v child=%+v", parentR, childR)
+	}
+	if math.Abs(float64(rootR.X-parentR.X)) > 2 {
+		t.Fatalf("expected root file aligned with root folder text (single 18px icon slot), root=%+v folder=%+v", rootR, parentR)
+	}
+
+	// Hovering a subfolder reveals its own 更多操作 and 新建 buttons.
+	tester.Move(parentR.X+20, parentR.Y+parentR.H*0.5)
+	tester.Frame()
+	if _, ok := tester.Access("新建"); !ok {
+		t.Fatalf("expected subfolder hover 新建 button revealed")
+	}
+
+	// Glass mode renders cleanly with no out-of-bounds controls.
+	glass = true
+	tester.Frame()
+	if !tester.HasText("paper.md") {
+		t.Fatalf("expected paper.md rendered in GlassMode")
+	}
+
+	// Clicking compact tab uses KeepFocus and lets typing continue without re-focusing.
+	tester.ClickAt(outlineTab.Bounds.X+outlineTab.Bounds.W*0.5, outlineTab.Bounds.Y+outlineTab.Bounds.H*0.5)
+	tester.Frame()
+	if activeTab != config.SidebarOutline {
+		t.Fatalf("expected clicking compact 大纲 tab to switch activeTab, got %v", activeTab)
+	}
+	tester.Type("b")
+	tester.Frame()
+	if draft != "ab" {
+		t.Fatalf("expected KeepFocus typing to append 'b' into sentinel input, got %q", draft)
+	}
+
+	// Empty state still offers switching to saved libraries/workspaces.
+	st = New()
+	activeTab = config.SidebarFiles
+	roots = nil
+	tester.Frame()
+	tester.Advance(300 * time.Millisecond)
+	tester.Frame()
+	if err := tester.Click("切换 / 管理文档库…"); err != nil {
+		t.Fatalf("expected empty-state workspace switcher button: %v (texts=%v)", err, tester.Texts())
+	}
+	if !openedWorkspaces {
+		t.Fatalf("expected OnOpenWorkspaces called from empty state")
 	}
 }
 
 func TestProjectsToggleAllCollapseExpandAndPersistence(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(config.LangZH))
+	defer i18n.Set(string(prevLang))
+
 	p1 := filepath.Join(t.TempDir(), "alpha")
 	p2 := filepath.Join(t.TempDir(), "beta")
 	_ = os.MkdirAll(p1, 0o755)
@@ -309,7 +456,17 @@ func TestProjectsToggleAllCollapseExpandAndPersistence(t *testing.T) {
 	}, 280, 480)
 	tester.Frame()
 
-	// 1. 点击 PROJECTS 旁的一键折叠按钮，应折叠全部项目并持久化状态
+	// 1. 悬停工作区标题行露出「更多操作」，点击打开 BoardUI Dropdown 后点击「全部折叠项目」
+	wsInfo, okWs := tester.Access("工作区")
+	if !okWs {
+		t.Fatalf("expected 工作区 switcher in multi-project mode, texts=%v", tester.Texts())
+	}
+	tester.Move(wsInfo.Bounds.X+20, wsInfo.Bounds.Y+wsInfo.Bounds.H*0.5)
+	tester.Frame()
+	if err := tester.Click("更多操作"); err != nil {
+		t.Fatalf("click 更多操作 failed: %v", err)
+	}
+	tester.Frame()
 	if err := tester.Click("全部折叠项目"); err != nil {
 		t.Fatalf("click 全部折叠项目 failed: %v", err)
 	}
@@ -321,7 +478,13 @@ func TestProjectsToggleAllCollapseExpandAndPersistence(t *testing.T) {
 		t.Fatalf("expected 2 collapsed project paths persisted, got %+v", persisted)
 	}
 
-	// 2. 按钮应切换为「全部展开项目」，再次点击一键展开全部项目并清空折叠记录
+	// 2. 再次打开「更多操作」下拉菜单，应切换为「全部展开项目」，点击一键展开全部项目
+	tester.Move(wsInfo.Bounds.X+20, wsInfo.Bounds.Y+wsInfo.Bounds.H*0.5)
+	tester.Frame()
+	if err := tester.Click("更多操作"); err != nil {
+		t.Fatalf("click 更多操作 (2) failed: %v", err)
+	}
+	tester.Frame()
 	if err := tester.Click("全部展开项目"); err != nil {
 		t.Fatalf("click 全部展开项目 failed: %v", err)
 	}
@@ -342,6 +505,10 @@ func TestProjectsToggleAllCollapseExpandAndPersistence(t *testing.T) {
 }
 
 func TestSidebarIconFirstBenchoBars(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(config.LangZH))
+	defer i18n.Set(string(prevLang))
+
 	tmpDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(tmpDir, "README.md"), []byte("# Title\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -441,25 +608,47 @@ func TestSidebarIconFirstBenchoBars(t *testing.T) {
 	if !tester.HasText("README.md") {
 		t.Fatalf("expected unified file tree to render README.md")
 	}
-	if !tester.HasText("文档库") || tester.HasText("项目") {
-		t.Fatalf("expected single-library header '文档库' without multi-project wrapper, got texts=%v", tester.Texts())
+	if tester.HasText("项目") || tester.HasText("阅读架") {
+		t.Fatalf("expected no 项目/阅读架 labels in sidebar, got texts=%v", tester.Texts())
 	}
-	if err := tester.Click("导入文件到文档库"); err != nil {
-		t.Fatalf("expected Import icon button: %v", err)
+	libInfo, ok := tester.Access("文档库")
+	if !ok || libInfo.Bounds.H <= 0 {
+		t.Fatalf("expected accessible 文档库 parent folder button, ok=%v info=%+v", ok, libInfo)
 	}
+	tester.Move(libInfo.Bounds.X+20, libInfo.Bounds.Y+libInfo.Bounds.H*0.5)
+	tester.Frame()
+	if err := tester.Click("新建"); err != nil {
+		t.Fatalf("expected hover 新建 button: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("导入文件…"); err != nil {
+		t.Fatalf("expected 导入文件… inside BoardUI New dropdown: %v", err)
+	}
+	tester.Frame()
 	if !imported {
-		t.Fatalf("expected OnImportFiles invoked after clicking Import")
+		t.Fatalf("expected OnImportFiles invoked after clicking 导入文件…")
 	}
+	tester.Move(libInfo.Bounds.X+20, libInfo.Bounds.Y+libInfo.Bounds.H*0.5)
+	tester.Frame()
+	if err := tester.Click("更多操作"); err != nil {
+		t.Fatalf("expected hover 更多操作 button: %v", err)
+	}
+	tester.Frame()
 	if err := tester.Click("刷新文档库"); err != nil {
-		t.Fatalf("expected Refresh icon button inside Library header: %v", err)
+		t.Fatalf("expected 刷新文档库 inside BoardUI More dropdown: %v", err)
 	}
+	tester.Frame()
 	if !refreshed {
-		t.Fatalf("expected OnRefreshDir invoked after clicking Refresh")
+		t.Fatalf("expected OnRefreshDir invoked after clicking 刷新文档库")
 	}
 	_ = viewMode
 }
 
 func TestLibraryDragDropIntoAndOutOfFolder(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(config.LangZH))
+	defer i18n.Set(string(prevLang))
+
 	libRoot := t.TempDir()
 	subDir := filepath.Join(libRoot, "论文复现")
 	nestedDir := filepath.Join(subDir, "子目录")
@@ -538,16 +727,19 @@ func TestLibraryDragDropIntoAndOutOfFolder(t *testing.T) {
 		t.Fatalf("expected drag drop into folder to call OnMovePath(%q, %q), got %+v", rootDoc, subDir, moved)
 	}
 
-	// 展开文件夹并实际同步磁盘索引，再拖出文件到 "文档库" 标题（根目录目标）
+	// 展开文件夹并实际同步磁盘索引，再拖出文件到 icon-only 文档库 按钮（根目录目标）
 	st.TreeOutline.Open.Add(subDir)
 	entries, listErr := workspace.ListDir(subDir)
 	st.ApplyDirEntries(subDir, entries, listErr)
 	tester.Frame()
+	tester.Advance(250 * time.Millisecond)
+	tester.Frame()
 	inR, okIn := tester.Find("MEDi-SOL.md")
-	hdrR, okH := tester.Find("文档库")
+	hdrInfo, okH := tester.Access("文档库")
 	if !okIn || !okH {
-		t.Fatalf("expected expanded child MEDi-SOL.md and 文档库 header, texts=%v", tester.Texts())
+		t.Fatalf("expected expanded child MEDi-SOL.md and 文档库 icon switcher, okIn=%v okH=%v texts=%v", okIn, okH, tester.Texts())
 	}
+	hdrR := hdrInfo.Bounds
 	// 先拖到同文件夹内的文件夹行或子目录体测试（应拖回 libRoot）
 	ix, iy := inR.X+inR.W*0.5, inR.Y+inR.H*0.5
 	hx, hy := hdrR.X+hdrR.W*0.5, hdrR.Y+hdrR.H*0.5

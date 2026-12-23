@@ -17,6 +17,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/livepreview"
 	"github.com/Liubruh/mdMygo/internal/notepopover"
 	"github.com/Liubruh/mdMygo/internal/search"
+	"github.com/Liubruh/mdMygo/internal/sidebar"
 	"github.com/Liubruh/mdMygo/internal/themes"
 	"github.com/Liubruh/mdMygo/internal/uianim"
 
@@ -49,58 +50,36 @@ func (w *WindowController) resolveRightDrawerDir() (isBacklinks bool, curTab str
 
 func renderRightDrawerMainTabs(
 	c *ui.Context, keyPrefix string, _ float32, glass bool,
-	line, hoverBg, pillTrackBg, activePillShadow ui.Color,
+	_, _, _, _ ui.Color,
 	notesCount, backlinksCount int, isBacklinks bool, onSelect func(tab string),
 ) {
-	t := c.Theme()
-	ui.Box(c.Key(keyPrefix+"-seg-track")).Height(26).Shrink(0).Radius(8).
-		Background(pillTrackBg).Border(1, line).Children(func() {
-		ui.Row(c.Key(keyPrefix + "-seg-tabs")).Padding(2).Gap(2).AlignItems(ui.Center).ZIndex(1).Children(func() {
-			renderTab := func(tabID, label, tip string, ic *ui.SVG, count int, active bool) {
-				tab := ui.Row(c.Key(keyPrefix+"-main-tab-"+tabID)).Height(20).MinWidth(32).Padding(0, 7).Gap(3).Radius(6).
-					Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-					KeepFocus().Shrink(0).
-					Role(ui.RoleTab).Label(label).Tooltip(tip).
-					Background(ui.Transparent).Transition(uianim.ColorFade())
-				if !active && tab.Hovered() {
-					tab.Background(hoverBg)
+	sidebar.RenderCompactTabTrack(c, keyPrefix, annTabMatchKey{}, glass, []sidebar.CompactTab{
+		{
+			ID:      "notes",
+			Label:   i18n.T("批注", "Notes"),
+			Tooltip: i18n.Tf("批注 (%d)", "Notes (%d)", notesCount),
+			Icon:    icons.BenchoMessage,
+			Count:   notesCount,
+			Active:  !isBacklinks,
+			OnClick: func() {
+				if onSelect != nil {
+					onSelect("notes")
 				}
-				tab.Children(func() {
-					if active {
-						pill := ui.Box(c.Key(keyPrefix + "-tab-bar-" + tabID)).Absolute().Fill().ZIndex(-1).PassThrough().
-							Transition(uianim.SlidingPill(annTabMatchKey{}))
-						if glass {
-							liquidglass.ApplyActivePill(pill, t.Dark, 6)
-						} else {
-							pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
-								Shadow(0, 1, 3, 0, activePillShadow)
-						}
-					}
-					icCol := t.TextMuted.Alpha(0.82)
-					if active {
-						icCol = t.Accent
-					} else if tab.Hovered() {
-						icCol = t.Text
-					}
-					ui.Icon(c, ic).FontSize(13.5).TextColor(icCol)
-					if count > 0 {
-						cntBg := t.Border.Alpha(0.45)
-						cntCol := t.TextMuted
-						if active {
-							cntBg = t.Accent.Alpha(0.14)
-							cntCol = t.Accent
-						}
-						ui.Text(c, fmt.Sprintf("%d", count)).FontSize(10).Bold().TextColor(cntCol).
-							Padding(0, 4).Radius(999).Background(cntBg)
-					}
-				})
-				if tab.Clicked() && onSelect != nil {
-					onSelect(tabID)
+			},
+		},
+		{
+			ID:      "backlinks",
+			Label:   i18n.T("反向链接", "Backlinks"),
+			Tooltip: i18n.Tf("反向链接 (%d)", "Backlinks (%d)", backlinksCount),
+			Icon:    icons.BenchoLink,
+			Count:   backlinksCount,
+			Active:  isBacklinks,
+			OnClick: func() {
+				if onSelect != nil {
+					onSelect("backlinks")
 				}
-			}
-			renderTab("notes", i18n.T("批注", "Notes"), i18n.Tf("批注 (%d)", "Notes (%d)", notesCount), icons.BenchoMessage, notesCount, !isBacklinks)
-			renderTab("backlinks", i18n.T("反向链接", "Backlinks"), i18n.Tf("反向链接 (%d)", "Backlinks (%d)", backlinksCount), icons.BenchoLink, backlinksCount, isBacklinks)
-		})
+			},
+		},
 	})
 }
 

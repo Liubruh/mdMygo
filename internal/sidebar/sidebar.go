@@ -28,11 +28,83 @@ type DraggedFile struct {
 	IsDir bool
 }
 
-type shelfDragPayload interface {
-	shelfDragMarker()
+// CompactTab defines a single icon tab inside RenderCompactTabTrack.
+type CompactTab struct {
+	ID      string
+	Label   string
+	Tooltip string
+	Icon    *ui.SVG
+	Count   int
+	Active  bool
+	OnClick func()
 }
 
-func (DraggedFile) shelfDragMarker() {}
+// RenderCompactTabTrack renders a compact Claude-Code-style icon segmented pill bar.
+func RenderCompactTabTrack(c *ui.Context, keyPrefix string, matchKey any, glass bool, tabs []CompactTab) {
+	t := c.Theme()
+	line := t.Border
+	hoverBg := t.Border.Alpha(0.32)
+	pillTrackBg := t.Border.Alpha(0.38)
+	activePillShadow := ui.RGBA(15, 23, 42, 0.08)
+	if t.Dark {
+		hoverBg = ui.RGBA(255, 255, 255, 0.06)
+		pillTrackBg = t.Background.Alpha(0.55)
+		activePillShadow = ui.RGBA(0, 0, 0, 0.35)
+	}
+	if glass {
+		line = liquidglass.HairlineBorder(t.Dark)
+		pillTrackBg = liquidglass.FillSubtle(t.Dark)
+	}
+
+	ui.Box(c.Key(keyPrefix+"-seg-track")).Height(26).Shrink(0).Radius(8).
+		Background(pillTrackBg).Border(1, line).Children(func() {
+		ui.Row(c.Key(keyPrefix + "-seg-tabs")).Padding(2).Gap(2).AlignItems(ui.Center).ZIndex(1).Children(func() {
+			for _, tb := range tabs {
+				item := tb
+				tab := ui.Row(c.Key(keyPrefix+"-main-tab-"+item.ID)).Height(20).MinWidth(32).Padding(0, 7).Gap(3).Radius(6).
+					Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+					KeepFocus().Shrink(0).
+					Role(ui.RoleTab).Label(item.Label).Tooltip(item.Tooltip).
+					Background(ui.Transparent).Transition(uianim.ColorFade())
+				if !item.Active && tab.Hovered() {
+					tab.Background(hoverBg)
+				}
+				tab.Children(func() {
+					if item.Active {
+						pill := ui.Box(c.Key(keyPrefix + "-tab-bar-" + item.ID)).Absolute().Fill().ZIndex(-1).PassThrough().
+							Transition(uianim.SlidingPill(matchKey))
+						if glass {
+							liquidglass.ApplyActivePill(pill, t.Dark, 6)
+						} else {
+							pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
+								Shadow(0, 1, 3, 0, activePillShadow)
+						}
+					}
+					icCol := t.TextMuted.Alpha(0.82)
+					if item.Active {
+						icCol = t.Accent
+					} else if tab.Hovered() {
+						icCol = t.Text
+					}
+					ui.Icon(c, item.Icon).FontSize(13.5).TextColor(icCol)
+					if item.Count > 0 {
+						cntBg := t.Border.Alpha(0.45)
+						cntCol := t.TextMuted
+						if item.Active {
+							cntBg = t.Accent.Alpha(0.14)
+							cntCol = t.Accent
+						}
+						ui.Text(c, fmt.Sprintf("%d", item.Count)).FontSize(10).Bold().TextColor(cntCol).
+							Padding(0, 4).Radius(999).Background(cntBg)
+					}
+				})
+				if tab.Clicked() && item.OnClick != nil {
+					item.OnClick()
+				}
+			}
+		})
+	})
+}
 
 // InlineAction 表示侧边栏文件树顶部内联输入框的当前操作类型。
 type InlineAction int
@@ -81,9 +153,11 @@ type State struct {
 	InlineNeedFocus bool
 
 	// 侧边栏页签切换方向动画状态
-	lastTab       config.SidebarTab
-	tabDir        float32
-	pdfOutlineSub string // "toc" | "thumbs"
+	lastTab               config.SidebarTab
+	tabDir                float32
+	pdfOutlineSub         string // "toc" | "thumbs"
+	openMenuID            string
+	menuRenderedThisFrame bool
 }
 
 type (
@@ -105,16 +179,16 @@ func New() *State {
 	// 不启用 List.Selected 内置深色选中条，统一以 ActivePath 驱动单源高亮，彻底避免双重高亮与切换延迟。
 	return &State{
 		LoadingDirs:       make(map[string]bool),
-		CollapsedHeadings:  make(map[string]bool),
-		ProjectTrees:       make(map[string]*workspace.TreeIndex),
-		ProjectAllTrees:    make(map[string]*workspace.TreeIndex),
-		ProjectReadmes:     make(map[string][]workspace.DocMeta),
-		LoadingRoots:       make(map[string]bool),
-		FailedRoots:        make(map[string]string),
-		LoadingReadmes:     make(map[string]bool),
-		CollapsedProjects:  make(map[string]bool),
-		ShelfModTimes:      make(map[string]int64),
-		ShelfTitles:        make(map[string]string),
+		CollapsedHeadings: make(map[string]bool),
+		ProjectTrees:      make(map[string]*workspace.TreeIndex),
+		ProjectAllTrees:   make(map[string]*workspace.TreeIndex),
+		ProjectReadmes:    make(map[string][]workspace.DocMeta),
+		LoadingRoots:      make(map[string]bool),
+		FailedRoots:       make(map[string]string),
+		LoadingReadmes:    make(map[string]bool),
+		CollapsedProjects: make(map[string]bool),
+		ShelfModTimes:     make(map[string]int64),
+		ShelfTitles:       make(map[string]string),
 	}
 }
 
@@ -396,73 +470,74 @@ type PDFThumbInfo struct {
 
 // Props 传入渲染侧边栏所需的只读数据与事件回调，保持模块解耦。
 type Props struct {
-	ActiveTab             config.SidebarTab
-	Headings              []outline.Heading
-	CurrentLine           int
-	TotalLines            int
-	ActivePath            string
-	OutlineOn             bool
-	UIFontSize            float32
-	TopInset              float32 // macOS 隐藏标题栏时给红黄绿灯预留的顶部间距
-	IsPDF                 bool
-	PDFPageCount          int
-	PDFCurrentPage        int
-	PDFPaperDark          bool
-	PDFBookmarks          []pdfengine.Bookmark
-	PDFThumbs             []PDFThumbInfo
-	OnRenderPDFThumb      func(pageIdx int) ui.ImageSource
-	OnPDFMapSourcePage    func(sourcePage int) int
-	OnPDFJumpPage         func(pageIdx int)
-	OnPDFRotatePage       func(pageIdx int)
-	OnPDFInsertNotePage   func(afterIdx int)
-	OnPDFDeletePage       func(pageIdx int)
-	RecentFolders         []string
-	WorkspaceName         string
-	WorkspaceRoots        []string
-	FileViewMode          config.FileViewMode
-	ReadingShelf          []config.ReadingShelfItem
-	OnChangeTab           func(config.SidebarTab)
-	OnJumpHeading         func(line int)
-	OnOpenFolder          func()
-	OnAddProjectFolder    func()
-	OnRemoveProjectFolder func(root string)
-	OnImportFiles         func(targetDir string)
-	OnImportFolder        func(targetDir string)
-	OnImportPaths         func(paths []string, targetDir string)
-	OnInitDefaultLibrary  func()
-	OnOpenWorkspaces      func()
-	OnOpenRecentFolder    func(dir string)
-	OnOpenRecents         func()
-	OnChangeFileViewMode  func(mode config.FileViewMode)
-	OnRefreshDir          func()
-	OnLoadDir             func(dir string) // 按需懒加载子目录回调
-	OnLoadProjectDir      func(root, dir string, allMode bool)
-	OnOpenFile            func(path string)
-	OnOpenInNewTab        func(path string)
-	OnOpenSplitHorizontal func(path string)
-	OnOpenSplitVertical   func(path string)
+	ActiveTab                 config.SidebarTab
+	Headings                  []outline.Heading
+	CurrentLine               int
+	TotalLines                int
+	ActivePath                string
+	OutlineOn                 bool
+	UIFontSize                float32
+	TopInset                  float32 // macOS 隐藏标题栏时给红黄绿灯预留的顶部间距
+	IsPDF                     bool
+	PDFPageCount              int
+	PDFCurrentPage            int
+	PDFPaperDark              bool
+	PDFBookmarks              []pdfengine.Bookmark
+	PDFThumbs                 []PDFThumbInfo
+	OnRenderPDFThumb          func(pageIdx int) ui.ImageSource
+	OnPDFMapSourcePage        func(sourcePage int) int
+	OnPDFJumpPage             func(pageIdx int)
+	OnPDFRotatePage           func(pageIdx int)
+	OnPDFInsertNotePage       func(afterIdx int)
+	OnPDFDeletePage           func(pageIdx int)
+	RecentFolders             []string
+	WorkspaceName             string
+	WorkspaceRoots            []string
+	FileViewMode              config.FileViewMode
+	ReadingShelf              []config.ReadingShelfItem
+	OnChangeTab               func(config.SidebarTab)
+	OnJumpHeading             func(line int)
+	OnOpenFolder              func()
+	OnAddProjectFolder        func()
+	OnRemoveProjectFolder     func(root string)
+	OnImportFiles             func(targetDir string)
+	OnImportFolder            func(targetDir string)
+	OnImportPaths             func(paths []string, targetDir string)
+	OnInitDefaultLibrary      func()
+	OnOpenWorkspaces          func()
+	OnOpenRecentFolder        func(dir string)
+	OnOpenRecents             func()
+	OnChangeFileViewMode      func(mode config.FileViewMode)
+	OnRefreshDir              func()
+	OnLoadDir                 func(dir string) // 按需懒加载子目录回调
+	OnLoadProjectDir          func(root, dir string, allMode bool)
+	OnOpenFile                func(path string)
+	OnOpenInNewTab            func(path string)
+	OnOpenSplitHorizontal     func(path string)
+	OnOpenSplitVertical       func(path string)
 	OnToggleShelf             func(path, title string)
 	OnAddToShelfGroup         func(path, title string, group config.ShelfGroup)
 	OnSetShelfGroup           func(path string, group config.ShelfGroup)
 	OnMoveShelfItem           func(path, title string, group config.ShelfGroup, beforePath string)
 	OnCollapsedProjectsChange func(collapsed []string)
 	OnShelfCollapsedChange    func(collapsed bool)
-	OnResetShelfProgress  func(path string)
-	OnCopyPath            func(path string)
-	OnOpenQuickFinder     func()
-	OnCreateFile          func(dir, name string)
-	OnCreateFolder        func(dir, name string)
-	OnRenamePath          func(oldPath, newName string)
-	OnMovePath            func(srcPath, targetDir string)
-	OnDeletePath          func(path string)
-	OnRevealPath          func(path string)
-	OnOpenDefault         func(path string)
-	GlassMode             bool
+	OnResetShelfProgress      func(path string)
+	OnCopyPath                func(path string)
+	OnOpenQuickFinder         func()
+	OnCreateFile              func(dir, name string)
+	OnCreateFolder            func(dir, name string)
+	OnRenamePath              func(oldPath, newName string)
+	OnMovePath                func(srcPath, targetDir string)
+	OnDeletePath              func(path string)
+	OnRevealPath              func(path string)
+	OnOpenDefault             func(path string)
+	GlassMode                 bool
 }
 
 // View 渲染紧凑一体式左侧边栏（顶部工作区快速切换 + 大纲/文件分段胶囊）。
 func (s *State) View(c *ui.Context, p Props) {
 	s.DraggingPath = ""
+	s.menuRenderedThisFrame = false
 	t := c.Theme()
 	activeTab := p.ActiveTab
 	if activeTab != config.SidebarFiles {
@@ -485,16 +560,6 @@ func (s *State) View(c *ui.Context, p Props) {
 		fs = 12
 	}
 
-	pillTrackBg := t.Border.Alpha(0.38)
-	if p.GlassMode {
-		pillTrackBg = liquidglass.FillSubtle(t.Dark)
-	} else if t.Dark {
-		pillTrackBg = t.Background.Alpha(0.55)
-	}
-	activePillShadow := ui.RGBA(15, 23, 42, 0.08)
-	if t.Dark {
-		activePillShadow = ui.RGBA(0, 0, 0, 0.35)
-	}
 	hdrBorder := t.Border.Alpha(0.8)
 	if p.GlassMode {
 		hdrBorder = liquidglass.HairlineBorder(t.Dark)
@@ -509,225 +574,35 @@ func (s *State) View(c *ui.Context, p Props) {
 			ui.Box(c).FillWidth().Height(p.TopInset).DragWindow()
 		}
 
-		// 1. 顶部紧凑工作区切换头 + 三合一分段胶囊（大纲 / 文件 / 搜索）
-		ui.Column(c).FillWidth().Padding(8, 10, 8, 10).Gap(7).
+		ui.Row(c.Key("sb-hdr")).FillWidth().Shrink(0).Padding(8, 10).AlignItems(ui.Center).
 			BorderWidth(0, 0, 1, 0).BorderColor(hdrBorder).DragWindow().Children(func() {
-			wsRoots := p.WorkspaceRoots
-			if len(wsRoots) == 0 {
-				wsRoots = s.ProjectRoots()
-			}
-			wsTitle := i18n.T("未打开文档库", "No Library Open")
-			wsSub := ""
-			wsTip := i18n.T("切换或管理文档库", "Switch or manage document library")
-			if len(wsRoots) > 1 {
-				if strings.TrimSpace(p.WorkspaceName) != "" {
-					wsTitle = p.WorkspaceName
-				} else {
-					wsTitle = i18n.T("我的项目", "My Projects")
-				}
-				wsSub = fmt.Sprintf("%d", len(wsRoots))
-				wsTip = i18n.Tf("切换工作区（%d 个项目）", "Switch workspace (%d projects)", len(wsRoots))
-			} else if len(wsRoots) == 1 {
-				if strings.TrimSpace(p.WorkspaceName) != "" {
-					wsTitle = p.WorkspaceName
-				} else {
-					wsTitle = filepath.Base(wsRoots[0])
-				}
-				wsTip = wsRoots[0]
-			}
-
-			wsHeader := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4)
-			wsHeader.Children(func() {
-				wsBtn := ui.Row(c.Key("sb-ws-switcher")).Grow(1).MinWidth(0).Padding(4, 6).Gap(5).Radius(7).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer).Tooltip(wsTip)
-				if wsBtn.Hovered() {
-					wsBtn.Background(t.Border.Alpha(0.32))
-				}
-				wsBtn.Children(func() {
-					ui.Box(c).Size(19, 19).Radius(5).Background(t.Accent.Alpha(0.14)).Center().Shrink(0).Children(func() {
-						if len(wsRoots) > 1 {
-							ui.Icon(c, icons.Workspace).FontSize(fs - 0.5).TextColor(t.Accent)
-						} else {
-							ui.Icon(c, icons.BenchoLibrary).FontSize(fs - 0.5).TextColor(t.Accent)
-						}
-					})
-					ui.Text(c, wsTitle).FontSize(fs).Bold().TextColor(t.Text).SingleLine().Grow(1)
-					if wsSub != "" {
-						ui.Text(c, wsSub).FontSize(fs - 2).TextColor(t.TextMuted).
-							Padding(0.5, 5.5).Radius(999).Background(t.Border.Alpha(0.35)).Shrink(0)
-					}
-					ui.Icon(c, icons.ChevronDown).FontSize(fs - 1.5).TextColor(t.TextMuted)
-				})
-				if wsBtn.Clicked() {
-					if p.OnOpenWorkspaces != nil {
-						p.OnOpenWorkspaces()
-					} else if p.OnOpenRecents != nil && len(p.RecentFolders) > 0 {
-						p.OnOpenRecents()
-					} else if p.OnOpenFolder != nil {
-						p.OnOpenFolder()
-					}
-				}
-
-				if len(wsRoots) > 0 {
-					newFileTip := i18n.T("新建 Markdown 文件", "New Markdown File")
-					newFileBtn := ui.Button(c.Key("ft-new-file"), "").Label(newFileTip).Tooltip(newFileTip).Size(26, 26).Padding(0).Radius(6).Center().
-						Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
-						ui.Icon(c, icons.FilePlus).FontSize(fs + 0.5)
-					})
-					if newFileBtn.Hovered() {
-						newFileBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
-					}
-					if newFileBtn.Clicked() {
-						if activeTab != config.SidebarFiles && p.OnChangeTab != nil {
-							p.OnChangeTab(config.SidebarFiles)
-						}
-						s.BeginNewFile(wsRoots[0])
-					}
-				}
-
-				if p.OnImportFiles != nil {
-					impTip := i18n.T("导入文件到文档库", "Import Files to Library")
-					impBtn := ui.Button(c.Key("ft-import-files"), "").Label(impTip).Tooltip(impTip).Size(26, 26).Padding(0).Radius(6).Center().
-						Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
-						ui.Icon(c, icons.BenchoImport).FontSize(fs + 0.5)
-					})
-					if impBtn.Hovered() {
-						impBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
-					}
-					if impBtn.Clicked() {
-						p.OnImportFiles("")
-					}
-				} else {
-					addProjTip := i18n.T("打开文件夹", "Open Folder")
-					addProjBtn := ui.Button(c.Key("ft-add-proj"), "").Label(addProjTip).Tooltip(addProjTip).Size(26, 26).Padding(0).Radius(6).Center().
-						Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
-						ui.Icon(c, icons.FolderPlus).FontSize(fs + 0.5)
-					})
-					if addProjBtn.Hovered() {
-						addProjBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
-					}
-					if addProjBtn.Clicked() {
-						if p.OnAddProjectFolder != nil {
-							p.OnAddProjectFolder()
-						} else if p.OnOpenFolder != nil {
-							p.OnOpenFolder()
-						}
-					}
-				}
-			})
-			wsHeader.ContextMenu(func(m *ui.Menu) {
-				if p.OnImportFiles != nil {
-					if m.Item(i18n.T("导入文件到文档库…", "Import Files to Library…")).Chosen() {
-						p.OnImportFiles("")
-					}
-				}
-				if p.OnImportFolder != nil {
-					if m.Item(i18n.T("导入文件夹到文档库…", "Import Folder to Library…")).Chosen() {
-						p.OnImportFolder("")
-					}
-				}
-				if p.OnOpenWorkspaces != nil {
-					if m.Item(i18n.T("切换 / 管理文档库…", "Switch / Manage Library…")).Chosen() {
-						p.OnOpenWorkspaces()
-					}
-				}
-				if p.OnAddProjectFolder != nil && len(wsRoots) > 1 {
-					if m.Item(i18n.T("添加项目文件夹到工作区…", "Add Project Folder to Workspace…")).Chosen() {
-						p.OnAddProjectFolder()
-					}
-				}
-				if m.Item(i18n.T("打开文件夹作为文档库…", "Open Folder as Library…")).Chosen() && p.OnOpenFolder != nil {
-					p.OnOpenFolder()
-				}
-				if len(wsRoots) > 0 {
-					m.Separator()
-					if m.Item(i18n.T("新建 Markdown 文件…", "New Markdown File…")).Chosen() {
-						if activeTab != config.SidebarFiles && p.OnChangeTab != nil {
-							p.OnChangeTab(config.SidebarFiles)
-						}
-						s.BeginNewFile(wsRoots[0])
-					}
-					if m.Item(i18n.T("新建文件夹…", "New Folder…")).Chosen() {
-						if activeTab != config.SidebarFiles && p.OnChangeTab != nil {
-							p.OnChangeTab(config.SidebarFiles)
-						}
-						s.BeginNewFolder(wsRoots[0])
-					}
-					if len(wsRoots) == 1 {
-						if m.Item(i18n.T("折叠全部文件夹", "Collapse All Folders")).Chosen() {
-							s.TreeOutline.Open.Clear()
-							s.TreeOutline.Open.Add(wsRoots[0])
-							s.TreeOutline.Generation++
-							c.AnimationFrame()
-						}
-						if m.Item(i18n.T("刷新文档库", "Refresh Library")).Chosen() && p.OnRefreshDir != nil {
-							p.OnRefreshDir()
-						}
-					} else {
-						toggleLabel := i18n.T("全部折叠", "Collapse All")
-						if s.AllProjectsCollapsed(wsRoots) {
-							toggleLabel = i18n.T("全部展开", "Expand All")
-						}
-						if m.Item(toggleLabel).Chosen() {
-							s.ToggleAllProjectsCollapsed(wsRoots)
-							if p.OnCollapsedProjectsChange != nil {
-								p.OnCollapsedProjectsChange(s.CollapsedProjectPaths(wsRoots))
-							}
-							c.AnimationFrame()
-						}
-						if m.Item(i18n.T("刷新全部项目", "Refresh All Projects")).Chosen() && p.OnRefreshDir != nil {
-							p.OnRefreshDir()
-						}
-					}
-					if m.Item(i18n.T("在资源管理器中显示", "Reveal in File Manager")).Chosen() && p.OnRevealPath != nil {
-						p.OnRevealPath(wsRoots[0])
-					}
-				}
-				if p.OnOpenRecents != nil {
-					m.Separator()
-					if m.Item(i18n.T("最近打开的文件 / 文件夹…", "Recent Files / Folders…")).Chosen() {
-						p.OnOpenRecents()
-					}
-				}
-			})
-
-			// 二合一分段胶囊（大纲 / 文件，带共享元素平滑滑动胶囊指示器）
-			sbTabs := []config.SidebarTab{config.SidebarOutline, config.SidebarFiles}
-			trackBorder := t.Border.Alpha(0.65)
-			if p.GlassMode {
-				trackBorder = liquidglass.HairlineBorder(t.Dark)
-			}
-			ui.Box(c.Key("sb-seg-track")).FillWidth().Radius(10).
-				Background(pillTrackBg).Border(1, trackBorder).Children(func() {
-				ui.Row(c.Key("sb-seg-pill-layer")).Absolute().Fill().Padding(2.5).Gap(2).ZIndex(-1).PassThrough().Children(func() {
-					for _, tb := range sbTabs {
-						ui.Box(c.Key("sb-pill-slot-"+string(tb))).Grow(1).FillHeight().PassThrough().Children(func() {
-							if activeTab == tb {
-								pill := ui.Box(c.Key("sb-pill-active-"+string(tb))).Fill().PassThrough().
-									Transition(uianim.SlidingPill(sbPillMatchKey{}))
-								if p.GlassMode {
-									liquidglass.ApplyActivePill(pill, t.Dark, 8)
-								} else {
-									pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
-										Shadow(0, 1, 3, 0, activePillShadow)
-								}
-							}
-						})
-					}
-				})
-				ui.Row(c.Key("sb-seg-tabs")).FillWidth().Padding(2.5).Gap(2).ZIndex(1).Children(func() {
-					renderSegmentTab(c, "tab-outline", i18n.T("大纲", "Outline"), icons.BenchoOutline, fs, activeTab == config.SidebarOutline, func() {
+			RenderCompactTabTrack(c, "sb", sbPillMatchKey{}, p.GlassMode, []CompactTab{
+				{
+					ID:      "outline",
+					Label:   i18n.T("大纲", "Outline"),
+					Tooltip: i18n.T("大纲", "Outline"),
+					Icon:    icons.BenchoOutline,
+					Active:  activeTab == config.SidebarOutline,
+					OnClick: func() {
 						if p.OnChangeTab != nil {
 							p.OnChangeTab(config.SidebarOutline)
 						}
-					})
-					renderSegmentTab(c, "tab-files", i18n.T("文件", "Files"), icons.BenchoFolder, fs, activeTab == config.SidebarFiles, func() {
+					},
+				},
+				{
+					ID:      "files",
+					Label:   i18n.T("文件", "Files"),
+					Tooltip: i18n.T("文件", "Files"),
+					Icon:    icons.BenchoFolder,
+					Active:  activeTab == config.SidebarFiles,
+					OnClick: func() {
 						if p.OnChangeTab != nil {
 							p.OnChangeTab(config.SidebarFiles)
 						}
-					})
-				})
+					},
+				},
 			})
+			ui.Spacer(c)
 		})
 
 		ui.Box(c.Key("sb-tab-stage")).Grow(1).FillWidth().Clip().
@@ -743,28 +618,8 @@ func (s *State) View(c *ui.Context, p Props) {
 			})
 		})
 	})
-}
-
-func renderSegmentTab(c *ui.Context, key, label string, ic *ui.SVG, fs float32, active bool, onClick func()) {
-	t := c.Theme()
-	tab := ui.Row(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(6, 4).Radius(6).
-		Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-		Role(ui.RoleTab).Label(label).Tooltip(label).
-		Background(ui.Transparent).Transition(uianim.ColorFade())
-	if !active && tab.Hovered() {
-		tab.Background(t.Border.Alpha(0.24))
-	}
-	tab.Children(func() {
-		icCol := t.TextMuted.Alpha(0.8)
-		if active {
-			icCol = t.Accent
-		} else if tab.Hovered() {
-			icCol = t.Text
-		}
-		ui.Icon(c, ic).FontSize(fs + 3.5).TextColor(icCol)
-	})
-	if tab.Clicked() && onClick != nil {
-		onClick()
+	if s.openMenuID != "" && !s.menuRenderedThisFrame {
+		s.openMenuID = ""
 	}
 }
 
@@ -861,7 +716,7 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 					var toggleFoldClicked bool
 					row.Children(func() {
 						if isActive {
-							ui.Box(c.Key("oh-active-bar-"+h.ID)).Width(2.5).Height(13).Radius(1.5).Background(t.Accent).Shrink(0).
+							ui.Box(c.Key("oh-active-bar-" + h.ID)).Width(2.5).Height(13).Radius(1.5).Background(t.Accent).Shrink(0).
 								Transition(uianim.SlidingPill(outlineBarMatchKey{}))
 						}
 						// H1/H2 含子标题时显示可折叠小箭头
@@ -1039,7 +894,7 @@ func (s *State) renderInlineTreeRow(c *ui.Context, p Props, fs float32, isDir bo
 		}
 
 		in := ui.TextInput(c.Key(fmt.Sprintf("ft-inline-in-%d-%s", s.InlineMode, s.InlineTargetDir)), &s.InlineDraft).
-			Placeholder(placeholder).FontSize(fs - 0.5).Padding(2, 4).
+			Placeholder(placeholder).FontSize(fs-0.5).Padding(2, 4).
 			Border(0, ui.Transparent).Background(ui.Transparent).FocusRing(false).Grow(1).AutoFocus()
 		if s.InlineNeedFocus {
 			in.Focus()

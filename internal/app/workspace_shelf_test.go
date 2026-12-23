@@ -86,8 +86,11 @@ func TestMultiProjectWorkspaceReadmeViewReadingShelfAndQuickFinder(t *testing.T)
 		c.UpdateReadingProgress(p1CoreRM, "Ledger Core Engine", 260, 42, time.Now().Unix()-3600)
 	})
 	tester.Frame()
-	if !tester.HasText("阅读架") || !tester.HasText("42%") || !tester.HasText("在读 · 1") || !tester.HasText("参考 · 1") {
-		t.Fatalf("expected reading shelf with two groups and 42%% progress badge")
+	if tester.HasText("在读 · 1") || tester.HasText("参考 · 1") {
+		t.Fatalf("expected reading shelf section removed from left sidebar, texts=%v", tester.Texts())
+	}
+	if _, ok := tester.Access("阅读架"); ok {
+		t.Fatalf("expected no 阅读架 section node in left sidebar, texts=%v", tester.Texts())
 	}
 
 	// 打开阅读架中未读完的文档应弹出「上次读到 42% · 继续阅读」浮动条，且不冲掉多项目工作区
@@ -197,12 +200,24 @@ func TestSingleLibraryCopyImportExternalAnnotationsAndMovePersistence(t *testing
 	}
 	tester := ui.NewTester(ctrl.View, 1240, 800)
 	tester.Frame()
-	if !tester.HasText("文档库") || tester.HasText("项目") {
-		t.Fatalf("expected single-library sidebar '文档库' without '项目' header, texts=%v", tester.Texts())
+	libInfo, ok := tester.Access("文档库")
+	if !ok || libInfo.Bounds.H <= 0 {
+		t.Fatalf("expected accessible Quiet '文档库' parent folder button in sidebar, ok=%v info=%+v", ok, libInfo)
 	}
-	if _, ok := tester.Access("导入文件到文档库"); !ok {
-		t.Fatalf("expected '导入文件到文档库' icon button in sidebar")
+	if tester.HasText("项目") {
+		t.Fatalf("expected no '项目' text label in sidebar, texts=%v", tester.Texts())
 	}
+	tester.Move(libInfo.Bounds.X+20, libInfo.Bounds.Y+libInfo.Bounds.H*0.5)
+	tester.Frame()
+	if err := tester.Click("新建"); err != nil {
+		t.Fatalf("expected hover '新建' button in Quiet library header: %v", err)
+	}
+	tester.Frame()
+	if _, ok := tester.Access("导入文件…"); !ok {
+		t.Fatalf("expected '导入文件…' item inside BoardUI New dropdown, texts=%v", tester.Texts())
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
 
 	// 2. Open external Markdown (with local image) & PDF outside library:
 	//    sidebar keeps libDir, no .mdmygo created in extDir, and "收入文档库" button is visible.
@@ -506,8 +521,12 @@ func TestEnsureInitialLibraryUpgradesLegacyMultiProjectConfig(t *testing.T) {
 	}
 	tester := ui.NewTester(ctrl.View, 1200, 760)
 	tester.Frame()
-	if !tester.HasText("文档库") || !tester.HasText("导入文件…") || tester.HasText("项目") {
-		t.Fatalf("expected single-library UI with empty import card and no legacy '项目' wrapper, texts=%v", tester.Texts())
+	libInfo, ok := tester.Access("文档库")
+	if !ok || libInfo.Bounds.H <= 0 {
+		t.Fatalf("expected accessible Quiet '文档库' parent folder button in sidebar, ok=%v info=%+v", ok, libInfo)
+	}
+	if tester.HasText("项目") || !tester.HasText("导入文件…") {
+		t.Fatalf("expected single-library UI with empty import card and no '项目' label, texts=%v", tester.Texts())
 	}
 
 	// Switching explicitly back to legacy compatibility workspace must not be overridden on next launch.

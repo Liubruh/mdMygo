@@ -406,3 +406,110 @@ func TestPaletteQueryUpdateBeforeSubmit(t *testing.T) {
 		t.Fatalf("expected typing Beta then Enter to activate Beta, got %v", ran)
 	}
 }
+
+func TestBoardUIDropdownRenderClickAndDismiss(t *testing.T) {
+	prevFast := liquidglass.IsHeadlessFastFill()
+	liquidglass.SetHeadlessFastFill(true)
+	defer liquidglass.SetHeadlessFastFill(prevFast)
+
+	open := true
+	glass := false
+	draft := "a"
+	needFocus := true
+	clicked := ""
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Padding(24).Gap(12).Children(func() {
+			btn := ui.Button(c.Key("dd-trigger"), "Menu").Size(80, 28)
+			if open {
+				RenderDropdown(c, btn, DropdownOptions{
+					Key:         "dd-test",
+					Width:       240,
+					GlassEffect: glass,
+					OnDismiss:   func() { open = false },
+					Sections: []DropdownSection{
+						{
+							Title: "Actions",
+							Items: []DropdownItem{
+								{
+									Key:         "rename",
+									Label:       "Rename",
+									Description: "Changes folder on disk",
+									Icon:        icons.BenchoPenLine,
+									OnClick:     func() { clicked = "rename" },
+								},
+							},
+						},
+						{
+							Items: []DropdownItem{
+								{
+									Key:     "delete",
+									Label:   "Delete",
+									Icon:    icons.Trash,
+									Danger:  true,
+									OnClick: func() { clicked = "delete" },
+								},
+							},
+						},
+					},
+				})
+			}
+			in := ui.TextInput(c.Key("dd-sentinel"), &draft).Size(200, 30)
+			if needFocus {
+				in.Focus()
+				needFocus = false
+			}
+		})
+	}, 640, 480)
+	tester.Frame()
+
+	if !tester.HasText("Actions") || !tester.HasText("Rename") || !tester.HasText("Changes folder on disk") || !tester.HasText("Delete") {
+		t.Fatalf("expected dropdown sections, subtitle, and danger item visible, texts=%v", tester.Texts())
+	}
+	menuInfo, okMenu := tester.AccessByRole(ui.RoleMenu, "")
+	if okMenu && (menuInfo.Bounds.H <= 0 || menuInfo.Bounds.W <= 0) {
+		t.Fatalf("expected non-empty dropdown menu bounds, got %+v", menuInfo.Bounds)
+	}
+	trigInfo, okTrig := tester.Access("Menu")
+	renInfo, okRen := tester.Access("Rename")
+	if !okTrig || !okRen || renInfo.Bounds.H <= 0 || renInfo.Bounds.Y < trigInfo.Bounds.Y+trigInfo.Bounds.H {
+		t.Fatalf("expected Rename item positioned below trigger with H>0, trig=%+v ren=%+v", trigInfo.Bounds, renInfo.Bounds)
+	}
+
+	// Clicking an item closes the dropdown, runs OnClick, and keeps focus on sentinel input.
+	if err := tester.Click("Rename"); err != nil {
+		t.Fatalf("click Rename failed: %v", err)
+	}
+	tester.Frame()
+	if open || clicked != "rename" {
+		t.Fatalf("expected Rename to close dropdown and fire callback, got open=%v clicked=%q", open, clicked)
+	}
+	tester.Type("b")
+	tester.Frame()
+	if draft != "ab" {
+		t.Fatalf("expected KeepFocus typing after dropdown click to produce 'ab', got %q", draft)
+	}
+
+	// Escape dismisses dropdown in glass mode.
+	open = true
+	glass = true
+	tester.Frame()
+	if !tester.HasText("Delete") {
+		t.Fatalf("expected dropdown visible in glass mode")
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if open {
+		t.Fatalf("expected Escape to dismiss dropdown")
+	}
+
+	// Clicking outside dismisses dropdown.
+	open = true
+	glass = false
+	tester.Frame()
+	tester.ClickAt(560, 400)
+	tester.Frame()
+	if open {
+		t.Fatalf("expected outside click to dismiss dropdown")
+	}
+}

@@ -244,6 +244,19 @@ func MicroFade() ui.ElementTransition {
 	}
 }
 
+// DropdownPop returns a crisp 150ms BoardUI dropdown scale/fade transition with auto-flip.
+func DropdownPop() ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration:     150 * time.Millisecond,
+		Ease:         ui.EaseOut,
+		ExitDuration: 120 * time.Millisecond,
+		ExitEase:     ui.EaseIn,
+		Colors:       true,
+		Enter:        &ui.Motion{Y: -6, Scale: 0.95, Opacity: 0, Flip: true},
+		Exit:         &ui.Motion{Y: -4, Scale: 0.96, Opacity: 0, Flip: true},
+	}
+}
+
 // Dialog renders an animated modal dialog over the window while *open is true.
 // It separates the full-screen scrim fade from the dialog card's scale/slide/fade
 // Enter & Exit transitions using two direct children of ui.Overlay, preserving

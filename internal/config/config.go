@@ -85,35 +85,35 @@ const (
 // Config 包含编辑器全部持久化配置项（支持修改 settings.json 后自动热加载）。
 type Config struct {
 	// 外观、主题与液态玻璃效果
-	Language        LanguageMode `json:"language"`        // 界面语言（zh=简体中文 / en=English）
-	Theme           ThemeMode    `json:"theme"`           // 主题 ID（light / warm / dark / nord / catppuccin / tokyo / dracula / system / vscode:xxx）
-	PaperTone       string       `json:"paperTone,omitempty"` // 纸张与文字明暗模式（auto / light / sepia / dark）
-	IconTone        string       `json:"iconTone,omitempty"`  // 文件图标明暗模式（auto / light / dark）
-	IconTheme       string       `json:"iconTheme"`       // 图标主题（"builtin" 或导入的 VS Code icon-theme.json 路径）
-	GlassEffect     bool      `json:"glassEffect"`     // 顶部滚动高斯模糊与液态玻璃效果
-	UIAnimations    bool      `json:"uiAnimations"`    // 启用界面过渡与交互动效（侧边栏切换、弹窗与抽屉滑入滑出等）
-	FontFamily      string    `json:"fontFamily"`      // 正文排版字体族（留空使用默认无衬线栈）
-	FontFallbacks   []string  `json:"fontFallbacks,omitempty"` // 正文排版字体回退链（首字体未命中或缺字时按顺序顺延）
-	FontSize        int       `json:"fontSize"`        // 正文字号（12 ~ 24）
-	LineHeight      float32   `json:"lineHeight"`      // 正文行高倍率（1.3 ~ 2.2）
-	ContentMaxWidth int       `json:"contentMaxWidth"` // 居中纸张最大宽度（480 ~ 1600，0 为全宽）
+	Language        LanguageMode `json:"language"`                // 界面语言（zh=简体中文 / en=English）
+	Theme           ThemeMode    `json:"theme"`                   // 主题 ID（light / warm / dark / nord / catppuccin / tokyo / dracula / system / vscode:xxx）
+	PaperTone       string       `json:"paperTone,omitempty"`     // 纸张与文字明暗模式（auto / light / sepia / dark）
+	IconTone        string       `json:"iconTone,omitempty"`      // 文件图标明暗模式（auto / light / dark）
+	IconTheme       string       `json:"iconTheme"`               // 图标主题（"builtin" 或导入的 VS Code icon-theme.json 路径）
+	GlassEffect     bool         `json:"glassEffect"`             // 顶部滚动高斯模糊与液态玻璃效果
+	UIAnimations    bool         `json:"uiAnimations"`            // 启用界面过渡与交互动效（侧边栏切换、弹窗与抽屉滑入滑出等）
+	FontFamily      string       `json:"fontFamily"`              // 正文排版字体族（留空使用默认无衬线栈）
+	FontFallbacks   []string     `json:"fontFallbacks,omitempty"` // 正文排版字体回退链（首字体未命中或缺字时按顺序顺延）
+	FontSize        int          `json:"fontSize"`                // 正文字号（12 ~ 24）
+	LineHeight      float32      `json:"lineHeight"`              // 正文行高倍率（1.3 ~ 2.2）
+	ContentMaxWidth int          `json:"contentMaxWidth"`         // 居中纸张最大宽度（480 ~ 1600，0 为全宽）
 
 	// UI 界面字体（侧边栏 / 底栏 / Quick Pick 面板）
-	UIFontFamily    string   `json:"uiFontFamily"`             // UI 界面字体族（留空使用默认）
+	UIFontFamily    string   `json:"uiFontFamily"`              // UI 界面字体族（留空使用默认）
 	UIFontFallbacks []string `json:"uiFontFallbacks,omitempty"` // UI 界面字体回退链
-	UIFontSize      int      `json:"uiFontSize"`               // UI 界面字号（11 ~ 18）
-	CustomFontPath  string   `json:"customFontPath"`           // 本地导入的自定义 .ttf/.otf/.ttc 字体文件路径
+	UIFontSize      int      `json:"uiFontSize"`                // UI 界面字号（11 ~ 18）
+	CustomFontPath  string   `json:"customFontPath"`            // 本地导入的自定义 .ttf/.otf/.ttc 字体文件路径
 	CustomFontPaths []string `json:"customFontPaths,omitempty"` // 已导入的全部本地字体文件路径列表（重启自动恢复注册）
 
 	// 编辑器与布局
-	SoftWrap           bool               `json:"softWrap"`           // 自动换行
-	ShowLineNumbers    bool               `json:"showLineNumbers"`    // 显示行号（Typora 默认隐藏）
-	CompactBlankLines  bool               `json:"compactBlankLines"`  // 即时渲染模式下折叠多余空行间距（贴近 Typedown / Typora 紧凑排版）
-	ZenMode            bool               `json:"zenMode"`            // 禅模式 / 专注无界纸面（F11 / Ctrl+Shift+Z）
-	TypewriterMode     bool               `json:"typewriterMode"`     // 打字机居中滚动模式（光标始终保持在视口中段）
-	FocusMode          bool               `json:"focusMode"`          // 当前段落聚焦模式（淡化非当前编辑段落）
-	SameFolderOpenMode SameFolderOpenMode `json:"sameFolderOpenMode"` // 同文件夹下打开其他文件的方式（tab=多标签页 / replace=原地替换）
-	TabWidth           int                `json:"tabWidth"`           // Tab 缩进宽度（2 / 4 / 8）
+	SoftWrap             bool               `json:"softWrap"`                    // 自动换行
+	ShowLineNumbers      bool               `json:"showLineNumbers"`             // 显示行号（Typora 默认隐藏）
+	CompactBlankLines    bool               `json:"compactBlankLines"`           // 即时渲染模式下折叠多余空行间距（贴近 Typedown / Typora 紧凑排版）
+	ZenMode              bool               `json:"zenMode"`                     // 禅模式 / 专注无界纸面（F11 / Ctrl+Shift+Z）
+	TypewriterMode       bool               `json:"typewriterMode"`              // 打字机居中滚动模式（光标始终保持在视口中段）
+	FocusMode            bool               `json:"focusMode"`                   // 当前段落聚焦模式（淡化非当前编辑段落）
+	SameFolderOpenMode   SameFolderOpenMode `json:"sameFolderOpenMode"`          // 同文件夹下打开其他文件的方式（tab=多标签页 / replace=原地替换）
+	TabWidth             int                `json:"tabWidth"`                    // Tab 缩进宽度（2 / 4 / 8）
 	ShowSidebar          bool               `json:"showSidebar"`                 // 是否显示左侧边栏
 	SidebarWidth         float32            `json:"sidebarWidth"`                // 左侧边栏宽度（DIP）
 	SidebarTab           SidebarTab         `json:"sidebarTab"`                  // 侧边栏默认页签（outline / files / search）
@@ -140,10 +140,10 @@ type Config struct {
 	PluginSettings     map[string]map[string]string `json:"pluginSettings,omitempty"`    // 各插件的自定义配置键值
 
 	// 导出与知识库体验配置
-	ExportEmbedImages bool `json:"exportEmbedImages"` // 导出单文件 HTML 时将本地图片编码为 Base64 内嵌
-	ExportIncludeTOC  bool `json:"exportIncludeTOC"`  // 导出 HTML 时自动生成带锚点 id 的侧边悬浮目录
-	ShowBacklinks     bool `json:"showBacklinks"`     // 编辑器底部展示当前笔记的反向链接（Backlinks）
-	ShowAnnotations   bool   `json:"showAnnotations"`   // 显示论文高亮、公式/代码评价与右侧富文本批注（支持 Ctrl+Alt+H 一键隐藏）
+	ExportEmbedImages bool   `json:"exportEmbedImages"`         // 导出单文件 HTML 时将本地图片编码为 Base64 内嵌
+	ExportIncludeTOC  bool   `json:"exportIncludeTOC"`          // 导出 HTML 时自动生成带锚点 id 的侧边悬浮目录
+	ShowBacklinks     bool   `json:"showBacklinks"`             // 编辑器底部展示当前笔记的反向链接（Backlinks）
+	ShowAnnotations   bool   `json:"showAnnotations"`           // 显示论文高亮、公式/代码评价与右侧富文本批注（支持 Ctrl+Alt+H 一键隐藏）
 	AnnotationColor   string `json:"annotationColor,omitempty"` // 批注荧光笔记忆色：yellow / green / blue / pink / purple
 
 	// PDF 阅读、批注与手写编辑配置
@@ -168,48 +168,48 @@ type Config struct {
 // Default 返回 Typora 极简纸感默认配置。
 func Default() Config {
 	return Config{
-		Language:          LangZH,
-		Theme:             ThemeLight,
-		PaperTone:         "auto",
-		IconTone:          "auto",
-		IconTheme:         "builtin",
-		GlassEffect:       true,
-		UIAnimations:      true,
-		FontFamily:        "",
-		FontSize:          15,
-		LineHeight:        1.70,
-		ContentMaxWidth:   820,
-		UIFontFamily:      "",
-		UIFontSize:        12,
-		CustomFontPath:    "",
-		SoftWrap:           true,
-		ShowLineNumbers:    false,
-		CompactBlankLines:  true,
-		SameFolderOpenMode: OpenModeTab,
-		TabWidth:           4,
+		Language:             LangZH,
+		Theme:                ThemeLight,
+		PaperTone:            "auto",
+		IconTone:             "auto",
+		IconTheme:            "builtin",
+		GlassEffect:          true,
+		UIAnimations:         true,
+		FontFamily:           "",
+		FontSize:             15,
+		LineHeight:           1.70,
+		ContentMaxWidth:      820,
+		UIFontFamily:         "",
+		UIFontSize:           12,
+		CustomFontPath:       "",
+		SoftWrap:             true,
+		ShowLineNumbers:      false,
+		CompactBlankLines:    true,
+		SameFolderOpenMode:   OpenModeTab,
+		TabWidth:             4,
 		ShowSidebar:          true,
-		SidebarWidth:         264,
+		SidebarWidth:         244,
 		SidebarTab:           SidebarOutline,
 		FileViewMode:         FileViewDocs,
 		AnnotationPanelWidth: 336,
-		ShowStatusBar:      true,
-		CursorAnimEnabled:  true,
-		CursorAnimStyle:    "zed",
-		CursorAnimStrength: 1.0,
-		ExportEmbedImages:  true,
-		ExportIncludeTOC:   true,
-		ShowBacklinks:      true,
-		ShowAnnotations:    true,
-		AnnotationColor:    "yellow",
-		PDFPaperFilter:     "original",
-		PDFDefaultZoom:     1.0,
-		PDFDefaultLayout:   "single",
-		PDFClickShowNote:   true,
-		PDFToolbarScale:    1.0,
-		EnableLivePreview:  true,
-		EnableOutline:      true,
-		EnableStats:        true,
-		AutoCheckUpdates:   true,
+		ShowStatusBar:        true,
+		CursorAnimEnabled:    true,
+		CursorAnimStyle:      "zed",
+		CursorAnimStrength:   1.0,
+		ExportEmbedImages:    true,
+		ExportIncludeTOC:     true,
+		ShowBacklinks:        true,
+		ShowAnnotations:      true,
+		AnnotationColor:      "yellow",
+		PDFPaperFilter:       "original",
+		PDFDefaultZoom:       1.0,
+		PDFDefaultLayout:     "single",
+		PDFClickShowNote:     true,
+		PDFToolbarScale:      1.0,
+		EnableLivePreview:    true,
+		EnableOutline:        true,
+		EnableStats:          true,
+		AutoCheckUpdates:     true,
 	}
 }
 
