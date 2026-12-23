@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Liubruh/mdMygo/internal/annotations"
+	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/mathfmt"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -830,5 +833,441 @@ func TestHorizontalRuleAtSkipsHTMLBlockquote(t *testing.T) {
 	}
 	if !HorizontalRuleAt(buf, 4) {
 		t.Fatalf("expected line 4 to be HR")
+	}
+}
+
+func TestTrimSelectionForAnnotationQuote(t *testing.T) {
+	cases := []struct {
+		name string
+		doc  string
+		sel  string
+		want string
+	}{
+		{"trailing bold delim", "使用 **BGE-M3** 编码", "BGE-M3**", "BGE-M3"},
+		{"full bold", "使用 **BGE-M3** 编码", "**BGE-M3**", "BGE-M3"},
+		{"leading bold", "使用 **BGE-M3** 编码", "**BGE", "BGE"},
+		{"full code", "提取 `BGE-M3` 向量", "`BGE-M3`", "BGE-M3"},
+		{"trailing code", "提取 `BGE-M3` 向量", "BGE-M3`", "BGE-M3"},
+		{"full link", "参考 [BGE-M3](https://example.com) 文档", "[BGE-M3](https://example.com)", "BGE-M3"},
+		{"trailing link", "参考 [BGE-M3](https://example.com) 文档", "BGE-M3](https://example.com)", "BGE-M3"},
+		{"wikilink alias", "参见 [[Page|BGE-M3]] 说明", "[[Page|BGE-M3]]", "BGE-M3"},
+		{"heading prefix", "## BGE-M3 模型", "## BGE-M3", "BGE-M3"},
+		{"bullet and bold", "- **BGE-M3** 模型", "- **BGE-M3**", "BGE-M3"},
+		{"nested bold italic", "***BGE-M3*** 向量", "***BGE-M3***", "BGE-M3"},
+		{"inline math preserved", "计算 $q$ 的向量", "$q$", "$q$"},
+		{"only bold fallback", "使用 **BGE-M3** 编码", "**", "**"},
+		{"fenced code untouched", "```go\nx := **p\n```", "x := **p", "x := **p"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := editor.NewBuffer(tc.doc)
+			start := strings.Index(tc.doc, tc.sel)
+			if start < 0 {
+				t.Fatalf("sel %q not found in doc %q", tc.sel, tc.doc)
+			}
+			end := start + len(tc.sel)
+			lo, hi := TrimSelectionForAnnotationQuote(b, start, end)
+			got := b.Slice(lo, hi)
+			if got != tc.want {
+				t.Fatalf("TrimSelectionForAnnotationQuote(%q) = %q, want %q", tc.sel, got, tc.want)
+			}
+		})
+	}
+	t.Run("trailing newline trims closing delim", func(t *testing.T) {
+		doc := "**BGE-M3**\nnext"
+		b := editor.NewBuffer(doc)
+		lo, hi := TrimSelectionForAnnotationQuote(b, 0, strings.Index(doc, "next"))
+		if got := b.Slice(lo, hi); got != "BGE-M3" {
+			t.Fatalf("expected BGE-M3 for whole-line selection with trailing newline, got %q", got)
+		}
+	})
+	t.Run("crlf trailing delim trimmed", func(t *testing.T) {
+		doc := "**BGE-M3**\r\nnext"
+		b := editor.NewBuffer(doc)
+		lo, hi := TrimSelectionForAnnotationQuote(b, 0, strings.Index(doc, "\n"))
+		if got := b.Slice(lo, hi); got != "BGE-M3" {
+			t.Fatalf("expected BGE-M3 for CRLF selection ending before LF, got %q", got)
+		}
+	})
+}
+
+func TestStripMarkdownForQuote(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"BGE-M3**", "BGE-M3"},
+		{"**BGE-M3", "BGE-M3"},
+		{"在 **BGE-M3** 模型中", "在 BGE-M3 模型中"},
+		{"在 **BGE-M3", "在 BGE-M3"},
+		{"BGE-M3** 是模型", "BGE-M3 是模型"},
+		{"## 1. **标题**", "1. 标题"},
+		{"- [x] 任务", "任务"},
+		{"> 引用", "引用"},
+		{"[[Target|Alias]]", "Alias"},
+		{"[[Target]]", "Target"},
+		{"计算 $q$ 和 $d$", "计算 q 和 d"},
+		{"<mark>高亮</mark>", "高亮"},
+		{"高亮</mark>", "高亮"},
+		{"文本](https://x)", "文本"},
+		{"提取 [CLS] 向量", "提取 [CLS] 向量"},
+		{"变量 snake_case 名称", "变量 snake_case 名称"},
+		{"公式 2 * 3 = 6", "公式 2 * 3 = 6"},
+		{"C++ 与 100%", "C++ 与 100%"},
+		{"*ptr", "*ptr"},
+		{"_private", "_private"},
+		{"int* p", "int* p"},
+		{"在 *重点 是", "在 重点 是"},
+		{"调用 `__init__` 方法", "调用 __init__ 方法"},
+		{"标签 `<b>` 示例", "标签 <b> 示例"},
+		{"![plot](plot(v2).png)", "plot"},
+		{"图 ![plot](plot(v2).png) ![](x.png) 后", "图 plot 后"},
+		{"`[[Target|Alias]]`", "[[Target|Alias]]"},
+		{"`![alt](img.png)`", "![alt](img.png)"},
+		{"2 ** 3 = 8", "2 ** 3 = 8"},
+		{`\*\*lit\*\*`, "**lit**"},
+		{"don`t", "don`t"},
+	}
+	for _, tc := range cases {
+		if got := StripMarkdownForQuote(tc.in); got != tc.want {
+			t.Fatalf("StripMarkdownForQuote(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestCompactNoteDecorationsAndVerticalSkip(t *testing.T) {
+	tmpDir := t.TempDir()
+	imgPath := filepath.Join(tmpDir, "pic.png")
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgPath, pngBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	doc := strings.Join([]string{
+		"# 1. 标题",
+		"",
+		"段落 $q$ 文字",
+		"",
+		"![图](pic.png)",
+		"",
+		"$$",
+		"s = q^T d",
+		"$$",
+	}, "\n")
+	st := &editor.State{Buffer: editor.NewBuffer(doc)}
+	imgLineOff := st.Buffer.Offset(editor.Pos{Line: 4, Col: 0})
+	st.Select(imgLineOff, imgLineOff)
+
+	uiState := NewInteractiveState()
+	dec := Compute(st, Options{
+		BaseFontSize:      13,
+		BaseDir:           tmpDir,
+		CompactBlankLines: true,
+		CompactNote:       true,
+		UIState:           uiState,
+	})
+
+	for _, blk := range dec.Blocks {
+		if strings.Contains(blk.Label, "标题分割线") || strings.Contains(blk.Label, "Heading Divider") {
+			t.Fatalf("CompactNote must not emit heading underline block")
+		}
+	}
+	foundH1 := false
+	for _, ls := range dec.LineStyles {
+		if ls.Line == 0 && ls.Font.Size == 15.5 {
+			foundH1 = true
+		}
+	}
+	if !foundH1 {
+		t.Fatalf("expected compact H1 font size 15.5 (13+2.5), got %+v", dec.LineStyles)
+	}
+	imgStart, imgEnd := linesByteRange(st.Buffer, 4, 4)
+	imgReplaced := false
+	for _, rep := range dec.Replacements {
+		if rep.Start == imgStart && rep.End == imgEnd {
+			imgReplaced = true
+		}
+	}
+	if !imgReplaced {
+		t.Fatalf("CompactNote must always hide standalone image source even when caret is on it")
+	}
+	hasMath := false
+	for _, blk := range dec.Blocks {
+		if strings.HasPrefix(blk.Label, "数学公式") || strings.HasPrefix(blk.Label, "Math:") {
+			hasMath = true
+		}
+	}
+	if !hasMath {
+		t.Fatalf("CompactNote must emit math block widget")
+	}
+
+	// Place caret on line 5 (blank line just above trailing math block 6..8) and skip down.
+	aboveMath := st.Buffer.Offset(editor.Pos{Line: 5, Col: 0})
+	st.Select(aboveMath, aboveMath)
+	handled, modified := SkipNonEditableBlockVertical(st, true, true)
+	if !handled || !modified {
+		t.Fatalf("expected SkipNonEditableBlockVertical to append newline after trailing math block, handled=%v modified=%v", handled, modified)
+	}
+	if st.Buffer.LineCount() != 10 {
+		t.Fatalf("expected new trailing line (10 lines), got %d (%q)", st.Buffer.LineCount(), st.Buffer.String())
+	}
+	if got := st.CursorPos().Line; got != 9 {
+		t.Fatalf("expected caret on new line 9, got %d", got)
+	}
+
+	// Verify UTF-8 rune boundary safety when skipping vertically from ASCII line to Chinese line.
+	utfDoc := "abcdef\n$$\nx\n$$\n中文向量检索测试"
+	utfSt := &editor.State{Buffer: editor.NewBuffer(utfDoc)}
+	utfSt.Select(4, 4) // ASCII col 4
+	if h, _ := SkipNonEditableBlockVertical(utfSt, true, true); !h {
+		t.Fatalf("expected vertical skip over math block")
+	}
+	utfSt.Buffer.Edit(editor.Edit{Start: utfSt.Selection().Head, End: utfSt.Selection().Head, Text: "!"})
+	if !strings.Contains(utfSt.Buffer.String(), "中文向量!检索测试") {
+		t.Fatalf("expected UTF-8 safe rune-column landing, got %q", utfSt.Buffer.String())
+	}
+
+	// Verify IsStandaloneImageLine rejects trailing caption text after <img> and non-img prefixes like <image>.
+	if !IsStandaloneImageLine(`<img src="a.png" />`) || !IsStandaloneImageLine(`<img src="a.png"></img>`) {
+		t.Fatalf("expected valid standalone HTML img lines accepted")
+	}
+	if IsStandaloneImageLine(`<img src="a.png">caption`) {
+		t.Fatalf("expected HTML img line with trailing text rejected")
+	}
+	if IsStandaloneImageLine(`<image src="photo.png">`) {
+		t.Fatalf("expected <image> tag rejected by IsStandaloneImageLine")
+	}
+	if _, ok := parseHTMLImageTag(`<image src="photo.png">`); ok {
+		t.Fatalf("expected <image> tag rejected by parseHTMLImageTag")
+	}
+
+	// Verify FlushCodeSessions does not mark an edit synced when the fence moved before ReconcileBuffer.
+	movedDoc := "```go\nold()\n```"
+	movedSt := &editor.State{Buffer: editor.NewBuffer(movedDoc)}
+	movedUI := NewInteractiveState()
+	movedUI.ReconcileBuffer(movedSt.Buffer)
+	movedSess := movedUI.EnsureCodeSession(0, "go", "old()")
+	movedSess.State.Buffer.Edit(editor.Edit{Start: 0, End: movedSess.State.Buffer.Len(), Text: "moved()"})
+	movedSt.Buffer.Edit(editor.Edit{Start: 0, End: 0, Text: "intro\n"})
+	if FlushCodeSessions(movedSt.Buffer, movedUI) {
+		t.Fatalf("expected FlushCodeSessions to skip moved fence before ReconcileBuffer")
+	}
+	movedUI.ReconcileBuffer(movedSt.Buffer)
+	if !FlushCodeSessions(movedSt.Buffer, movedUI) {
+		t.Fatalf("expected FlushCodeSessions to flush pending edit once fence is reconciled")
+	}
+	if !strings.Contains(movedSt.Buffer.String(), "moved()") {
+		t.Fatalf("expected moved fence body updated after reconcile+flush, got %q", movedSt.Buffer.String())
+	}
+
+	// Verify unclosed fenced code block in RenderMarkdownNoteInteractive keeps content out of math/image rendering.
+	var clickedMath bool
+	var clicked bool
+	unclosedTester := ui.NewTester(func(c *ui.Context) {
+		RenderMarkdownNoteInteractive(c, "```go\n![plot](pic.png)\n$$x$$", MarkdownNoteRenderOpts{
+			KeyPrefix: "unclosed-note",
+			FontSize:  13,
+		}, func(_ int, isMath bool) {
+			clicked = true
+			clickedMath = isMath
+		})
+	}, 400, 300)
+	unclosedTester.Frame()
+	wantCode := "![plot](pic.png)\n$$x$$"
+	if !unclosedTester.HasText(wantCode) {
+		t.Fatalf("expected unclosed fenced code rendered literally, texts=%v", unclosedTester.Texts())
+	}
+	if err := unclosedTester.Click(wantCode); err != nil {
+		t.Fatalf("clicking unclosed fenced code failed: %v", err)
+	}
+	unclosedTester.Frame()
+	if !clicked || clickedMath {
+		t.Fatalf("expected unclosed fenced code click to report clicked=true isMath=false, got clicked=%v isMath=%v", clicked, clickedMath)
+	}
+
+	// Verify FlushCodeSessions writes back unsynced embedded code-editor changes.
+	codeDoc := "```go\nold()\n```"
+	codeSt := &editor.State{Buffer: editor.NewBuffer(codeDoc)}
+	codeUI := NewInteractiveState()
+	sess := codeUI.EnsureCodeSession(0, "go", "old()")
+	sess.State.Buffer.Edit(editor.Edit{Start: 0, End: sess.State.Buffer.Len(), Text: "updated()"})
+	if !FlushCodeSessions(codeSt.Buffer, codeUI) {
+		t.Fatalf("expected FlushCodeSessions to flush dirty code session")
+	}
+	if !strings.Contains(codeSt.Buffer.String(), "updated()") {
+		t.Fatalf("expected flushed code in parent buffer, got %q", codeSt.Buffer.String())
+	}
+
+	// Verify CommitMathEditor syncs unsynced MathEditor.Buffer edits immediately before committing.
+	mathBuf := editor.NewBuffer("$$\na+b\n$$")
+	mathUI := NewInteractiveState()
+	mathUI.OpenMathEditor(0, "a+b")
+	mBuf := editor.NewBuffer("a+b")
+	mathUI.MathEditor = &editor.State{Buffer: mBuf}
+	mathUI.MathEditorSyncVer = mBuf.Version()
+	mBuf.Edit(editor.Edit{Start: 0, End: mBuf.Len(), Text: "a+b+c"})
+	CommitMathEditor(mathBuf, mathUI, nil)
+	if !strings.Contains(mathBuf.String(), "a+b+c") {
+		t.Fatalf("expected CommitMathEditor to flush unsynced MathEditor.Buffer, got %q", mathBuf.String())
+	}
+}
+
+func TestAnnotationTableRenderingAndNonHighlightStyles(t *testing.T) {
+	tblMD := strings.Join([]string{
+		"前文说明",
+		"",
+		"| 对比维度 | BM25 | BGE-M3 |",
+		"| :--- | :---: | ---: |",
+		"| 语义 | 词频 | 向量 |",
+	}, "\n")
+
+	blocks := SplitNoteBlocks(tblMD)
+	if len(blocks) != 2 || blocks[1].Kind != NoteBlockTable {
+		t.Fatalf("expected SplitNoteBlocks to yield [Para, Table], got %+v", blocks)
+	}
+
+	var clickedLine int = -1
+	var clickedMath bool
+	tt := ui.NewTester(func(c *ui.Context) {
+		RenderMarkdownNoteInteractive(c, tblMD, MarkdownNoteRenderOpts{
+			KeyPrefix: "tbl-note",
+			FontSize:  13,
+		}, func(ln int, isMath bool) {
+			clickedLine = ln
+			clickedMath = isMath
+		})
+	}, 520, 320)
+	tt.Frame()
+	if tt.HasText("| :--- | :---: | ---: |") {
+		t.Fatalf("expected table delimiter NOT rendered as raw markdown, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("对比维度") || !tt.HasText("向量") {
+		t.Fatalf("expected table header and cell text rendered, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("向量"); err != nil {
+		t.Fatalf("clicking rendered table cell failed: %v", err)
+	}
+	tt.Frame()
+	if clickedLine != 2 || clickedMath {
+		t.Fatalf("expected clicking table cell to report line=2 isMath=false, got line=%d isMath=%v", clickedLine, clickedMath)
+	}
+
+	// Trailing table inside CompactNote must collapse EOF ghost line.
+	st := &editor.State{Buffer: editor.NewBuffer(tblMD)}
+	dec := Compute(st, Options{
+		BaseFontSize:      13,
+		CompactBlankLines: true,
+		CompactNote:       true,
+	})
+	foundCollapsed := false
+	for _, ls := range dec.LineStyles {
+		if ls.Line == 4 && ls.Font.Size == 1 {
+			foundCollapsed = true
+		}
+	}
+	if !foundCollapsed {
+		t.Fatalf("expected trailing CompactNote table EOF line collapsed to size 1, styles=%+v", dec.LineStyles)
+	}
+
+	// Non-highlight styles must NOT emit TextBackgrounds, while StyleHighlight keeps its TextBackground.
+	annDoc := "高亮文字 与 下划线文字 与 波浪线文字 与 删除线文字"
+	hlStart := strings.Index(annDoc, "高亮文字")
+	ulStart := strings.Index(annDoc, "下划线文字")
+	wvStart := strings.Index(annDoc, "波浪线文字")
+	stStart := strings.Index(annDoc, "删除线文字")
+	annSt := &editor.State{Buffer: editor.NewBuffer(annDoc)}
+	annDec := Compute(annSt, Options{
+		BaseFontSize:    14,
+		ShowAnnotations: true,
+		Annotations: []annotations.Note{
+			{ID: "hl", Kind: annotations.TargetText, Style: annotations.StyleHighlight, Color: annotations.ColorYellow, StartOffset: hlStart, EndOffset: hlStart + len("高亮文字")},
+			{ID: "ul", Kind: annotations.TargetText, Style: annotations.StyleUnderline, Color: annotations.ColorBlue, StartOffset: ulStart, EndOffset: ulStart + len("下划线文字")},
+			{ID: "wv", Kind: annotations.TargetText, Style: annotations.StyleWavy, Color: annotations.ColorGreen, StartOffset: wvStart, EndOffset: wvStart + len("波浪线文字")},
+			{ID: "sk", Kind: annotations.TargetText, Style: annotations.StyleStrike, Color: annotations.ColorPink, StartOffset: stStart, EndOffset: stStart + len("删除线文字")},
+		},
+	})
+	if len(annDec.TextBackgrounds) != 1 || annDec.TextBackgrounds[0].Start != hlStart {
+		t.Fatalf("expected only StyleHighlight to emit TextBackground, got %+v", annDec.TextBackgrounds)
+	}
+}
+
+func TestAdaptiveCompactNoteMathAndTableWidth(t *testing.T) {
+	// 1. Table widths shrink proportionally to fit narrow drawers without horizontal scrollbar when feasible.
+	td := TableData{
+		Headers: []string{"对比维度", "传统 BM25 词权重", "BGE-M3 学习型词权重"},
+		Rows: [][]string{
+			{"怎么算出来", "套统计公式（看词频、文档频率、长度）", "神经网络前向推理直接预测"},
+			{"是否依赖全库统计", "是，需要维护全库的 N 和 avgdl", "否，单段文本输入就能直接算出权重"},
+		},
+	}
+	wideCols, wideTotal, wideScroll := resolveCompactNoteTableWidths(nil, td, 760, ProseFont, 12, 8)
+	if wideScroll || wideTotal > 760 || len(wideCols) != 3 {
+		t.Fatalf("expected wide table to fit without scrollbar, cols=%v total=%v scroll=%v", wideCols, wideTotal, wideScroll)
+	}
+	narrowCols, narrowTotal, narrowScroll := resolveCompactNoteTableWidths(nil, td, 220, ProseFont, 12, 8)
+	if narrowScroll {
+		t.Fatalf("expected 3-col table at 220px (>= 3*52) to shrink cleanly without scrollbar, cols=%v total=%v", narrowCols, narrowTotal)
+	}
+	if narrowTotal > 220.5 || narrowTotal < 219.5 {
+		t.Fatalf("expected narrow table totalW == availW (220), got %v cols=%v", narrowTotal, narrowCols)
+	}
+	for i, w := range narrowCols {
+		if w < 52 {
+			t.Fatalf("expected col %d width >= 52, got %v", i, w)
+		}
+	}
+	// Very narrow viewport below cols*52 enables horizontal scroll with floor 52px per col.
+	tinyCols, tinyTotal, tinyScroll := resolveCompactNoteTableWidths(nil, td, 120, ProseFont, 12, 8)
+	if !tinyScroll || tinyTotal != 156 {
+		t.Fatalf("expected tiny table (< 3*52) to enable horizontal scroll with total=156, cols=%v total=%v scroll=%v", tinyCols, tinyTotal, tinyScroll)
+	}
+
+	// 2. Wide math block width measurement scales positively across big ops, fractions, braces, and matrices.
+	wideMath := `Score(Q, D) = \sum_{t \in Q} \underbrace{IDF(t)}_{\text{词有多稀有}} \cdot \frac{f(t, D) \cdot (k_1 + 1)}{f(t, D) + k_1 \cdot \left(1 - b + b \cdot \frac{|D|}{avgdl}\right)}`
+	var baseW, smallW float32
+	tt := ui.NewTester(func(c *ui.Context) {
+		parsed := mathfmt.ParseBlock(wideMath)
+		baseW = measureMathBlockWidth(c, parsed, 14.2)
+		smallW = measureMathBlockWidth(c, parsed, 9.5)
+		ui.Box(c).Width(240).Children(func() {
+			renderCompactNoteMathCard(c, "narrow-math", wideMath, 13, false, c.Theme())
+		})
+	}, 260, 200)
+	tt.Frame()
+	tt.Frame()
+	if baseW <= 240 || smallW >= baseW {
+		t.Fatalf("expected wide math natural width > 240 and smaller font width < baseW, got baseW=%v smallW=%v", baseW, smallW)
+	}
+
+	// 3. CompactNote uses compactNoteTableBlock (labeled 批注表格) and records CompactBlockHeights on render.
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+	tblMD := "| A | B |\n| --- | --- |\n| 1 | 2 |"
+	uiState := NewInteractiveState()
+	st := &editor.State{Buffer: editor.NewBuffer(tblMD)}
+	dec := Compute(st, Options{
+		BaseFontSize:      13,
+		CompactBlankLines: true,
+		CompactNote:       true,
+		UIState:           uiState,
+	})
+	if len(dec.Blocks) != 1 || dec.Blocks[0].Label != "批注表格" {
+		t.Fatalf("expected CompactNote table to use compactNoteTableBlock, got %+v", dec.Blocks)
+	}
+	tblTester := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Width(220).Children(func() {
+			el := ui.Box(c).FillWidth()
+			dec.Blocks[0].Content(c, el, dec.Blocks[0])
+		})
+	}, 240, 240)
+	tblTester.Frame()
+	tblTester.Frame()
+	if uiState.CompactBlockHeights[0] <= 0 {
+		t.Fatalf("expected compactNoteTableBlock to record CompactBlockHeights[0] > 0, got %+v", uiState.CompactBlockHeights)
 	}
 }

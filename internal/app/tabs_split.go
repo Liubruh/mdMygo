@@ -111,6 +111,7 @@ type EditorTab struct {
 
 	// 论文高亮与富文本批注缓存状态（伴生存储于 .mdmygo/<filename>.notes.json，绝不污染原 .md）
 	Notes                  []annotations.Note
+	NotesHistory           *annotations.History
 	NotesLoadedPath        string
 	NotesLoading           bool
 	NotesLoadGen           uint64
@@ -190,6 +191,12 @@ func (w *WindowController) syncActivePointers() {
 		}
 		if w.pdfEditingAnnID != "" {
 			w.commitPDFNoteEdit(prev)
+		}
+		if w.EditingAnnotationID != "" {
+			w.commitAnnotationEditForTab(prev)
+		}
+		if w.mdNotePopAnnID != "" && w.mdNotePopTabID == prev.ID {
+			w.closeMarkdownNotePopover()
 		}
 	}
 	w.lastActiveTab = tab
@@ -339,8 +346,23 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 			}
 			if dx <= 4 && dy <= 4 {
 				if sels := tab.Editor.Selections(); len(sels) == 1 && sels[0].Start() == sels[0].End() {
-					if note := w.findAnnotationAtOffset(tab, sels[0].Head); note != nil {
-						w.RevealAnnotationInPanel(note.ID)
+					if note := w.findExactTextAnnotationAtOffset(tab, sels[0].Head); note != nil {
+						if w.EditingAnnotationID == note.ID {
+							w.commitActiveAnnotationEdit()
+						}
+						w.OpenMarkdownNotePopover(tab, note.ID)
+						if w.AnnotationPanelOpen {
+							w.RightDrawerTab = "notes"
+							w.ActiveAnnotationID = note.ID
+							w.AnnotationScrollPending = true
+							if w.NoteFilterKind != "" && note.Kind != w.NoteFilterKind {
+								w.NoteFilterKind = ""
+							}
+							if w.NoteFilterColor != "" && annotations.NormalizeColor(note.Color) != w.NoteFilterColor {
+								w.NoteFilterColor = ""
+							}
+							tab.NotesRev++
+						}
 					}
 				}
 			}
@@ -359,6 +381,25 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 	}
 	if w.handleLivePreviewClipboard(tab, ev) {
 		return true
+	}
+	// 0.25 Markdown 批注撤销 / 重做（正文版本未变或编辑器无可撤回内容时优先撤回高亮/样式/删除）
+	if (tab.LiveUI == nil || !tab.LiveUI.HasActiveSubEditor()) && w.EditingAnnotationID == "" && w.mdNotePopEditingID == "" && !w.Finding {
+		if ev.Kind == ui.InputKeyDown && (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 && (ev.Mods&ui.Alt) == 0 {
+			if ev.Key == ui.KeyZ && (ev.Mods&ui.Shift) == 0 && w.canUndoAnnotation(tab) {
+				return w.UndoAnnotation(tab)
+			}
+			if ((ev.Key == ui.KeyZ && (ev.Mods&ui.Shift) != 0) || (ev.Key == ui.KeyY && (ev.Mods&ui.Shift) == 0)) && w.canRedoAnnotation(tab) {
+				return w.RedoAnnotation(tab)
+			}
+		}
+		if ev.Kind == ui.InputCommand {
+			if ev.Text == "undo" && w.canUndoAnnotation(tab) {
+				return w.UndoAnnotation(tab)
+			}
+			if ev.Text == "redo" && w.canRedoAnnotation(tab) {
+				return w.RedoAnnotation(tab)
+			}
+		}
 	}
 	if tab.Editor.ReadOnly {
 		return false
@@ -577,101 +618,11 @@ func (w *WindowController) handleDisplayMathVerticalSkip(tab *EditorTab, down bo
 	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
 		return false
 	}
-	sels := tab.Editor.Selections()
-	if len(sels) != 1 || sels[0].Start() != sels[0].End() {
-		return false
+	handled, modified := livepreview.SkipNonEditableBlockVertical(tab.Editor, down, false)
+	if modified {
+		w.syncTabBufferToHost(tab)
 	}
-	b := tab.Editor.Buffer
-	nonEditableSpanAt := func(ln int) (int, int, bool) {
-		if first, last, ok := livepreview.DisplayMathSpanAt(b, ln); ok {
-			return first, last, true
-		}
-		if livepreview.HorizontalRuleAt(b, ln) {
-			return ln, ln, true
-		}
-		return 0, 0, false
-	}
-	head := sels[0].Head
-	pos := b.Pos(head)
-	curLine := pos.Line
-	lineRaw := strings.TrimRight(b.Line(curLine), "\r")
-	lineStart := b.Offset(editor.Pos{Line: curLine, Col: 0})
-	lineEnd := lineStart + len(lineRaw)
-
-	// 若当前行发生软折行且光标尚未处于该行末/首视觉折行，先让编辑器在行内上下移动
-	if down {
-		if rCur, ok1 := tab.Editor.Rect(head); ok1 {
-			if rEnd, ok2 := tab.Editor.Rect(lineEnd); ok2 && rCur.Y+rCur.H*0.5 < rEnd.Y {
-				return false
-			}
-		}
-		// 判定当前行本身或其紧邻下一行是否为不可就地展开的块（$$...$$ / ---）
-		var jumpAfter int
-		if _, mLast, ok := nonEditableSpanAt(curLine); ok {
-			jumpAfter = mLast + 1
-		} else if curLine+1 < b.LineCount() {
-			if _, mLast, ok := nonEditableSpanAt(curLine + 1); ok {
-				jumpAfter = mLast + 1
-			} else {
-				return false
-			}
-		} else {
-			return false
-		}
-		// 若连续多个公式块/分隔线紧挨在一起，一并跳过
-		for jumpAfter < b.LineCount() {
-			if _, mLast, ok := nonEditableSpanAt(jumpAfter); ok {
-				jumpAfter = mLast + 1
-				continue
-			}
-			break
-		}
-		if jumpAfter >= b.LineCount() {
-			b.Edit(editor.Edit{Start: b.Len(), End: b.Len(), Text: "\n"})
-			tab.Editor.Select(b.Len(), b.Len())
-			w.syncTabBufferToHost(tab)
-			return true
-		}
-		targetRaw := strings.TrimRight(b.Line(jumpAfter), "\r")
-		col := min(pos.Col, len(targetRaw))
-		targetOff := b.Offset(editor.Pos{Line: jumpAfter, Col: col})
-		tab.Editor.Select(targetOff, targetOff)
-		return true
-	}
-
-	// 向上跳过公式块/分隔线
-	if rCur, ok1 := tab.Editor.Rect(head); ok1 {
-		if rStart, ok2 := tab.Editor.Rect(lineStart); ok2 && rCur.Y > rStart.Y+2 {
-			return false
-		}
-	}
-	var jumpBefore int
-	if mFirst, _, ok := nonEditableSpanAt(curLine); ok {
-		jumpBefore = mFirst - 1
-	} else if curLine-1 >= 0 {
-		if mFirst, _, ok := nonEditableSpanAt(curLine - 1); ok {
-			jumpBefore = mFirst - 1
-		} else {
-			return false
-		}
-	} else {
-		return false
-	}
-	for jumpBefore >= 0 {
-		if mFirst, _, ok := nonEditableSpanAt(jumpBefore); ok {
-			jumpBefore = mFirst - 1
-			continue
-		}
-		break
-	}
-	if jumpBefore < 0 {
-		return false
-	}
-	targetRaw := strings.TrimRight(b.Line(jumpBefore), "\r")
-	col := min(pos.Col, len(targetRaw))
-	targetOff := b.Offset(editor.Pos{Line: jumpBefore, Col: col})
-	tab.Editor.Select(targetOff, targetOff)
-	return true
+	return handled
 }
 
 func (w *WindowController) handleMarkdownListEnter(tab *EditorTab) bool {
@@ -1116,6 +1067,36 @@ func (w *WindowController) CloseTab(paneIdx, tabIdx int) {
 	closing := pane.Tabs[tabIdx]
 	if !w.isHostShared(closing.Host, closing) {
 		w.autoSaveTabIfNeeded(closing)
+	}
+	if closing.IsPDF && closing.PDF != nil {
+		pdfShared := false
+		for _, p := range w.Panes {
+			if p == nil {
+				continue
+			}
+			for _, t := range p.Tabs {
+				if t != nil && t != closing && t.PDF == closing.PDF {
+					pdfShared = true
+					break
+				}
+			}
+			if pdfShared {
+				break
+			}
+		}
+		if !pdfShared {
+			closing.PDF.CommitPopoverNoteEdit()
+		}
+		if w.pdfEditingAnnID != "" && closing == w.activeTab() {
+			w.commitPDFNoteEdit(closing)
+		}
+	} else {
+		if closing == w.activeTab() && w.EditingAnnotationID != "" {
+			w.commitAnnotationEditForTab(closing)
+		}
+		if w.mdNotePopAnnID != "" && w.mdNotePopTabID == closing.ID {
+			w.closeMarkdownNotePopover()
+		}
 	}
 	w.closeTabPDFIfUnused(closing)
 
@@ -2601,12 +2582,26 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 						})
 					}
 
-					// 行首/行间 "/" 与 "\" 快捷组件菜单 + 双向链接 [[ 补全菜单 + 脚注悬浮预览 + 论文划词高亮条 + 右页边批注微胶囊 + 左侧 "+" 区块格式选择器（仅活动窗格）
+					if cfg.ShowAnnotations && len(tab.Notes) > 0 {
+						notesSnap := tab.Notes
+						activeAnnID := w.ActiveAnnotationID
+						ui.Box(c.Key(fmt.Sprintf("ann-strokes-%d-%d", paneIdx, tab.ID))).
+							Absolute().Fill().PassThrough().DrawOver(func(p *ui.Painter, r ui.Rect) {
+							livepreview.PaintTextAnnotationDecorations(p, r, tab.Editor, notesSnap, activeAnnID)
+						})
+					}
+
+					// 行首/行间 "/" 与 "\" 快捷组件菜单 + 双向链接 [[ 补全菜单 + 脚注悬浮预览 + 论文划词高亮条 + 右页边批注微胶囊 + 原位批注浮层 + 左侧 "+" 区块格式选择器（仅活动窗格）
 					if w.ActivePane == paneIdx {
+						floatMinTop := float32(10)
+						if !hasTabBar && cfg.GlassEffect {
+							floatMinTop = max(dragH, 48) + 8
+						}
 						w.renderSlashMenuForTab(c, cfg, tab, edBounds.W, edBounds.H)
 						w.renderWikiLinkMenuForTab(c, cfg, tab, edBounds.W, edBounds.H)
-						w.renderSelectionAnnotationBarForTab(c, cfg, tab, edBounds.W, edBounds.H)
+						w.renderSelectionAnnotationBarForTab(c, cfg, tab, edBounds.W, edBounds.H, floatMinTop)
 						w.renderMarginAnnotationPillsForTab(c, cfg, tab, horizPad, edBounds.H)
+						w.renderMarkdownNotePopoverForTab(c, cfg, tab, edBounds.W, edBounds.H, floatMinTop)
 						w.renderFootnotePopupForTab(c, cfg, tab)
 						w.renderBlockPickerForTab(c, cfg, tb, tab, hasTabBar, horizPad, edBounds.H)
 					}

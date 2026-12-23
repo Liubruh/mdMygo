@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Liubruh/mdMygo/internal/annotations"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
-	"github.com/Liubruh/mdMygo/internal/mathfmt"
 	"github.com/Liubruh/mdMygo/internal/themes"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 type blockAnnotationCtx struct {
@@ -142,14 +143,15 @@ func renderBlockCommentButton(
 
 // MarkdownNoteRenderOpts 配置批注卡片内部完整 Markdown（含公式、代码、图片）的 GPU 渲染参数。
 type MarkdownNoteRenderOpts struct {
-	FontFamily    string
-	FontSize      float32
-	BaseDir       string
-	ThemeSpec     themes.Spec
-	UIState       *InteractiveState
-	OnOpenLink    func(string)
-	OnAssetLoaded func()
-	KeyPrefix     string
+	FontFamily     string
+	FontSize       float32
+	BaseDir        string
+	ThemeSpec      themes.Spec
+	UIState        *InteractiveState
+	OnOpenLink     func(string)
+	OnAssetLoaded  func()
+	OnOpenLightbox func(src ui.ImageSource, title string, width, height int)
+	KeyPrefix      string
 }
 
 // NoteBlockKind 表示批注正文中可独立原地即时渲染的语义块类型。
@@ -160,6 +162,7 @@ const (
 	NoteBlockMath
 	NoteBlockCode
 	NoteBlockImage
+	NoteBlockTable
 )
 
 // NoteBlock 描述批注正文中的一个独立语义块（段落 / $$公式块$$ / 围栏代码块 / 图片）。
@@ -228,6 +231,17 @@ func SplitNoteBlocks(body string) []NoteBlock {
 			i = end
 			continue
 		}
+		// 2.5 GFM 表格 | ... |
+		if strings.HasPrefix(trimmed, "|") && i+1 < len(lines) && isTableDelimiter(lines[i+1]) {
+			flushPara()
+			end := i + 1
+			for end+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[end+1]), "|") {
+				end++
+			}
+			out = append(out, NoteBlock{Kind: NoteBlockTable, Raw: strings.Join(lines[i:end+1], "\n")})
+			i = end
+			continue
+		}
 		// 3. 独立图片行 ![alt](src) 或 <img>
 		if _, ok := parseMarkdownImageLine(trimmed); ok {
 			flushPara()
@@ -276,155 +290,594 @@ func RenderMarkdownNoteBlock(c *ui.Context, blk NoteBlock, opts MarkdownNoteRend
 	if codeCol.A == 0 {
 		codeCol = t.Accent
 	}
-	codeBg := codeCol.Alpha(0.11)
+	codeBg := opts.ThemeSpec.InlineCodeBg
+	if codeBg.A == 0 {
+		codeBg = codeCol.Alpha(0.11)
+	}
+	lhPx, _ := RoundedLineMetrics(fs, 1.60)
 	inlineOpts := inlineRichOpts{
-		FontFamily:  fontFamily,
-		FontSize:    fs,
-		TextColor:   t.Text,
-		CodeColor:   codeCol,
-		CodeBg:      codeBg,
-		AccentColor: t.Accent,
-		Align:       ui.Start,
-		LineHeight:  1.62,
+		FontFamily:            fontFamily,
+		FontSize:              fs,
+		TextColor:             t.Text,
+		CodeColor:             codeCol,
+		CodeBg:                codeBg,
+		AccentColor:           t.Accent,
+		Align:                 ui.Start,
+		FixedLineHeight:       lhPx,
+		MatchEditorInlineCode: true,
 	}
 
 	raw := strings.TrimSpace(strings.ReplaceAll(blk.Raw, "\r\n", "\n"))
 	if raw == "" {
 		ui.Text(c, i18n.T("点击直接写批注，支持 Markdown / $公式$ / Ctrl+V 贴图…", "Click to write note (supports Markdown / $math$ / Ctrl+V image)…")).
-			FontSize(fs - 0.5).TextColor(t.TextMuted.Alpha(0.68))
+			Font(fontFamily).FontSize(fs - 0.5).FixedLineHeight(lhPx).TextColor(t.TextMuted.Alpha(0.68))
 		return
 	}
 
 	switch blk.Kind {
 	case NoteBlockCode:
-		lines := strings.Split(raw, "\n")
-		lang := ""
-		codeBody := raw
-		if _, _, l, ok := FencePrefix(strings.TrimSpace(lines[0])); ok {
-			lang = l
-			end := len(lines)
-			if end > 1 && strings.HasPrefix(strings.TrimSpace(lines[end-1]), "```") || (end > 1 && strings.HasPrefix(strings.TrimSpace(lines[end-1]), "~~~")) {
-				end--
-			}
-			if end > 1 {
-				codeBody = strings.Join(lines[1:end], "\n")
-			} else {
-				codeBody = ""
-			}
-		}
-		ui.Column(c.Key(opts.KeyPrefix+"-code")).FillWidth().
-			Padding(7, 10).Gap(3).Radius(6).Background(t.Surface).Children(func() {
-			if lang != "" {
-				ui.Text(c, lang).Font(MonoFont).FontSize(fs - 2.5).TextColor(t.TextMuted.Alpha(0.75))
-			}
-			ui.Text(c, codeBody).Font(MonoFont).FontSize(fs - 1).TextColor(t.Text).LineHeight(1.5)
-		})
+		renderNoteCodeBlock(c, opts.KeyPrefix+"-code", raw, fs, t)
 		return
 
 	case NoteBlockMath:
-		expr := strings.TrimSpace(raw)
-		expr = strings.TrimPrefix(expr, "$$")
-		expr = strings.TrimSuffix(expr, "$$")
-		expr = strings.TrimSpace(expr)
-		parsed := mathfmt.ParseBlock(expr)
-		mathSz := max(float32(14), fs+1.2)
-		ui.ScrollHorizontal(c.Key(opts.KeyPrefix+"-math")).FillWidth().
-			Scrollbars(false).Background(t.Surface).
-			Radius(6).Padding(9, 12).Children(func() {
-			ui.Row(c).MinWidth(280).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-				if parsed.IsCases {
-					ui.Text(c, "{").Font(MathFont).FontSize(mathSz * 1.9).TextColor(t.Text).Padding(0, 4, 0, 0)
-				}
-				ui.Column(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					for _, ln := range parsed.Lines {
-						renderMathNodes(c, ln.Nodes, mathSz, t.Text, t.TextMuted)
-					}
-				})
-			})
+		expr := extractDisplayMathExpr(raw)
+		ui.Box(c).FillWidth().Padding(4, 0).Children(func() {
+			renderCompactNoteMathCard(c, opts.KeyPrefix+"-math", expr, fs, false, t)
+		})
+		return
+
+	case NoteBlockTable:
+		ui.Box(c).FillWidth().Padding(4, 0).Children(func() {
+			renderNoteTable(c, opts.KeyPrefix+"-tbl", strings.Split(raw, "\n"), fs, fontFamily, inlineOpts, t, opts.OnOpenLink)
 		})
 		return
 
 	case NoteBlockImage:
 		if imgSpec, ok := parseMarkdownImageLine(raw); ok {
-			renderNoteImage(c, opts.KeyPrefix+"-img", imgSpec, opts)
+			ui.Box(c).FillWidth().Padding(4, 0).Children(func() {
+				renderNoteImage(c, opts.KeyPrefix+"-img", imgSpec, opts)
+			})
 			return
 		}
 		if strings.HasPrefix(strings.ToLower(raw), "<img") {
 			if imgSpec, ok := parseHTMLImageTag(raw); ok {
-				renderNoteImage(c, opts.KeyPrefix+"-himg", imgSpec, opts)
+				ui.Box(c).FillWidth().Padding(4, 0).Children(func() {
+					renderNoteImage(c, opts.KeyPrefix+"-himg", imgSpec, opts)
+				})
 				return
 			}
 		}
 	}
 
-	// 普通段落 / 标题 / 引用 / 列表（支持行内 Markdown 与 $...$ 公式）
+	// 普通段落 / 标题 / 引用 / 列表（与 CompactNote 编辑态像素级对齐，无额外行间距）
 	lines := strings.Split(raw, "\n")
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		prevBlank := false
+	ui.Column(c).FillWidth().Gap(0).Children(func() {
 		for idx, ln := range lines {
 			trimmed := strings.TrimSpace(ln)
 			if trimmed == "" {
-				if !prevBlank {
-					ui.Box(c).Height(5)
-					prevBlank = true
-				}
+				ui.Box(c).FillWidth().Height(6)
 				continue
 			}
-			prevBlank = false
-			if m := reHeading.FindStringSubmatchIndex(trimmed); m != nil {
-				lvl := m[3] - m[2]
-				hText := strings.TrimSpace(trimmed[m[1]:])
-				hSz := fs + 2.5
-				if lvl == 2 {
-					hSz = fs + 1.5
-				} else if lvl >= 3 {
-					hSz = fs + 0.6
+			renderNoteTextLine(c, fmt.Sprintf("%s-p-%d", opts.KeyPrefix, idx), ln, fs, fontFamily, inlineOpts, t, opts.OnOpenLink)
+		}
+	})
+}
+
+func renderNoteCodeBlock(c *ui.Context, key, raw string, fs float32, t *ui.Theme) {
+	lines := strings.Split(raw, "\n")
+	lang := ""
+	codeBody := raw
+	if marker, cnt, l, ok := FencePrefix(strings.TrimSpace(lines[0])); ok {
+		lang = l
+		end := len(lines)
+		if end > 1 && IsClosingFence(strings.TrimSpace(lines[end-1]), marker, cnt) {
+			end--
+		}
+		if end > 1 {
+			codeBody = strings.Join(lines[1:end], "\n")
+		} else {
+			codeBody = ""
+		}
+	}
+	codeFontSize := max(float32(11), fs-1)
+	ui.Box(c).FillWidth().Padding(4, 0).Children(func() {
+		ui.Column(c.Key(key)).FillWidth().
+			Padding(7, 10).Gap(3).Radius(6).Background(t.Surface).Children(func() {
+			if lang != "" {
+				ui.Text(c, lang).Font(MonoFont).FontSize(max(float32(9), fs-2.5)).TextColor(t.TextMuted.Alpha(0.75))
+			}
+			ui.Text(c, codeBody).Font(MonoFont).FontSize(codeFontSize).TextColor(t.Text).LineHeight(1.5)
+		})
+	})
+}
+
+func extractDisplayMathExpr(raw string) string {
+	expr := strings.TrimSpace(raw)
+	expr = strings.TrimPrefix(expr, "$$")
+	expr = strings.TrimSuffix(expr, "$$")
+	return strings.TrimSpace(expr)
+}
+
+func renderNoteTable(c *ui.Context, key string, tableLines []string, fs float32, fontFamily string, inlineOpts inlineRichOpts, t *ui.Theme, onOpenLink func(string)) bool {
+	td := ParseTable(tableLines)
+	cols := len(td.Headers)
+	if cols == 0 {
+		return false
+	}
+	cellFont := max(float32(11.5), fs*0.91)
+	cellLHPx, _ := RoundedLineMetrics(cellFont, 1.45)
+	const (
+		cellPadV float32 = 5
+		cellPadH float32 = 8
+	)
+
+	var linkHandled bool
+	renderCell := func(cellKey string, colIdx int, colW float32, text string, isHeader bool) {
+		al := AlignLeft
+		if colIdx < len(td.Aligns) {
+			al = td.Aligns[colIdx]
+		}
+		cOpts := inlineOpts
+		cOpts.FontSize = cellFont
+		cOpts.FixedLineHeight = cellLHPx
+		cOpts.BoldBase = isHeader
+		cOpts.Align = alignToUI(al)
+		cOpts.BreakLongTokens = true
+		cellEl := ui.Column(c.Key(cellKey)).Width(colW).Shrink(0).MinWidth(0).
+			Padding(cellPadV, cellPadH).Gap(2).AlignItems(ui.Start).Justify(ui.Start)
+		if colIdx > 0 {
+			cellEl.BorderWidth(0, 0, 0, 1).BorderColor(t.Border.Alpha(0.45))
+		}
+		cellEl.Children(func() {
+			visLines := splitCellVisualLines(text)
+			for li, vln := range visLines {
+				if strings.TrimSpace(vln) == "" {
+					ui.Box(c).Height(cellLHPx)
+					continue
 				}
-				ui.Row(c).FillWidth().Children(func() {
-					ui.Text(c, hText).Font(fontFamily).FontSize(hSz).Bold().TextColor(t.Text)
+				var lnURL string
+				rowEl := ui.Row(c.Key(fmt.Sprintf("%s-l%d", cellKey, li))).FillWidth().Justify(alignToUI(al))
+				rowEl.Children(func() {
+					_, lnURL = renderInlineMarkdownText(c, vln, cOpts)
 				})
-				continue
+				if lnURL != "" && onOpenLink != nil && len(parseInlineMarkdownSegs(vln)) == 1 && rowEl.Clicked() {
+					onOpenLink(lnURL)
+					linkHandled = true
+				}
 			}
-			if strings.HasPrefix(trimmed, ">") {
-				qBody := strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
-				ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(8).Padding(1, 0).Children(func() {
-					ui.Box(c).Width(2.5).Radius(1.5).Background(t.Accent.Alpha(0.5)).Shrink(0)
-					qOpts := inlineOpts
-					qOpts.TextColor = t.Text.Alpha(0.75)
-					ui.Box(c).Grow(1).Children(func() {
-						renderInlineMarkdownText(c, qBody, qOpts)
+		})
+	}
+
+	wrap := ui.Box(c.Key(key + "-wrap")).FillWidth()
+	availW := wrap.LayoutBounds().W - 2
+	colWidths, totalW, needsHScroll := resolveCompactNoteTableWidths(c, td, availW, fontFamily, cellFont, cellPadH)
+	if availW <= 0 {
+		wrap.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if r.W > 2 && totalW > r.W-2 {
+				p.AnimationFrame()
+			}
+		})
+	}
+	wrap.Children(func() {
+		ui.ScrollHorizontal(c.Key(key + "-hscroll")).FillWidth().Scrollbars(needsHScroll).Children(func() {
+			ui.Column(c.Key(key)).Width(totalW).Shrink(0).
+				Radius(6).Border(1, t.Border.Alpha(0.75)).Clip().Children(func() {
+				ui.Row(c.Key(key + "-hdr")).FillWidth().Background(t.Surface).AlignItems(ui.Stretch).Children(func() {
+					for j := 0; j < cols; j++ {
+						renderCell(fmt.Sprintf("%s-h-%d", key, j), j, colWidths[j], td.Headers[j], true)
+					}
+				})
+				for rIdx, row := range td.Rows {
+					ui.Row(c.Key(fmt.Sprintf("%s-r-%d", key, rIdx))).FillWidth().AlignItems(ui.Stretch).
+						BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.45)).Children(func() {
+						for j := 0; j < cols; j++ {
+							val := ""
+							if j < len(row) {
+								val = row[j]
+							}
+							renderCell(fmt.Sprintf("%s-c-%d-%d", key, rIdx, j), j, colWidths[j], val, false)
+						}
 					})
-				})
-				continue
-			}
-			if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, "+ ") {
-				itemBody := strings.TrimSpace(trimmed[2:])
-				bullet := "•"
-				if strings.HasPrefix(itemBody, "[ ] ") {
-					bullet = "☐"
-					itemBody = strings.TrimSpace(itemBody[4:])
-				} else if strings.HasPrefix(itemBody, "[x] ") || strings.HasPrefix(itemBody, "[X] ") {
-					bullet = "☑"
-					itemBody = strings.TrimSpace(itemBody[4:])
 				}
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Start).Children(func() {
-					ui.Text(c, bullet).FontSize(fs).TextColor(t.Accent).Shrink(0)
-					ui.Box(c).Grow(1).Children(func() {
-						renderInlineMarkdownText(c, itemBody, inlineOpts)
-					})
-				})
-				continue
-			}
-			row := ui.Row(c.Key(fmt.Sprintf("%s-p-%d", opts.KeyPrefix, idx))).FillWidth()
-			var linkTarget string
-			row.Children(func() {
-				_, linkTarget = renderInlineMarkdownText(c, ln, inlineOpts)
 			})
-			if linkTarget != "" && opts.OnOpenLink != nil && len(parseInlineMarkdownSegs(ln)) == 1 && row.Clicked() {
-				opts.OnOpenLink(linkTarget)
+		})
+	})
+	return linkHandled
+}
+
+// PaintTextAnnotationDecorations draws Underline, Wavy, and Strike strokes over TargetText annotations.
+// StyleHighlight continues to paint via editor.TextBackgrounds underneath text.
+func PaintTextAnnotationDecorations(p *ui.Painter, bounds ui.Rect, ed *editor.State, notes []annotations.Note, activeID string) {
+	if p == nil || ed == nil || ed.Buffer == nil || len(notes) == 0 || bounds.H <= 0 {
+		return
+	}
+	b := ed.Buffer
+	bufLen := b.Len()
+	if bufLen <= 0 {
+		return
+	}
+	type segRect struct{ x0, x1, y, h float32 }
+	emitStroke := func(style string, sr segRect, col ui.Color, active bool) {
+		if sr.x1 <= sr.x0 || sr.h <= 0 {
+			return
+		}
+		if sr.y+sr.h < -4 || sr.y > bounds.H+4 || sr.x1 < -4 || sr.x0 > bounds.W+4 {
+			return
+		}
+		bx0 := bounds.X + sr.x0
+		bx1 := bounds.X + sr.x1
+		by := bounds.Y + sr.y
+		switch style {
+		case annotations.StyleUnderline:
+			lw := float32(1.8)
+			if active {
+				lw = 2.4
+			}
+			y := by + sr.h - 2
+			p.Line(bx0, y, bx1, y, lw, col)
+		case annotations.StyleStrike:
+			lw := float32(1.6)
+			if active {
+				lw = 2.2
+			}
+			y := by + sr.h*0.54
+			p.Line(bx0, y, bx1, y, lw, col)
+		case annotations.StyleWavy:
+			lw := float32(1.5)
+			if active {
+				lw = 2.0
+			}
+			drawNoteWavyLine(p, bx0, by+sr.h-2, bx1-bx0, lw, col)
+		}
+	}
+
+	for _, n := range notes {
+		if n.Kind != annotations.TargetText {
+			continue
+		}
+		style := annotations.NormalizeStyle(n.Style)
+		if style == annotations.StyleHighlight {
+			continue
+		}
+		sOff := max(0, min(n.StartOffset, bufLen))
+		eOff := max(0, min(n.EndOffset, bufLen))
+		if eOff <= sOff {
+			continue
+		}
+		col := HighlightAccentColor(n.Color)
+		active := activeID != "" && n.ID == activeID
+		r0, ok0 := ed.Rect(sOff)
+		r1, ok1 := ed.Rect(eOff)
+		if ok0 && ok1 {
+			if r1.Y < -4 && r0.Y < -4 {
+				continue
+			}
+			if r0.Y > bounds.H+4 && r1.Y > bounds.H+4 {
+				continue
+			}
+			if r1.Y >= r0.Y-2 && r1.Y <= r0.Y+2 && r1.X > r0.X {
+				emitStroke(style, segRect{x0: r0.X, x1: r1.X, y: r0.Y, h: r0.H}, col, active)
+				continue
+			}
+		}
+		// Multi-line or soft-wrapped fallback: merge consecutive runes sharing one visual row.
+		slice := b.Slice(sOff, eOff)
+		var hasCur bool
+		var cur segRect
+		flush := func() {
+			if hasCur {
+				emitStroke(style, cur, col, active)
+				hasCur = false
+			}
+		}
+		off := sOff
+		for len(slice) > 0 {
+			r, sz := utf8.DecodeRuneInString(slice)
+			if r == '\n' || r == '\r' {
+				flush()
+				slice = slice[sz:]
+				off += sz
+				continue
+			}
+			ra, oka := ed.Rect(off)
+			rb, okb := ed.Rect(off + sz)
+			if oka && okb && rb.Y >= ra.Y-2 && rb.Y <= ra.Y+2 && rb.X > ra.X {
+				if hasCur && ra.Y >= cur.y-2 && ra.Y <= cur.y+2 {
+					cur.x0 = min(cur.x0, ra.X)
+					cur.x1 = max(cur.x1, rb.X)
+					cur.h = max(cur.h, ra.H)
+				} else {
+					flush()
+					cur = segRect{x0: ra.X, x1: rb.X, y: ra.Y, h: ra.H}
+					hasCur = true
+				}
+			} else if oka {
+				glyphW := max(ra.W, ed.Font.Size*0.55)
+				if r > 0x7F {
+					glyphW = max(ra.W, ed.Font.Size*0.95)
+				}
+				if hasCur && ra.Y >= cur.y-2 && ra.Y <= cur.y+2 {
+					cur.x0 = min(cur.x0, ra.X)
+					cur.x1 = max(cur.x1, ra.X+glyphW)
+					cur.h = max(cur.h, ra.H)
+				} else {
+					flush()
+					cur = segRect{x0: ra.X, x1: ra.X + glyphW, y: ra.Y, h: ra.H}
+					hasCur = true
+				}
+				flush()
+			}
+			slice = slice[sz:]
+			off += sz
+		}
+		flush()
+	}
+}
+
+func drawNoteWavyLine(p *ui.Painter, x, y, w, strokeW float32, c ui.Color) {
+	if w <= 2 {
+		return
+	}
+	var path ui.Path
+	path.MoveTo(x, y)
+	const step float32 = 4
+	up := true
+	for cur := x; cur < x+w; cur += step {
+		nx := min(x+w, cur+step)
+		cy := y + 1.8
+		if up {
+			cy = y - 1.8
+		}
+		path.QuadTo((cur+nx)*0.5, cy, nx, y)
+		up = !up
+	}
+	p.StrokePath(&path, strokeW, c)
+}
+
+func renderNoteTextLine(c *ui.Context, key, ln string, fs float32, fontFamily string, inlineOpts inlineRichOpts, t *ui.Theme, onOpenLink func(string)) bool {
+	trimmed := strings.TrimSpace(ln)
+	if m := reHeading.FindStringSubmatchIndex(trimmed); m != nil {
+		lvl := m[3] - m[2]
+		hText := strings.TrimSpace(trimmed[m[1]:])
+		hSz := noteHeadingSize(lvl, fs)
+		hLHPx, _ := RoundedLineMetrics(hSz, 1.45)
+		hOpts := inlineOpts
+		hOpts.FontSize = hSz
+		hOpts.FixedLineHeight = hLHPx
+		hOpts.BoldBase = true
+		hOpts.TextColor = t.Text
+		ui.Row(c.Key(key)).FillWidth().AlignItems(ui.Start).Children(func() {
+			renderInlineMarkdownText(c, hText, hOpts)
+		})
+		return false
+	}
+	if m := reQuote.FindStringSubmatchIndex(ln); m != nil {
+		qBody := ln[m[1]:]
+		ui.Row(c.Key(key)).FillWidth().AlignItems(ui.Start).Gap(0).Children(func() {
+			ui.Text(c, "▎ ").Font(fontFamily).FontSize(fs).FixedLineHeight(inlineOpts.FixedLineHeight).TextColor(t.Text.Alpha(0.55)).Shrink(0)
+			renderInlineMarkdownText(c, qBody, inlineOpts)
+		})
+		return false
+	}
+	if m := reTask.FindStringSubmatchIndex(ln); m != nil {
+		lead := ln[:m[3]]
+		lead = strings.Replace(lead, "- ", "• ", 1)
+		lead = strings.Replace(lead, "* ", "• ", 1)
+		lead = strings.Replace(lead, "+ ", "• ", 1)
+		bullet := "☐ "
+		if strings.Contains(ln[m[4]:m[5]], "x") || strings.Contains(ln[m[4]:m[5]], "X") {
+			bullet = "☑ "
+		}
+		itemBody := strings.TrimLeft(ln[m[5]:], " \t")
+		prefix := strings.TrimSuffix(lead, "• ") + bullet
+		ui.Row(c.Key(key)).FillWidth().AlignItems(ui.Start).Gap(0).Children(func() {
+			ui.Text(c, prefix).Font(fontFamily).FontSize(fs).FixedLineHeight(inlineOpts.FixedLineHeight).TextColor(t.Accent).Shrink(0)
+			renderInlineMarkdownText(c, itemBody, inlineOpts)
+		})
+		return false
+	}
+	if m := reBullet.FindStringSubmatchIndex(ln); m != nil {
+		indent := ln[m[2]:m[3]]
+		itemBody := ln[m[1]:]
+		ui.Row(c.Key(key)).FillWidth().AlignItems(ui.Start).Gap(0).Children(func() {
+			ui.Text(c, indent+"• ").Font(fontFamily).FontSize(fs).FixedLineHeight(inlineOpts.FixedLineHeight).TextColor(t.Text).Shrink(0)
+			renderInlineMarkdownText(c, itemBody, inlineOpts)
+		})
+		return false
+	}
+	row := ui.Row(c.Key(key)).FillWidth().AlignItems(ui.Start)
+	var linkTarget string
+	row.Children(func() {
+		_, linkTarget = renderInlineMarkdownText(c, ln, inlineOpts)
+	})
+	if linkTarget != "" && onOpenLink != nil && len(parseInlineMarkdownSegs(ln)) == 1 && row.Clicked() {
+		onOpenLink(linkTarget)
+		return true
+	}
+	return false
+}
+
+// RenderMarkdownNoteInteractive renders a note matching CompactNote editor metrics line-for-line
+// and defers click callbacks with the original 0-based line index until after the container builds.
+func RenderMarkdownNoteInteractive(c *ui.Context, body string, opts MarkdownNoteRenderOpts, onClickLine func(lineIdx int, isMath bool)) {
+	t := c.Theme()
+	fs := opts.FontSize
+	if fs <= 0 {
+		fs = 13
+	}
+	fontFamily := strings.TrimSpace(opts.FontFamily)
+	if fontFamily == "" {
+		fontFamily = ProseFont
+	}
+	codeCol := opts.ThemeSpec.TokInline
+	if codeCol.A == 0 {
+		codeCol = t.Accent
+	}
+	codeBg := opts.ThemeSpec.InlineCodeBg
+	if codeBg.A == 0 {
+		codeBg = codeCol.Alpha(0.11)
+	}
+	lhPx, _ := RoundedLineMetrics(fs, 1.60)
+	inlineOpts := inlineRichOpts{
+		FontFamily:            fontFamily,
+		FontSize:              fs,
+		TextColor:             t.Text,
+		CodeColor:             codeCol,
+		CodeBg:                codeBg,
+		AccentColor:           t.Accent,
+		Align:                 ui.Start,
+		FixedLineHeight:       lhPx,
+		MatchEditorInlineCode: true,
+	}
+
+	normalized := strings.ReplaceAll(body, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	var pendingClick bool
+	var clickLine int
+	var clickMath bool
+	deferClick := func(ln int, isMath bool) {
+		pendingClick = true
+		clickLine = ln
+		clickMath = isMath
+	}
+
+	ui.Column(c.Key(opts.KeyPrefix + "-interactive")).FillWidth().Gap(0).Children(func() {
+		for i := 0; i < len(lines); i++ {
+			raw := lines[i]
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				prevTrim := ""
+				if i > 0 {
+					prevTrim = strings.TrimSpace(lines[i-1])
+				}
+				nextTrim := ""
+				if i+1 < len(lines) {
+					nextTrim = strings.TrimSpace(lines[i+1])
+				}
+				blankH := lhPx
+				if prevTrim != "" || nextTrim != "" {
+					blankH = 6
+				}
+				lnIdx := i
+				bEl := ui.Box(c.Key(fmt.Sprintf("%s-blank-%d", opts.KeyPrefix, i))).FillWidth().Height(blankH).Cursor(ui.CursorText)
+				if bEl.Clicked() {
+					deferClick(lnIdx, false)
+				}
+				continue
+			}
+
+			if marker, cnt, _, ok := FencePrefix(trimmed); ok {
+				end := len(lines) - 1
+				for j := i + 1; j < len(lines); j++ {
+					if IsClosingFence(strings.TrimSpace(lines[j]), marker, cnt) {
+						end = j
+						break
+					}
+				}
+				lnIdx := i
+				rawBlk := strings.Join(lines[i:end+1], "\n")
+				bEl := ui.Box(c.Key(fmt.Sprintf("%s-code-wrap-%d", opts.KeyPrefix, i))).FillWidth().Cursor(ui.CursorText)
+				bEl.Children(func() {
+					renderNoteCodeBlock(c, fmt.Sprintf("%s-code-%d", opts.KeyPrefix, lnIdx), rawBlk, fs, t)
+				})
+				if bEl.Clicked() {
+					deferClick(lnIdx, false)
+				}
+				i = end
+				continue
+			}
+
+			if strings.HasPrefix(trimmed, "$$") {
+				end := i
+				closed := false
+				if len(trimmed) > 4 && strings.HasSuffix(trimmed, "$$") && strings.TrimSpace(trimmed[2:len(trimmed)-2]) != "" {
+					closed = true
+				} else if trimmed == "$$" || !strings.HasSuffix(trimmed, "$$") {
+					for j := i + 1; j < len(lines); j++ {
+						if strings.HasSuffix(strings.TrimSpace(lines[j]), "$$") {
+							end = j
+							closed = true
+							break
+						}
+					}
+				}
+				if closed {
+					lnIdx := i
+					expr := extractDisplayMathExpr(strings.Join(lines[i:end+1], "\n"))
+					bEl := ui.Box(c.Key(fmt.Sprintf("%s-math-wrap-%d", opts.KeyPrefix, i))).FillWidth().Padding(4, 0).Cursor(ui.CursorText)
+					bEl.Children(func() {
+						renderCompactNoteMathCard(c, fmt.Sprintf("%s-math-%d", opts.KeyPrefix, lnIdx), expr, fs, false, t)
+					})
+					if bEl.Clicked() {
+						deferClick(lnIdx, true)
+					}
+					i = end
+					continue
+				}
+			}
+
+			if strings.HasPrefix(trimmed, "|") && i+1 < len(lines) && isTableDelimiter(lines[i+1]) {
+				end := i + 1
+				for end+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[end+1]), "|") {
+					end++
+				}
+				lnIdx := i
+				tblLines := lines[i : end+1]
+				bEl := ui.Box(c.Key(fmt.Sprintf("%s-tbl-wrap-%d", opts.KeyPrefix, i))).FillWidth().Padding(4, 0).Cursor(ui.CursorText)
+				var tblLinkHandled bool
+				bEl.Children(func() {
+					tblLinkHandled = renderNoteTable(c, fmt.Sprintf("%s-tbl-%d", opts.KeyPrefix, lnIdx), tblLines, fs, fontFamily, inlineOpts, t, opts.OnOpenLink)
+				})
+				if !tblLinkHandled && bEl.Clicked() {
+					deferClick(lnIdx, false)
+				}
+				i = end
+				continue
+			}
+
+			if imgSpec, ok := parseMarkdownImageLine(trimmed); ok {
+				lnIdx := i
+				bEl := ui.Box(c.Key(fmt.Sprintf("%s-img-wrap-%d", opts.KeyPrefix, i))).FillWidth().Padding(4, 0).Cursor(ui.CursorText)
+				var imgHandled bool
+				bEl.Children(func() {
+					imgHandled = renderNoteImageInteractive(c, fmt.Sprintf("%s-img-%d", opts.KeyPrefix, lnIdx), imgSpec, opts)
+				})
+				if !imgHandled && bEl.Clicked() {
+					deferClick(lnIdx, false)
+				}
+				continue
+			}
+			if IsStandaloneImageLine(trimmed) && strings.HasPrefix(strings.ToLower(trimmed), "<img") {
+				if imgSpec, ok := parseHTMLImageTag(trimmed); ok {
+					lnIdx := i
+					bEl := ui.Box(c.Key(fmt.Sprintf("%s-himg-wrap-%d", opts.KeyPrefix, i))).FillWidth().Padding(4, 0).Cursor(ui.CursorText)
+					var imgHandled bool
+					bEl.Children(func() {
+						imgHandled = renderNoteImageInteractive(c, fmt.Sprintf("%s-himg-%d", opts.KeyPrefix, lnIdx), imgSpec, opts)
+					})
+					if !imgHandled && bEl.Clicked() {
+						deferClick(lnIdx, false)
+					}
+					continue
+				}
+			}
+
+			lnIdx := i
+			bEl := ui.Box(c.Key(fmt.Sprintf("%s-ln-wrap-%d", opts.KeyPrefix, i))).FillWidth().Cursor(ui.CursorText)
+			var linkHandled bool
+			bEl.Children(func() {
+				linkHandled = renderNoteTextLine(c, fmt.Sprintf("%s-ln-%d", opts.KeyPrefix, lnIdx), raw, fs, fontFamily, inlineOpts, t, opts.OnOpenLink)
+			})
+			if !linkHandled && bEl.Clicked() {
+				deferClick(lnIdx, false)
 			}
 		}
 	})
+
+	if pendingClick && onClickLine != nil {
+		onClickLine(clickLine, clickMath)
+	}
 }
 
 // RenderMarkdownNote 在批注卡片内以纯 GPU 原生渲染完整 Markdown 正文（基于语义块拆分复用 RenderMarkdownNoteBlock）。
@@ -440,35 +893,46 @@ func RenderMarkdownNote(c *ui.Context, body string, opts MarkdownNoteRenderOpts)
 }
 
 func renderNoteImage(c *ui.Context, key string, spec imageSpec, opts MarkdownNoteRenderOpts) {
+	renderNoteImageInteractive(c, key, spec, opts)
+}
+
+func renderNoteImageInteractive(c *ui.Context, key string, spec imageSpec, opts MarkdownNoteRenderOpts) bool {
 	t := c.Theme()
 	entry := resolveNoteImageEntry(spec.Src, opts.BaseDir, opts.OnAssetLoaded)
 	if entry == nil || entry.loading {
 		ui.Row(c.Key(key)).FillWidth().Padding(8, 10).Radius(8).Background(t.Background).Border(1, t.Border).Children(func() {
 			ui.Text(c, i18n.T("正在加载图片…", "Loading image…")).FontSize(11.5).TextColor(t.TextMuted)
 		})
-		return
+		return false
 	}
 	if entry.errMsg != "" || entry.src == nil {
 		ui.Row(c.Key(key)).FillWidth().Padding(6, 10).Radius(8).Background(t.Background).Border(1, t.Border).Children(func() {
 			ui.Text(c, i18n.T("图片无法加载：", "Failed to load image: ")+spec.Src).FontSize(11).TextColor(t.TextMuted).SingleLine()
 		})
-		return
+		return false
 	}
 	w, h := fitImageSize(entry.width, entry.height, spec, 286, 220)
+	clicked := false
 	imgWrap := ui.Column(c.Key(key)).FillWidth().AlignItems(ui.Center).Gap(3)
 	imgWrap.Children(func() {
 		imgEl := ui.Image(c.Key(key+"-bmp"), entry.src).Size(w, h).Radius(7).Border(1, t.Border.Alpha(0.65))
-		if opts.UIState != nil && imgEl.Clicked() {
+		if (opts.OnOpenLightbox != nil || opts.UIState != nil) && imgEl.Clicked() {
+			clicked = true
 			title := spec.Alt
 			if title == "" {
 				title = filepath.Base(spec.Src)
 			}
-			opts.UIState.OpenLightbox(entry.src, title, entry.width, entry.height)
+			if opts.OnOpenLightbox != nil {
+				opts.OnOpenLightbox(entry.src, title, entry.width, entry.height)
+			} else {
+				opts.UIState.OpenLightbox(entry.src, title, entry.width, entry.height)
+			}
 		}
 		if spec.Alt != "" {
 			ui.Text(c, spec.Alt).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
 		}
 	})
+	return clicked
 }
 
 func resolveNoteImageEntry(rawSrc, baseDir string, onLoaded func()) *cachedImage {

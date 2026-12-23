@@ -1386,7 +1386,7 @@ func htmlDetailsBlock(
 						}
 					}
 
-					detLHPx, detLHMul := roundedLineMetrics(baseSize, 1.6)
+					detLHPx, detLHMul := RoundedLineMetrics(baseSize, 1.6)
 					if editingNow && uiState != nil && uiState.DetailsBodyEditor != nil {
 						ui.Box(c).FillWidth().Height(1).Background(t.Border.Alpha(0.65))
 						ed := uiState.DetailsBodyEditor
@@ -1440,7 +1440,7 @@ func htmlDetailsBlock(
 
 						ui.Box(c).FillWidth().Padding(10, 10, 10, 6).Children(func() {
 							pillWrap := ui.Box(c).FillWidth()
-							attachSubEditorCodePills(pillWrap, ed, uiState.DetailsCodeBgs)
+							AttachSubEditorCodePills(pillWrap, ed, uiState.DetailsCodeBgs)
 							pillWrap.Children(func() {
 								edEl := editor.View(c.Key(fmt.Sprintf("details-ed-%d", blk.Line)), ed).
 									FillWidth().FocusRingColor(ui.Transparent)

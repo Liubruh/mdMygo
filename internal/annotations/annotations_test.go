@@ -184,3 +184,59 @@ func TestAnnotationsMoveCopyAndLegacyMigration(t *testing.T) {
 		t.Fatalf("expected migrated save in ExternalRoot, got %s", sp)
 	}
 }
+
+func TestStyleRoundTripAndHistory(t *testing.T) {
+	dir := t.TempDir()
+	docPath := filepath.Join(dir, "styles.md")
+	if err := os.WriteFile(docPath, []byte("# Styles\nalpha beta"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := Save(docPath, []Note{
+		{ID: "s1", Kind: TargetText, Color: ColorBlue, Style: StyleWavy, Line: 1, Quote: "alpha", CreatedAt: now, UpdatedAt: now},
+		{ID: "s2", Kind: TargetText, Color: ColorGreen, Style: "", Line: 1, Quote: "beta", CreatedAt: now, UpdatedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(docPath)
+	if err != nil || len(loaded) != 2 {
+		t.Fatalf("Load failed: err=%v len=%d", err, len(loaded))
+	}
+	if loaded[0].Style != StyleWavy {
+		t.Fatalf("expected StyleWavy round-tripped, got %q", loaded[0].Style)
+	}
+	if loaded[1].Style != StyleHighlight {
+		t.Fatalf("expected legacy empty style normalized to StyleHighlight, got %q", loaded[1].Style)
+	}
+
+	h := NewHistory()
+	cur := []Note{{ID: "n1", Style: StyleHighlight}}
+	h.Push(nil, 1)
+	if !h.ShouldUndo(1, true) {
+		t.Fatalf("expected ShouldUndo true when bufVer matches")
+	}
+	if h.ShouldUndo(2, true) {
+		t.Fatalf("expected ShouldUndo false when buffer changed and editor can undo")
+	}
+	if !h.ShouldUndo(2, false) {
+		t.Fatalf("expected ShouldUndo true when editor has nothing to undo")
+	}
+	prev, ok := h.Undo(cur, 1, true)
+	if !ok || len(prev) != 0 {
+		t.Fatalf("expected Undo to restore empty slice, ok=%v prev=%+v", ok, prev)
+	}
+	next, ok := h.Redo(prev, 1, true)
+	if !ok || len(next) != 1 || next[0].ID != "n1" {
+		t.Fatalf("expected Redo to restore n1, ok=%v next=%+v", ok, next)
+	}
+	for i := 0; i < maxHistoryDepth+10; i++ {
+		h.Push([]Note{{ID: "cap"}}, uint64(i))
+	}
+	if len(h.undo) != maxHistoryDepth {
+		t.Fatalf("expected undo stack capped at %d, got %d", maxHistoryDepth, len(h.undo))
+	}
+	h.Clear()
+	if h.CanUndo() || h.CanRedo() {
+		t.Fatalf("expected Clear to empty undo and redo stacks")
+	}
+}

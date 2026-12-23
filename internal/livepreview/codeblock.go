@@ -2,6 +2,7 @@ package livepreview
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Liubruh/mdMygo/internal/annotations"
@@ -114,6 +115,42 @@ func fencedCodeEnd(b *editor.Buffer, first int) (lang string, last int, closed b
 	return lang, b.LineCount() - 1, false
 }
 
+// FlushCodeSessions writes back any embedded code-editor buffer edits that have not yet been synced
+// to buf during a render pass (e.g. when committing or closing a note immediately after typing).
+func FlushCodeSessions(buf *editor.Buffer, uiState *InteractiveState) bool {
+	if buf == nil || uiState == nil || len(uiState.CodeSessions) == 0 {
+		return false
+	}
+	lines := make([]int, 0, len(uiState.CodeSessions))
+	for ln, sess := range uiState.CodeSessions {
+		if sess != nil && sess.State != nil && sess.State.Buffer != nil && sess.State.Buffer.Version() != sess.LastSyncedVer {
+			lines = append(lines, ln)
+		}
+	}
+	if len(lines) == 0 {
+		return false
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(lines)))
+	flushed := false
+	for _, ln := range lines {
+		sess := uiState.CodeSessions[ln]
+		if sess == nil || sess.State == nil || sess.State.Buffer == nil {
+			continue
+		}
+		curVer := sess.State.Buffer.Version()
+		if curVer == sess.LastSyncedVer {
+			continue
+		}
+		newCode := strings.ReplaceAll(sess.State.Buffer.String(), "\r\n", "\n")
+		if syncFencedCodeBody(buf, ln, newCode) {
+			sess.LastSyncedVer = curVer
+			sess.LastRaw = newCode
+			flushed = true
+		}
+	}
+	return flushed
+}
+
 // syncFencedCodeBody 仅替换围栏起始行与结束行之间的正文区间（严格从 openLine+1 第 0 列开始），
 // 不触碰 openLine 行首偏移，避免 mygo editor.moveBlocks (biasRight) 将块锚点推至结束行导致
 // setBlocks 分配新 block.id、卸载内嵌编辑器并丢失键盘光标。
@@ -206,7 +243,7 @@ func exitFencedBlock(st *editor.State, openLine int, down bool, uiState *Interac
 //   - 纯净淡灰圆角容器 + 细边框 + 右上角极简复制图标按钮（无红黄绿三点、无厚重顶栏、无行号噪音）；
 //   - 内嵌原生 GPU 语法高亮编辑器（editor.View + FitContent）：点中任意文字编辑时与阅读态 100% 保持一致的语法高亮样式，绝不退回 ``` Markdown；
 //   - 仅当代码块内容全部清空后，再按 Backspace / Delete 才会移除整个代码块。
-func codeBlockWidget(st *editor.State, first, last int, lang string, baseSize float32, spec themes.Spec, edTheme *editor.Theme, uiState *InteractiveState, onModify func(), onCopy func(string), annCtx blockAnnotationCtx, findMatches []FindMatch) editor.Block {
+func codeBlockWidget(st *editor.State, first, last int, lang string, baseSize float32, spec themes.Spec, edTheme *editor.Theme, uiState *InteractiveState, onModify func(), onCopy func(string), annCtx blockAnnotationCtx, findMatches []FindMatch, compactNote bool) editor.Block {
 	b := st.Buffer
 	codeLines := make([]string, 0, max(0, last-first-1))
 	for i := first + 1; i < last; i++ {
@@ -223,9 +260,16 @@ func codeBlockWidget(st *editor.State, first, last int, lang string, baseSize fl
 	if codeFontSize < 12.5 {
 		codeFontSize = 12.5
 	}
-	lineH := codeFontSize * 1.62
-	visibleLines := max(1, len(codeLines))
-	estHeight := float32(visibleLines)*lineH + 34
+	lineMul := float32(1.62)
+	estHeight := float32(max(1, len(codeLines)))*(codeFontSize*lineMul) + 34
+	if compactNote {
+		codeFontSize = max(float32(11), baseSize-1)
+		lineMul = 1.5
+		estHeight = float32(max(1, len(codeLines)))*(codeFontSize*lineMul) + 22
+		if strings.TrimSpace(lang) != "" {
+			estHeight += baseSize
+		}
+	}
 
 	return editor.Block{
 		Line:        first,
@@ -294,8 +338,11 @@ func codeBlockWidget(st *editor.State, first, last int, lang string, baseSize fl
 				liveCode = strings.Join(liveLines, "\n")
 			}
 
-			// 克隆语法高亮主题并把底色融进 Typedown 代码卡片背景，确保点中编辑时视觉样式完全不变
+			// 克隆语法高亮主题并把底色融进代码卡片背景，确保点中编辑时视觉样式完全不变
 			codeEdTheme := *activeEdTheme
+			if compactNote {
+				cardBg = t.Surface
+			}
 			codeEdTheme.Background = cardBg
 			codeEdTheme.ActiveLine = TransparentEditorColor
 
@@ -304,9 +351,19 @@ func codeBlockWidget(st *editor.State, first, last int, lang string, baseSize fl
 				sess = uiState.EnsureCodeSession(blk.Line, liveLang, liveCode)
 			}
 
-			e.Padding(6, 0).Children(func() {
-				card := ui.Box(c.Key(fmt.Sprintf("code-card-%d", blk.Line))).FillWidth().
-					Background(cardBg).Border(1, borderCol).Radius(8).Clip()
+			outerPadV := float32(6)
+			if compactNote {
+				outerPadV = 4
+			}
+			e.Padding(outerPadV, 0).Children(func() {
+				var card ui.Element
+				if compactNote {
+					card = ui.Box(c.Key(fmt.Sprintf("code-card-%d", blk.Line))).FillWidth().
+						Background(cardBg).Radius(6).Clip()
+				} else {
+					card = ui.Box(c.Key(fmt.Sprintf("code-card-%d", blk.Line))).FillWidth().
+						Background(cardBg).Border(1, borderCol).Radius(8).Clip()
+				}
 				if annBorder, ok := annCtx.borderColor(); ok {
 					card.Border(1.4, annBorder)
 				}
@@ -370,10 +427,19 @@ func codeBlockWidget(st *editor.State, first, last int, lang string, baseSize fl
 				card.Children(func() {
 					// 代码主体区：使用原生 GPU editor.View（带实时语法高亮与自适应高度），
 					// 点击任意文字均可直接定位光标编辑且完整保留语法高亮与排版样式！
-					ui.Column(c).FillWidth().Padding(14, 48, 14, 18).Children(func() {
+					bodyCol := ui.Column(c).FillWidth()
+					if compactNote {
+						bodyCol.Padding(7, 10).Gap(3)
+					} else {
+						bodyCol.Padding(14, 48, 14, 18)
+					}
+					bodyCol.Children(func() {
+						if compactNote && strings.TrimSpace(liveLang) != "" {
+							ui.Text(c, strings.TrimSpace(liveLang)).Font(MonoFont).FontSize(max(float32(9), baseSize-2.5)).TextColor(t.TextMuted.Alpha(0.75))
+						}
 						if sess != nil {
 							sess.State.Font = ui.Font{Family: MonoFont, Size: codeFontSize}
-							sess.State.LineHeight = 1.62
+							sess.State.LineHeight = lineMul
 							sess.State.Theme = &codeEdTheme
 							sess.State.SoftWrap = true
 							sess.State.FitContent = true
@@ -484,6 +550,9 @@ func codeBlockWidget(st *editor.State, first, last int, lang string, baseSize fl
 						}
 					})
 
+					if compactNote {
+						return
+					}
 					// 右上角极简悬浮操作：卡片悬停/聚焦时渐显完整操作栏，支持无语言块补选语言（plain ▾）与 1.5s 绿色 ✓ 复制反馈
 					cardHovered := card.Hovered()
 					isFocused := uiState != nil && (uiState.CodeLine == blk.Line || uiState.EditLangLine == blk.Line)

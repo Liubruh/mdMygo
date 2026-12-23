@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,11 +14,13 @@ import (
 	"github.com/Liubruh/mdMygo/internal/assets"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
+	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/livepreview"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
 	"github.com/Liubruh/mdMygo/internal/workspace"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func TestAppIconEmbeddedPNG(t *testing.T) {
@@ -297,10 +301,13 @@ func TestRedesignedAnnotationSelectionBarAndLivePreviewPanel(t *testing.T) {
 		t.Fatalf("expected 2 blocks (para + math), got %+v", blks)
 	}
 
-	// 仅编辑第一块（段落），验证第二块公式保留在 NoteEditSuffix 中持续实时渲染
+	// 统一单编辑器加载完整正文，数学块仍保留在 NoteEditor.Blocks() 中渲染而不再拆离到 NoteEditSuffix
 	ctrl.beginEditAnnotationBlock(*ctrl.findNoteByID(ctrl.activeTab(), n2.ID), 0)
-	if !strings.Contains(ctrl.NoteEditSuffix, `\text{Var}`) {
-		t.Fatalf("expected math block preserved in NoteEditSuffix while editing para block, got %q", ctrl.NoteEditSuffix)
+	if ctrl.NoteEditPrefix != "" || ctrl.NoteEditSuffix != "" {
+		t.Fatalf("expected unified note editing without split prefix/suffix, got prefix=%q suffix=%q", ctrl.NoteEditPrefix, ctrl.NoteEditSuffix)
+	}
+	if got := ctrl.NoteEditor.Buffer.String(); !strings.Contains(got, `\text{Var}`) {
+		t.Fatalf("expected full note body loaded into unified NoteEditor, got %q", got)
 	}
 
 	// 同时在正文划选一段文字，同屏验证划选悬浮条 + 右侧即时渲染批注栏
@@ -422,11 +429,11 @@ func TestUIOptimizationsV2BreadcrumbsFrontmatterFoldSidebarSearchAndDrawerBackli
 		t.Fatalf("expected collapsed inline frontmatter header")
 	}
 
-	// 2. 验证右侧抽屉 5 色圆点筛选与导出 Markdown 读书笔记
+	// 2. 验证精简抽屉不再按旧筛选字段隐藏批注，且导出 Markdown 读书笔记功能仍正常
 	ctrl.NoteFilterColor = annotations.ColorPurple
 	tester.Frame()
-	if tester.HasText("第一条黄色批注。") || !tester.HasText("第二条紫色批注。") {
-		t.Fatalf("expected 5-color filter to show only purple note")
+	if !tester.HasText("第一条黄色批注。") || !tester.HasText("第二条紫色批注。") {
+		t.Fatalf("expected minimalist drawer to show all notes regardless of stale filter field")
 	}
 	ctrl.NoteFilterColor = ""
 	exported := ctrl.ExportAnnotationsMarkdown()
@@ -496,14 +503,33 @@ func TestClickAnnotatedParagraphJumpsDirectlyToNote(t *testing.T) {
 	ctrl.ActiveAnnotationID = n2.ID
 	ctrl.AnnotationScrollPending = false
 
-	// 1. 模拟单击第一段标注高亮内部：应直接打开右侧批注抽屉、切回 notes、清掉冲突筛选并定位到 n1
+	// 1. 单击第一段精确高亮文字内部：应弹出原位批注浮层（展示批注正文、样式/颜色/侧栏/删除按钮），不强行拉开抽屉
 	clickOff := s1 + len("高亮")
 	tab.Editor.Select(clickOff, clickOff)
 	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, Clicks: 1, X: 220, Y: 140})
 	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: 221, Y: 140})
 
+	if ctrl.mdNotePopAnnID != n1.ID || ctrl.mdNotePopTabID != tab.ID {
+		t.Fatalf("expected floating note popover opened for n1=%s, got ann=%s tab=%d", n1.ID, ctrl.mdNotePopAnnID, ctrl.mdNotePopTabID)
+	}
+	if ctrl.AnnotationPanelOpen {
+		t.Fatalf("expected clicking highlighted text to open popover without forcing right drawer open")
+	}
+
+	tester := ui.NewTester(ctrl.View, 1200, 760)
+	tester.Frame()
+	tester.Frame()
+	if !tester.HasText("第一条黄色批注正文。") {
+		t.Fatalf("expected floating popover to display note body, texts=%v", tester.Texts())
+	}
+
+	// 点击浮层中的「在右侧批注栏查看」按钮：应打开右侧批注抽屉、切回 notes、清掉冲突筛选并定位到 n1
+	if err := tester.Click("在右侧批注栏查看"); err != nil {
+		t.Fatalf("clicking Open in Notes Drawer inside popover failed: %v", err)
+	}
+	tester.Frame()
 	if !ctrl.AnnotationPanelOpen {
-		t.Fatalf("expected AnnotationPanelOpen=true after clicking annotated paragraph")
+		t.Fatalf("expected AnnotationPanelOpen=true after clicking Open in Notes Drawer")
 	}
 	if ctrl.RightDrawerTab != "notes" {
 		t.Fatalf("expected RightDrawerTab=notes, got %q", ctrl.RightDrawerTab)
@@ -514,11 +540,20 @@ func TestClickAnnotatedParagraphJumpsDirectlyToNote(t *testing.T) {
 	if ctrl.ActiveAnnotationID != n1.ID {
 		t.Fatalf("expected ActiveAnnotationID=%s, got %s", n1.ID, ctrl.ActiveAnnotationID)
 	}
-	if !ctrl.AnnotationScrollPending {
-		t.Fatalf("expected AnnotationScrollPending=true to scroll panel to target note")
+	if ctrl.AnnotationScrollPending || !tester.HasText("第一条黄色批注正文。") {
+		t.Fatalf("expected drawer to consume AnnotationScrollPending and display n1 body, pending=%v texts=%v", ctrl.AnnotationScrollPending, tester.Texts())
 	}
 
-	// 2. 模拟在同一段文字里拖拽划选（PointerUp 偏移 > 4px 且存在非空选区），不应误触发切换批注
+	// 2. 单击同一行未批注的普通文字，不应弹出批注浮层
+	plainOff := strings.Index(src, "第一段包含")
+	tab.Editor.Select(plainOff, plainOff)
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, Clicks: 1, X: 100, Y: 140})
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: 101, Y: 140})
+	if ctrl.mdNotePopAnnID != "" {
+		t.Fatalf("expected clicking un-annotated plain text NOT to open popover, got %s", ctrl.mdNotePopAnnID)
+	}
+
+	// 3. 模拟在同一段文字里拖拽划选（PointerUp 偏移 > 4px 且存在非空选区），不应误触发切换批注
 	ctrl.ActiveAnnotationID = n2.ID
 	ctrl.AnnotationScrollPending = false
 	tab.Editor.Select(s1, s1+len("高亮标注"))
@@ -880,5 +915,533 @@ func TestAnnotationDrawerMouseDragResize(t *testing.T) {
 	gotW2 := ctrl.currentConfig().AnnotationPanelWidth
 	if gotW2 < 360 || gotW2 > 395 {
 		t.Fatalf("expected AnnotationPanelWidth narrowed to ~376px after dragging right 80px, got %v", gotW2)
+	}
+}
+
+func TestAnnotationInPlaceEditNoStyleJumpAndMathNewline(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	ws := t.TempDir()
+	docPath := filepath.Join(ws, "notes_jump.md")
+	src := "# 文档\n\n第一段包含 BGE-M3 模型说明。\n\n第二段用于验证第二条批注位置稳定。\n"
+	if err := os.WriteFile(docPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	ctrl := NewWindowController(docstore.New("", "Untitled.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+	if err := ctrl.OpenFileInPlace(docPath); err != nil {
+		t.Fatal(err)
+	}
+
+	s1 := strings.Index(src, "BGE-M3")
+	ctrl.Editor.Select(s1, s1+len("BGE-M3"))
+	n1 := ctrl.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, false)
+	noteBody := strings.Join([]string{
+		"# 1. 文本向量化模型",
+		"编码成向量，在 `RAG` 知识库中相当于索引引擎。",
+		"# 2. 怎么生成",
+		"提取句首 [CLS] token 向量并归一化。",
+		"# 3. 计算相关性",
+		"计算查询向量 $q$ 和文档向量 $d$ 的余弦相似度：",
+		"",
+		"$$",
+		`s_{\text{dense}}(q, d) = \mathbf{e}_q^\top \mathbf{e}_d`,
+		"$$",
+	}, "\n")
+	ctrl.UpdateAnnotationBody(n1.ID, noteBody)
+
+	s2 := strings.Index(src, "第二段用于验证")
+	ctrl.Editor.Select(s2, s2+len("第二段用于验证"))
+	n2 := ctrl.AnnotateCurrentSelectionOrParagraph(annotations.ColorPurple, false)
+	ctrl.UpdateAnnotationBody(n2.ID, "下方第二条批注正文")
+	ctrl.commitActiveAnnotationEdit()
+	ctrl.AnnotationPanelOpen = true
+
+	tester := ui.NewTester(ctrl.View, 1200, 760)
+	for i := 0; i < 6; i++ {
+		tester.Frame()
+	}
+
+	rSecondBefore, ok := tester.Find("下方第二条批注正文")
+	if !ok {
+		t.Fatalf("expected second note rendered in reading mode")
+	}
+
+	targetText := ""
+	for _, txt := range tester.Texts() {
+		if strings.Contains(txt, "计算查询向量") {
+			targetText = txt
+			break
+		}
+	}
+	if targetText == "" {
+		t.Fatalf("expected paragraph containing 计算查询向量 in reading mode, texts=%v", tester.Texts())
+	}
+	if err := tester.Click(targetText); err != nil {
+		t.Fatalf("clicking paragraph inside first note failed: %v", err)
+	}
+	for i := 0; i < 6; i++ {
+		tester.Frame()
+	}
+
+	if ctrl.EditingAnnotationID != n1.ID || ctrl.NoteEditor == nil {
+		t.Fatalf("expected first note entered edit mode, editing=%q", ctrl.EditingAnnotationID)
+	}
+	rSecondAfter, ok := tester.Find("下方第二条批注正文")
+	if !ok {
+		t.Fatalf("expected second note still visible during editing")
+	}
+	if dy := math.Abs(float64(rSecondAfter.Y - rSecondBefore.Y)); dy > 4 {
+		t.Fatalf("expected zero layout jump when entering edit mode, second note Y before=%v after=%v (delta=%v)", rSecondBefore.Y, rSecondAfter.Y, dy)
+	}
+
+	if len(ctrl.NoteEditor.Blocks()) == 0 {
+		t.Fatalf("expected display math block preserved inside NoteEditor.Blocks()")
+	}
+	if len(ctrl.NoteEditor.Replacements()) == 0 {
+		t.Fatalf("expected inline markdown replacements active inside NoteEditor")
+	}
+
+	// Arrow Down from line 6 (blank line right above trailing math block 7..9) creates new line below $$...$$.
+	aboveMath := ctrl.NoteEditor.Buffer.Offset(editor.Pos{Line: 6, Col: 0})
+	ctrl.NoteEditor.Select(aboveMath, aboveMath)
+	if !ctrl.NoteEditor.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyDown}) {
+		t.Fatalf("expected Down arrow to skip over trailing math block")
+	}
+	tester.Type("# 4. 稀疏检索")
+	tester.Frame()
+	gotAfterDown := ctrl.NoteEditor.Buffer.String()
+	idxClose := strings.LastIndex(gotAfterDown, "$$")
+	idxHeading := strings.Index(gotAfterDown, "# 4. 稀疏检索")
+	if idxHeading <= idxClose {
+		t.Fatalf("expected typed heading after closing $$, got:\n%s", gotAfterDown)
+	}
+
+	// Enter on closing $$ line inserts a newline below without splitting the block.
+	closeLine := 9
+	closeOff := ctrl.NoteEditor.Buffer.Offset(editor.Pos{Line: closeLine, Col: 0})
+	ctrl.NoteEditor.Select(closeOff, closeOff)
+	if !ctrl.NoteEditor.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyEnter}) {
+		t.Fatalf("expected Enter on math block handled")
+	}
+	if _, _, ok := livepreview.DisplayMathSpanAt(ctrl.NoteEditor.Buffer, 7); !ok {
+		t.Fatalf("expected math block intact after Enter, got:\n%s", ctrl.NoteEditor.Buffer.String())
+	}
+
+	// Typing $$ + Enter opens compact math editor and Done advances focus below it.
+	endOff := ctrl.NoteEditor.Buffer.Len()
+	ctrl.NoteEditor.Select(endOff, endOff)
+	ctrl.NoteEditor.Buffer.Edit(editor.Edit{Start: endOff, End: endOff, Text: "\n$$"})
+	ctrl.NoteEditor.Select(ctrl.NoteEditor.Buffer.Len(), ctrl.NoteEditor.Buffer.Len())
+	if !ctrl.NoteEditor.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyEnter}) {
+		t.Fatalf("expected $$ + Enter in note editor to create math block")
+	}
+	for i := 0; i < 4; i++ {
+		tester.Frame()
+	}
+	if ctrl.mdNoteRT.liveUI == nil || ctrl.mdNoteRT.liveUI.MathLine < 0 {
+		t.Fatalf("expected math popup opened after typing $$ + Enter")
+	}
+	ctrl.mdNoteRT.liveUI.MathDraft = "x^2 + 1"
+	if err := tester.Click("完成 ↵"); err != nil {
+		t.Fatalf("clicking Done inside compact math popup failed: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		tester.Frame()
+	}
+	if !strings.Contains(ctrl.NoteEditor.Buffer.String(), "x^2 + 1") {
+		t.Fatalf("expected math formula committed, got:\n%s", ctrl.NoteEditor.Buffer.String())
+	}
+	tester.Type("公式后续文字")
+	tester.Frame()
+	if !strings.Contains(ctrl.NoteEditor.Buffer.String(), "公式后续文字") {
+		t.Fatalf("expected typing after Done to go directly into note editor below math block, got:\n%s", ctrl.NoteEditor.Buffer.String())
+	}
+
+	// Open math editor, edit draft without clicking Done, then commit externally via commitActiveAnnotationEdit -> must flush draft!
+	firstMath, _, ok := livepreview.DisplayMathSpanAt(ctrl.NoteEditor.Buffer, 7)
+	if !ok {
+		t.Fatalf("expected first math block at line 7")
+	}
+	ctrl.mdNoteRT.liveUI.OpenMathEditor(firstMath, "a+b")
+	mBuf := editor.NewBuffer("a+b")
+	ctrl.mdNoteRT.liveUI.MathEditor = &editor.State{Buffer: mBuf}
+	ctrl.mdNoteRT.liveUI.MathEditorSyncVer = mBuf.Version()
+	mBuf.Edit(editor.Edit{Start: 0, End: mBuf.Len(), Text: "a+b+c"})
+	ctrl.commitActiveAnnotationEdit()
+	updated := ctrl.findNoteByID(ctrl.activeTab(), n1.ID)
+	if updated == nil || !strings.Contains(updated.Body, "a+b+c") {
+		t.Fatalf("expected unsaved MathEditor.Buffer draft flushed on commitActiveAnnotationEdit, got %+v", updated)
+	}
+}
+
+func TestAnnotationSelectionStripsMarkdownQuote(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	ws := t.TempDir()
+	docPath := filepath.Join(ws, "md_quote.md")
+	src := "使用 **BGE-M3** 编码，并提取 [CLS] 向量。\n"
+	if err := os.WriteFile(docPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	ctrl := NewWindowController(docstore.New("", "Untitled.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+	if err := ctrl.OpenFileInPlace(docPath); err != nil {
+		t.Fatal(err)
+	}
+
+	start := strings.Index(src, "BGE-M3")
+	end := strings.Index(src, " 编码")
+	ctrl.Editor.Select(start, end)
+	n := ctrl.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, false)
+	if n == nil {
+		t.Fatalf("expected annotation created")
+	}
+	if n.Quote != "BGE-M3" {
+		t.Fatalf("expected quote trimmed to BGE-M3, got %q", n.Quote)
+	}
+	if gotSlice := src[n.StartOffset:n.EndOffset]; gotSlice != "BGE-M3" {
+		t.Fatalf("expected highlight offsets matching BGE-M3, got %q", gotSlice)
+	}
+	if changed := annotations.Reconcile([]annotations.Note{*n}, src); changed {
+		t.Fatalf("expected trimmed quote offsets to remain exact during Reconcile")
+	}
+
+	// 已落盘旧批注含 BGE-M3** 及多行标题/列表前缀时，在右侧抽屉渲染层清洗显示
+	ctrl.activeTab().Notes = append(ctrl.activeTab().Notes, annotations.Note{
+		ID:    "legacy-note",
+		Kind:  annotations.TargetText,
+		Color: annotations.ColorYellow,
+		Line:  0,
+		Quote: "BGE-M3**",
+		Body:  "旧批注",
+	}, annotations.Note{
+		ID:    "legacy-multiline",
+		Kind:  annotations.TargetText,
+		Color: annotations.ColorBlue,
+		Line:  0,
+		Quote: "## 标题\n- 列表项",
+		Body:  "多行旧批注",
+	})
+	ctrl.AnnotationPanelOpen = true
+
+	tester := ui.NewTester(ctrl.View, 1200, 720)
+	tester.Frame()
+	tester.Frame()
+	if tester.HasText("BGE-M3**") {
+		t.Fatalf("expected legacy raw markdown quote BGE-M3** stripped in drawer UI")
+	}
+	if !tester.HasText("BGE-M3") {
+		t.Fatalf("expected clean BGE-M3 quote shown in drawer UI")
+	}
+	if tester.HasText("## 标题") || !tester.HasText("标题 列表项") {
+		t.Fatalf("expected multiline quote prefixes stripped before joining lines, texts=%v", tester.Texts())
+	}
+
+	// 仅含缩进空白的行插入图片时，不得保留 4 空格缩进以免变成缩进代码块
+	indentedEd := newNoteEditorState("intro\n\n    ", "")
+	indentedEd.Select(indentedEd.Buffer.Len(), indentedEd.Buffer.Len())
+	insertImageMarkdownIntoNoteEditor(indentedEd, "name", "link", nil)
+	if got := indentedEd.Buffer.String(); got != "intro\n\n![name](link)\n" {
+		t.Fatalf("expected inserted image markdown without indentation prefix, got %q", got)
+	}
+}
+
+func TestAnnotationTableReadingAndEditingConsistency(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	doc := "这里是一段用于测试批注表格的论文正文。\n"
+	ctrl := NewWindowController(docstore.New(doc, "tbl_note.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+	ctrl.Editor.Select(0, len("这里是一段"))
+	n := ctrl.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, false)
+	tblBody := strings.Join([]string{
+		"### 对比表",
+		"",
+		"| 对比维度 | BM25 | BGE-M3 |",
+		"| :--- | :--- | :--- |",
+		"| 怎么算 | 统计公式 | 神经推理 |",
+	}, "\n")
+	ctrl.UpdateAnnotationBody(n.ID, tblBody)
+	ctrl.AnnotationPanelOpen = true
+
+	tester := ui.NewTester(ctrl.View, 1200, 760)
+	tester.Frame()
+	tester.Frame()
+
+	// 阅读态不应退回原始 | :--- | 管道表格源码
+	if tester.HasText("| :--- | :--- | :--- |") {
+		t.Fatalf("expected reading mode to render table instead of raw delimiter, texts=%v", tester.Texts())
+	}
+	if !tester.HasText("对比维度") || !tester.HasText("神经推理") {
+		t.Fatalf("expected table header and cell rendered in reading mode, texts=%v", tester.Texts())
+	}
+
+	// 点击表格进入原地编辑后再退出，依然渲染为表格且末尾自动补空行便于续写
+	if err := tester.Click("神经推理"); err != nil {
+		t.Fatalf("clicking rendered table cell failed: %v", err)
+	}
+	tester.Frame()
+	if ctrl.EditingAnnotationID != n.ID || ctrl.NoteEditor == nil {
+		t.Fatalf("expected clicking table cell to enter unified note editing")
+	}
+	ctrl.commitActiveAnnotationEdit()
+	tester.Frame()
+	if tester.HasText("| :--- | :--- | :--- |") || !tester.HasText("神经推理") {
+		t.Fatalf("expected table still rendered cleanly after exiting edit mode, texts=%v", tester.Texts())
+	}
+
+	// 从空行/末尾进入编辑时自动补 \n 方便在表格下方续写
+	ctrl.beginEditAnnotationAtLine(*ctrl.findNoteByID(ctrl.activeTab(), n.ID), -1, false)
+	if !strings.HasSuffix(ctrl.NoteEditor.Buffer.String(), "\n") {
+		t.Fatalf("expected trailing newline appended when opening edit on trailing table, got %q", ctrl.NoteEditor.Buffer.String())
+	}
+}
+
+func TestAnnotationDeduplicationAndCtrlZUndoRedo(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	doc := "RAG 是一种结合检索与生成的技术范式。\n"
+	ctrl := NewWindowController(docstore.New(doc, "dedup_undo.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+	tab := ctrl.activeTab()
+
+	start := strings.Index(doc, "结合检索与生成")
+	end := start + len("结合检索与生成")
+	tab.Editor.Select(start, end)
+	n1 := ctrl.AnnotateSelectionWithStyle(annotations.ColorPurple, annotations.StyleHighlight, false)
+	if n1 == nil || len(tab.Notes) != 1 {
+		t.Fatalf("expected 1 note created, got %d", len(tab.Notes))
+	}
+
+	// 再次对同一选区批注：必须原地更新去重，不得生成两条 L1 重复卡片
+	tab.Editor.Select(start, end)
+	n2 := ctrl.AnnotateSelectionWithStyle(annotations.ColorGreen, annotations.StyleUnderline, false)
+	if len(tab.Notes) != 1 || n2.ID != n1.ID || tab.Notes[0].Color != annotations.ColorGreen || tab.Notes[0].Style != annotations.StyleUnderline {
+		t.Fatalf("expected duplicate selection deduplicated and updated in place, notes=%+v", tab.Notes)
+	}
+
+	// Ctrl+Z 先撤销颜色/样式更新，再撤销创建高亮
+	if !ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl, Key: ui.KeyZ}) {
+		t.Fatalf("expected Ctrl+Z handled by annotation undo")
+	}
+	if len(tab.Notes) != 1 || tab.Notes[0].Color != annotations.ColorPurple || tab.Notes[0].Style != annotations.StyleHighlight {
+		t.Fatalf("expected first Ctrl+Z to restore purple highlight, got %+v", tab.Notes)
+	}
+	if !ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl, Key: ui.KeyZ}) {
+		t.Fatalf("expected second Ctrl+Z handled by annotation undo")
+	}
+	if len(tab.Notes) != 0 {
+		t.Fatalf("expected second Ctrl+Z to remove created highlight, got %+v", tab.Notes)
+	}
+
+	// Ctrl+Y 与 Ctrl+Shift+Z 重做
+	if !ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl, Key: ui.KeyY}) || len(tab.Notes) != 1 {
+		t.Fatalf("expected Ctrl+Y to redo highlight creation, got %+v", tab.Notes)
+	}
+	if !ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl | ui.Shift, Key: ui.KeyZ}) || tab.Notes[0].Style != annotations.StyleUnderline {
+		t.Fatalf("expected Ctrl+Shift+Z to redo style update, got %+v", tab.Notes)
+	}
+
+	// 编辑正文期间（已实时写入草稿）再切换颜色并提交，连续两次 Ctrl+Z 必须先撤颜色再撤正文，不得“复活”新草稿
+	noteID := tab.Notes[0].ID
+	ctrl.UpdateAnnotationBody(noteID, "原始内容")
+	ctrl.beginEditAnnotationAtLine(tab.Notes[0], -1, false)
+	ctrl.NoteEditor.Buffer.Edit(editor.Edit{Start: 0, End: ctrl.NoteEditor.Buffer.Len(), Text: "草稿新内容"})
+	ctrl.syncNoteEditorDraftLive()
+	ctrl.setAnnotationColor(tab, noteID, annotations.ColorPink)
+	ctrl.commitActiveAnnotationEdit()
+
+	if got := ctrl.findNoteByID(tab, noteID); got == nil || got.Body != "草稿新内容" || got.Color != annotations.ColorPink {
+		t.Fatalf("expected committed state {草稿新内容, pink}, got %+v", got)
+	}
+	if !ctrl.UndoAnnotation(tab) {
+		t.Fatalf("expected 1st UndoAnnotation to revert color")
+	}
+	if got := ctrl.findNoteByID(tab, noteID); got == nil || got.Body != "草稿新内容" || got.Color != annotations.ColorGreen {
+		t.Fatalf("expected 1st undo to keep 草稿新内容 and restore green color, got %+v", got)
+	}
+	if !ctrl.UndoAnnotation(tab) {
+		t.Fatalf("expected 2nd UndoAnnotation to revert body")
+	}
+	if got := ctrl.findNoteByID(tab, noteID); got == nil || got.Body != "原始内容" || got.Color != annotations.ColorGreen {
+		t.Fatalf("expected 2nd undo to restore 原始内容 without resurrecting 草稿新内容, got %+v", got)
+	}
+
+	// 同行重复出现的相同单词但偏移不同：必须创建第 2 条批注，不得覆盖第 1 条
+	dupDoc := "attention and attention"
+	tab.Editor.Buffer.Edit(editor.Edit{Start: 0, End: tab.Editor.Buffer.Len(), Text: dupDoc})
+	firstOff := strings.Index(dupDoc, "attention")
+	secondOff := strings.LastIndex(dupDoc, "attention")
+	tab.Notes = nil
+	tab.NotesHistory = nil
+	tab.Editor.Select(firstOff, firstOff+len("attention"))
+	d1 := ctrl.AnnotateSelectionWithStyle(annotations.ColorYellow, annotations.StyleHighlight, false)
+	tab.Editor.Select(secondOff, secondOff+len("attention"))
+	d2 := ctrl.AnnotateSelectionWithStyle(annotations.ColorBlue, annotations.StyleUnderline, false)
+	if len(tab.Notes) != 2 || d1.ID == d2.ID {
+		t.Fatalf("expected distinct same-line occurrences to create 2 notes, got %+v", tab.Notes)
+	}
+	if tab.Notes[0].Color != annotations.ColorYellow || tab.Notes[1].Color != annotations.ColorBlue {
+		t.Fatalf("expected first note untouched and second note blue underline, got %+v", tab.Notes)
+	}
+
+	// 新增正文编辑后，Ctrl+Z 不应抢占正文撤回
+	tab.Editor.Buffer.Edit(editor.Edit{Start: tab.Editor.Buffer.Len(), End: tab.Editor.Buffer.Len(), Text: "追加"})
+	if ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl, Key: ui.KeyZ}) {
+		t.Fatalf("expected Ctrl+Z NOT to hijack document undo after buffer edit")
+	}
+}
+
+func TestMarkdownAnnotationStylesAndPopoverSwitching(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	doc := "这里演示高亮、下划线、波浪线与删除线四种批注样式。\n"
+	ctrl := NewWindowController(docstore.New(doc, "styles.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+	tab := ctrl.activeTab()
+
+	s := strings.Index(doc, "下划线、波浪线")
+	e := s + len("下划线、波浪线")
+	tab.Editor.Select(s, e)
+
+	tester := ui.NewTester(ctrl.View, 1200, 760)
+	tester.Frame()
+	tester.Frame()
+
+	// 划选条应包含 4 种标记样式按钮且几何边界合法
+	for _, lbl := range []string{"高亮", "下划线", "波浪线", "删除线"} {
+		info, ok := tester.Access(lbl)
+		if !ok || info.Bounds.H <= 0 || info.Bounds.W <= 0 {
+			t.Fatalf("expected selection bar style button %q with positive bounds, ok=%v info=%+v", lbl, ok, info)
+		}
+	}
+	if err := tester.Click("波浪线"); err != nil {
+		t.Fatalf("clicking Wavy button failed: %v", err)
+	}
+	tester.Frame()
+	if len(tab.Notes) != 1 || tab.Notes[0].Style != annotations.StyleWavy {
+		t.Fatalf("expected wavy annotation created, got %+v", tab.Notes)
+	}
+
+	// 点击划选条上的 KeepFocus 按钮后不调 Focus() 直接键入仍应进入主编辑器（WORKFLOW.md §3.4 #1）
+	tab.Editor.Select(s, e)
+	tester.Frame()
+	if err := tester.Click("选择薄荷绿（记忆颜色）"); err != nil {
+		t.Fatalf("clicking memorized color swatch failed: %v", err)
+	}
+	tester.Frame()
+	tester.Type("X")
+	tester.Frame()
+	if !strings.Contains(tab.Editor.Buffer.String(), "X") {
+		t.Fatalf("expected direct typing after clicking KeepFocus selection bar swatch to land in editor, got %q", tab.Editor.Buffer.String())
+	}
+
+	// 打开原位批注浮层，校验顶栏按钮 Bounds 合法且不越界，并切换为删除线
+	ctrl.OpenMarkdownNotePopover(tab, tab.Notes[0].ID)
+	tester.Frame()
+	tester.Frame()
+	for _, lbl := range []string{"高亮", "下划线", "波浪线", "删除线", "在右侧批注栏查看", "删除批注"} {
+		info, ok := tester.Access(lbl)
+		if !ok || info.Bounds.W <= 0 || info.Bounds.H <= 0 || info.Bounds.X < 0 || info.Bounds.X+info.Bounds.W > 1200 {
+			t.Fatalf("expected popover header button %q visible within viewport, ok=%v info=%+v", lbl, ok, info)
+		}
+	}
+	if err := tester.Click("删除线"); err != nil {
+		t.Fatalf("clicking Strike style inside popover failed: %v", err)
+	}
+	tester.Frame()
+	if tab.Notes[0].Style != annotations.StyleStrike {
+		t.Fatalf("expected popover style switch to strike, got %q", tab.Notes[0].Style)
+	}
+
+	// 在右侧抽屉色点浮层中也可切换为下划线
+	ctrl.closeMarkdownNotePopover()
+	ctrl.AnnotationPanelOpen = true
+	tester.Frame()
+	if err := tester.Click("切换高亮颜色"); err != nil {
+		t.Fatalf("clicking drawer color dot failed: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("下划线"); err != nil {
+		t.Fatalf("clicking Underline style inside drawer popover failed: %v", err)
+	}
+	tester.Frame()
+	if tab.Notes[0].Style != annotations.StyleUnderline {
+		t.Fatalf("expected drawer style switch to underline, got %q", tab.Notes[0].Style)
+	}
+}
+
+func TestTallNoteInPlaceEditPreservesScrollPosition(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	store, _ := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	ctrl := NewWindowController(docstore.New("长批注锚点段落\n", "tall.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+	tab := ctrl.activeTab()
+	tab.Editor.Select(0, len("长批注锚点段落"))
+	n := ctrl.AnnotateCurrentSelectionOrParagraph(annotations.ColorYellow, false)
+
+	var lines []string
+	for i := 1; i <= 80; i++ {
+		lines = append(lines, fmt.Sprintf("第 %02d 行批注正文内容，用于验证超过一页的长批注点击编辑不跳动。", i))
+		if i == 15 {
+			lines = append(lines, "$$\nScore(Q, D) = \\sum_{t \\in Q} IDF(t) \\cdot \\frac{f(t, D) \\cdot (k_1 + 1)}{f(t, D) + k_1}\n$$")
+		}
+		if i == 25 {
+			lines = append(lines, "| 维度 | BM25 | BGE-M3 |\n| --- | --- | --- |\n| 方式 | 词频统计 | 向量推理 |")
+		}
+	}
+	ctrl.UpdateAnnotationBody(n.ID, strings.Join(lines, "\n\n"))
+	ctrl.AnnotationPanelOpen = true
+	ctrl.AnnotationScrollPending = false
+
+	tester := ui.NewTester(ctrl.View, 1200, 600)
+	tester.Frame()
+	tester.Frame()
+
+	// Scroll down into the middle of the tall note card.
+	ctrl.AnnotationPanelScroll.Y = 420
+	tester.Frame()
+	beforeY := ctrl.AnnotationPanelScroll.Y
+	if beforeY <= 100 {
+		t.Fatalf("expected tall note drawer scrolled down (>100), got %v (MaxY=%v)", beforeY, ctrl.AnnotationPanelScroll.MaxY)
+	}
+
+	// Clicking inside the note to enter in-place edit must NOT re-trigger ScrollCenter.
+	// Note: mygo's tester.Frame() settles pending AnimationFrame calls until idle.
+	ctrl.beginEditAnnotationAtLine(tab.Notes[0], 10, false)
+	if ctrl.AnnotationScrollPending {
+		t.Fatalf("expected beginEditAnnotationAtLine NOT to set AnnotationScrollPending")
+	}
+	tester.Frame()
+	if ctrl.mdNoteRT.fitPrimeFrames != 2 {
+		t.Fatalf("expected fitPrimeFrames=2 after settle, got %d", ctrl.mdNoteRT.fitPrimeFrames)
+	}
+	if tester.FramePending() {
+		t.Fatalf("expected no infinite animation loop (FramePending=true) after tall-note edit settled")
+	}
+	afterY := ctrl.AnnotationPanelScroll.Y
+	if afterY < beforeY-40 || afterY > beforeY+40 {
+		t.Fatalf("expected scroll position preserved on tall-note edit, beforeY=%v afterY=%v", beforeY, afterY)
 	}
 }

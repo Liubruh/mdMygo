@@ -115,7 +115,7 @@ func blockquoteRange(b *editor.Buffer, first int) (items []quoteLineItem, last i
 //   - 左侧竖线通过 AlignItems(ui.Stretch) 自动随折行行数完整延伸到最后一行；
 //   - 引用文本使用比正文更柔和的淡雅色，并完整渲染行内粗体/代码/公式/链接；
 //   - 支持原生拖拽划选与 Ctrl+C 复制；轻点正文直接在引用块内部原地编辑，绝不退回原始 `>` Markdown 源码。
-func roundedLineMetrics(fontSize, multiplier float32) (lhPx, mul float32) {
+func RoundedLineMetrics(fontSize, multiplier float32) (lhPx, mul float32) {
 	if fontSize <= 0 {
 		fontSize = 15
 	}
@@ -378,7 +378,7 @@ func blockquoteBlock(
 					}
 					ui.Box(c).Width(3.5).Radius(2).Background(activeBarCol).Shrink(0).Transition(uianim.ColorFade())
 
-					bqLHPx, bqLHMul := roundedLineMetrics(baseSize, 1.68)
+					bqLHPx, bqLHMul := RoundedLineMetrics(baseSize, 1.68)
 					if editingNow && uiState != nil && uiState.QuoteEditor != nil {
 						ui.Column(c).Grow(1).Gap(0).Children(func() {
 							ed := uiState.QuoteEditor
@@ -431,7 +431,7 @@ func blockquoteBlock(
 								return false
 							}
 							pillWrap := ui.Box(c).FillWidth()
-							attachSubEditorCodePills(pillWrap, ed, uiState.QuoteCodeBgs)
+							AttachSubEditorCodePills(pillWrap, ed, uiState.QuoteCodeBgs)
 							pillWrap.Children(func() {
 								edEl := editor.View(c.Key(fmt.Sprintf("bq-ed-%d", blk.Line)), ed).
 									FillWidth().FocusRingColor(ui.Transparent)
@@ -654,7 +654,7 @@ func githubAlertBlock(
 					ui.Box(c).Width(4).Background(alert.accent).Shrink(0)
 
 					bodyFont := baseSize - 0.2
-					alLHPx, alLHMul := roundedLineMetrics(bodyFont, 1.65)
+					alLHPx, alLHMul := RoundedLineMetrics(bodyFont, 1.65)
 					hdrH := float32(math.Round(float64(max(float32(22), (baseSize-0.5)*1.5))))
 					ui.Column(c).Grow(1).Padding(10, 0).Gap(6).Children(func() {
 						// 顶部图标与标题栏（锁定固定高度，挂载「完成」按钮时高度零跳变）
@@ -728,7 +728,7 @@ func githubAlertBlock(
 							}
 							ui.Box(c).FillWidth().Padding(0, 10, 0, 6).Children(func() {
 								pillWrap := ui.Box(c).FillWidth()
-								attachSubEditorCodePills(pillWrap, ed, uiState.AlertCodeBgs)
+								AttachSubEditorCodePills(pillWrap, ed, uiState.AlertCodeBgs)
 								pillWrap.Children(func() {
 									edEl := editor.View(c.Key(fmt.Sprintf("alert-ed-%d", blk.Line)), ed).
 										FillWidth().FocusRingColor(ui.Transparent)
@@ -822,9 +822,9 @@ func githubAlertBlock(
 	}
 }
 
-// attachSubEditorCodePills 在子编辑器文本底层绘制与阅读态一致的圆角（r=4）紧凑行内代码胶囊底色，
+// AttachSubEditorCodePills 在子编辑器文本底层绘制与阅读态一致的圆角（r=4）紧凑行内代码胶囊底色，
 // 替代 editor.TextBackgrounds 的全行高直角矩形，确保点击原地编辑时不产生底纹形状跳变。
-func attachSubEditorCodePills(wrap ui.Element, ed *editor.State, bgs []editor.TextBackground) {
+func AttachSubEditorCodePills(wrap ui.Element, ed *editor.State, bgs []editor.TextBackground) {
 	if !wrap.Valid() || ed == nil || ed.Buffer == nil || len(bgs) == 0 {
 		return
 	}

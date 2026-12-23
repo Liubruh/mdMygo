@@ -205,7 +205,7 @@ func TestFreeTextFitContentAndPopoverNoteEditing(t *testing.T) {
 
 	hl := ts.AddHighlight(uid0, pdfannot.ColorYellow, pdfannot.StyleHighlight, "Attention", []pdfannot.NormRect{{X: 0.1, Y: 0.2, W: 0.3, H: 0.02}})
 	ts.OpenEditPopover(hl.ID, uid0, 0.2, 0.2)
-	if ts.EditPopAnn != hl.ID || !ts.editPopJustOpened {
+	if ts.EditPopAnn != hl.ID || !ts.EditPop.JustOpened {
 		t.Fatalf("expected popover opened for %s", hl.ID)
 	}
 	ts.StartPopoverNoteEdit(hl.ID)
@@ -359,8 +359,8 @@ func TestEditPopoverResizeAndDoubleClickReset(t *testing.T) {
 	if ts.EditPopAnn != hl.ID {
 		t.Fatalf("expected popover to stay open after resize drag, got %q", ts.EditPopAnn)
 	}
-	if ts.EditPopW <= 360 || ts.EditPopBodyH <= 100 {
-		t.Fatalf("expected popover resized larger, got EditPopW=%v EditPopBodyH=%v", ts.EditPopW, ts.EditPopBodyH)
+	if ts.EditPop.W <= 360 || ts.EditPop.BodyH <= 100 {
+		t.Fatalf("expected popover resized larger, got EditPop.W=%v EditPop.BodyH=%v", ts.EditPop.W, ts.EditPop.BodyH)
 	}
 
 	info2, ok := tt.Access("拖动调整批注框大小")
@@ -374,8 +374,8 @@ func TestEditPopoverResizeAndDoubleClickReset(t *testing.T) {
 	tt.ClickAt(cx2, cy2)
 	tt.Frame()
 
-	if ts.EditPopW != 0 || ts.EditPopBodyH != 0 {
-		t.Fatalf("expected double-click on resize grip to reset size to default, got EditPopW=%v EditPopBodyH=%v", ts.EditPopW, ts.EditPopBodyH)
+	if ts.EditPop.W != 0 || ts.EditPop.BodyH != 0 {
+		t.Fatalf("expected double-click on resize grip to reset size to default, got EditPop.W=%v EditPop.BodyH=%v", ts.EditPop.W, ts.EditPop.BodyH)
 	}
 }
 

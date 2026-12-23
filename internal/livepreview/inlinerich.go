@@ -2,7 +2,10 @@ package livepreview
 
 import (
 	"html"
+	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Liubruh/mdMygo/internal/mathfmt"
 
@@ -10,14 +13,14 @@ import (
 )
 
 type inlineRichOpts struct {
-	FontFamily      string
-	FontSize        float32
-	TextColor       ui.Color
-	CodeColor       ui.Color
-	CodeBg          ui.Color
-	AccentColor     ui.Color
-	BoldBase        bool
-	Align           ui.Align
+	FontFamily            string
+	FontSize              float32
+	TextColor             ui.Color
+	CodeColor             ui.Color
+	CodeBg                ui.Color
+	AccentColor           ui.Color
+	BoldBase              bool
+	Align                 ui.Align
 	LineHeight            float32
 	FixedLineHeight       float32     // 以 DIP 为单位的固定行高（用于与子编辑器对齐）
 	MatchEditorInlineCode bool        // 与子编辑器统一行内代码字号与字体（点击引用/表格等卡片原地编辑时不放大跳变）
@@ -726,4 +729,256 @@ func renderInlineMarkdownText(c *ui.Context, text string, opts inlineRichOpts) (
 		rt.LineHeight(opts.LineHeight)
 	}
 	return rt, firstURL
+}
+
+var (
+	reQuoteWikiLink      = regexp.MustCompile(`\[\[([^\]|]+)(?:\|([^\]]+))?\]\]`)
+	reQuoteOrphanLinkEnd = regexp.MustCompile(`\]\([^)\s]+\)`)
+	reQuoteOrphanHTML    = regexp.MustCompile(`(?i)</?(?:strong|b|em|i|u|ins|s|del|code|kbd|mark|sup|sub|small|span|font|a|br)(?:\s+[^>]*)?/?>`)
+	reQuoteMultiDelim    = regexp.MustCompile(`\*{2,3}|~~|__|` + "`{2,}")
+)
+
+func replaceQuoteMediaOutsideProtected(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	n := len(s)
+	for i := 0; i < n; {
+		if s[i] == '\\' && i+1 < n {
+			sb.WriteString(s[i : i+2])
+			i += 2
+			continue
+		}
+		if s[i] == '<' {
+			if tagName, openLen, _, selfClosing, ok := parseInlineHTMLOpenTag(s[i:]); ok && !selfClosing && tagName == "code" {
+				if _, closeEnd, found := findMatchingHTMLCloseTag(s, i+openLen, tagName); found {
+					sb.WriteString(s[i:closeEnd])
+					i = closeEnd
+					continue
+				}
+			}
+		}
+		if s[i] == '`' {
+			run := 1
+			for i+run < n && s[i+run] == '`' {
+				run++
+			}
+			if run <= 2 {
+				closeIdx := -1
+				for j := i + run; j < n; {
+					if s[j] != '`' {
+						j++
+						continue
+					}
+					cRun := 1
+					for j+cRun < n && s[j+cRun] == '`' {
+						cRun++
+					}
+					if cRun == run {
+						closeIdx = j
+						break
+					}
+					j += cRun
+				}
+				if closeIdx > i+run {
+					sb.WriteString(s[i : closeIdx+run])
+					i = closeIdx + run
+					continue
+				}
+			}
+		}
+		if s[i] == '$' && (i+1 >= n || s[i+1] != '$') && i+1 < n && s[i+1] != ' ' && s[i+1] != '\t' {
+			end := -1
+			for j := i + 1; j < n; j++ {
+				if s[j] == '\\' {
+					j++
+					continue
+				}
+				if s[j] == '`' {
+					break
+				}
+				if s[j] == '$' && s[j-1] != ' ' && s[j-1] != '\t' {
+					end = j + 1
+					break
+				}
+			}
+			if end > i+2 && mathfmt.FormatInline(s[i+1:end-1]) != "" && !isLikelyCurrencyPair(s[i+1:end-1]) {
+				sb.WriteString(s[i:end])
+				i = end
+				continue
+			}
+		}
+		if s[i] == '!' && i+1 < n && s[i+1] == '[' {
+			if closeBr := strings.IndexByte(s[i+2:], ']'); closeBr >= 0 {
+				brPos := i + 2 + closeBr
+				if brPos+1 < n && s[brPos+1] == '(' {
+					if parClose := findClosingParen(s, brPos+1); parClose >= 0 {
+						sb.WriteString(s[i+2 : brPos])
+						i = parClose + 1
+						continue
+					}
+				}
+			}
+		}
+		if s[i] == '[' && i+1 < n && s[i+1] == '[' {
+			if loc := reQuoteWikiLink.FindStringSubmatchIndex(s[i:]); loc != nil && loc[0] == 0 {
+				if loc[4] >= 0 && loc[5] >= 0 {
+					if alias := strings.TrimSpace(s[i+loc[4] : i+loc[5]]); alias != "" {
+						sb.WriteString(alias)
+						i += loc[1]
+						continue
+					}
+				}
+				if loc[2] >= 0 && loc[3] >= 0 {
+					sb.WriteString(strings.TrimSpace(s[i+loc[2] : i+loc[3]]))
+					i += loc[1]
+					continue
+				}
+			}
+		}
+		sb.WriteByte(s[i])
+		i++
+	}
+	return sb.String()
+}
+
+func stripOrphanMultiDelims(txt, raw string, nonExact bool) string {
+	idxs := reQuoteMultiDelim.FindAllStringIndex(txt, -1)
+	if len(idxs) == 0 {
+		return txt
+	}
+	rawEscaped := nonExact && strings.ContainsRune(raw, '\\')
+	var sb strings.Builder
+	sb.Grow(len(txt))
+	last := 0
+	for _, loc := range idxs {
+		lo, hi := loc[0], loc[1]
+		prevSpace := false
+		if lo > 0 {
+			r, _ := utf8.DecodeLastRuneInString(txt[:lo])
+			prevSpace = unicode.IsSpace(r)
+		}
+		nextSpace := false
+		if hi < len(txt) {
+			r, _ := utf8.DecodeRuneInString(txt[hi:])
+			nextSpace = unicode.IsSpace(r)
+		}
+		keep := prevSpace && nextSpace
+		if !keep && rawEscaped {
+			tok := txt[lo:hi]
+			var esc strings.Builder
+			for _, r := range tok {
+				esc.WriteByte('\\')
+				esc.WriteRune(r)
+			}
+			if strings.Contains(raw, esc.String()) || strings.Contains(raw, `\`+tok) {
+				keep = true
+			}
+		}
+		sb.WriteString(txt[last:lo])
+		if keep {
+			sb.WriteString(txt[lo:hi])
+		}
+		last = hi
+	}
+	sb.WriteString(txt[last:])
+	return sb.String()
+}
+
+// StripMarkdownForQuote converts raw Markdown quote text (including partial-selection fragments
+// such as "BGE-M3**" saved by older versions) into clean display text while preserving prose symbols.
+func StripMarkdownForQuote(raw string) string {
+	trimmedRaw := strings.TrimSpace(raw)
+	if trimmedRaw == "" {
+		return ""
+	}
+	normalized := strings.ReplaceAll(trimmedRaw, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	cleanedLines := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		s := strings.TrimSpace(ln)
+		if s == "" {
+			continue
+		}
+		for {
+			m := reQuote.FindStringIndex(s)
+			if m == nil || m[0] != 0 {
+				break
+			}
+			s = strings.TrimLeft(s[m[1]:], " \t")
+		}
+		switch {
+		case reHeading.MatchString(s):
+			if m := reHeading.FindStringIndex(s); m != nil {
+				s = strings.TrimSpace(s[m[1]:])
+			}
+		case reTask.MatchString(s):
+			if m := reTask.FindStringIndex(s); m != nil {
+				s = strings.TrimSpace(s[m[1]:])
+			}
+		case reBullet.MatchString(s):
+			if m := reBullet.FindStringIndex(s); m != nil {
+				s = strings.TrimSpace(s[m[1]:])
+			}
+		case reOrderedList.MatchString(s):
+			if m := reOrderedList.FindStringIndex(s); m != nil {
+				s = strings.TrimSpace(s[m[1]:])
+			}
+		}
+
+		s = replaceQuoteMediaOutsideProtected(s)
+
+		segs := parseInlineMarkdownSegs(s)
+		var sb strings.Builder
+		for _, seg := range segs {
+			txt := seg.text
+			if seg.kind != mdSpanCode && seg.kind != mdSpanMath {
+				rawSeg := ""
+				if seg.rawStart >= 0 && seg.rawEnd <= len(s) && seg.rawStart < seg.rawEnd {
+					rawSeg = s[seg.rawStart:seg.rawEnd]
+				}
+				txt = reQuoteOrphanLinkEnd.ReplaceAllString(txt, "")
+				txt = reQuoteOrphanHTML.ReplaceAllString(txt, "")
+				txt = stripOrphanMultiDelims(txt, rawSeg, seg.nonExact)
+				txt = stripStrayBoundaryEmphasis(txt)
+			}
+			sb.WriteString(txt)
+		}
+		s = strings.Join(strings.Fields(sb.String()), " ")
+		if s != "" {
+			cleanedLines = append(cleanedLines, s)
+		}
+	}
+	res := strings.Join(cleanedLines, " ")
+	if res == "" {
+		return trimmedRaw
+	}
+	return res
+}
+
+func stripStrayBoundaryEmphasis(s string) string {
+	if !strings.ContainsAny(s, "*_") {
+		return s
+	}
+	runes := []rune(s)
+	out := make([]rune, 0, len(runes))
+	for i, r := range runes {
+		if r == '*' || r == '_' {
+			prevSpace := i == 0 || unicode.IsSpace(runes[i-1])
+			nextSpace := i == len(runes)-1 || unicode.IsSpace(runes[i+1])
+			if prevSpace != nextSpace {
+				adj := rune(0)
+				if prevSpace && i+1 < len(runes) {
+					adj = runes[i+1]
+				} else if nextSpace && i > 0 {
+					adj = runes[i-1]
+				}
+				// Only strip stray single */_ adjacent to non-ASCII prose so *ptr, _private, and int* p stay intact.
+				if adj > 0x7F && unicode.IsLetter(adj) {
+					continue
+				}
+			}
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }

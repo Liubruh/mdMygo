@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/annotations"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
+	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
 	"github.com/egoist/mygo/ui"
@@ -282,11 +285,61 @@ func TestPDFPopoverNoteMarkdownClickEntersInPlaceEdit(t *testing.T) {
 		t.Fatalf("clicking paragraph after math block failed: %v", err)
 	}
 	tt.Frame()
-	if got := tab.PDF.PopNoteEditor.Buffer.String(); got != "后文点击测试" {
-		t.Fatalf("expected trailing paragraph edited in place while math block stays rendered, got %q", got)
+	if got := tab.PDF.PopNoteEditor.Buffer.String(); got != "前文段落\n\n$$\nx^2\n$$\n\n后文点击测试" {
+		t.Fatalf("expected full note body loaded into unified popover editor, got %q", got)
 	}
-	if !strings.Contains(tab.PDF.PopNotePrefix, "x^2") {
-		t.Fatalf("expected math block preserved in PopNotePrefix, got %q", tab.PDF.PopNotePrefix)
+	if tab.PDF.PopNotePrefix != "" || tab.PDF.PopNoteSuffix != "" {
+		t.Fatalf("expected PopNotePrefix/PopNoteSuffix empty in unified editing, got %q / %q", tab.PDF.PopNotePrefix, tab.PDF.PopNoteSuffix)
+	}
+	if len(tab.PDF.PopNoteEditor.Blocks()) == 0 {
+		t.Fatalf("expected math block kept rendered inside PopNoteEditor.Blocks()")
+	}
+
+	pdfState := tab.PDF
+	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	ctrl.openImageLightbox(bmp, "note-img", 1, 1)
+	ctrl.syncActivePointers()
+	if tab.LiveUI == nil || ctrl.LiveUI != tab.LiveUI || !ctrl.LiveUI.LightboxOpen {
+		t.Fatalf("expected PDF tab image lightbox to persist across syncActivePointers, tabLiveUI=%v ctrlLiveUI=%v", tab.LiveUI, ctrl.LiveUI)
+	}
+
+	// Confirm PopNoteNeedFocus is cleared by note_body.go after focus so outside click dismisses popover while editing.
+	tt.Frame()
+	if pdfState.PopNoteNeedFocus {
+		t.Fatalf("expected note_body.go to clear PopNoteNeedFocus after first edit frame")
+	}
+	tt.ClickAt(880, 680)
+	tt.Frame()
+	if pdfState.EditPopAnn != "" {
+		t.Fatalf("expected outside click to dismiss PDF popover during note edit, got %q", pdfState.EditPopAnn)
+	}
+	pdfState.OpenEditPopover(hl.ID, uid0, 0.2, 0.1)
+	tt.Frame()
+	pdfState.StartPopoverNoteEdit(hl.ID)
+	tt.Frame()
+
+	end := pdfState.PopNoteEditor.Buffer.Len()
+	pdfState.PopNoteEditor.Buffer.Edit(editor.Edit{Start: end, End: end, Text: "\n已保存内容"})
+	pdfState.CommitPopoverNoteEdit()
+	if rt := ctrl.pdfPopNoteRTs[pdfState]; rt != nil && rt.liveUI != nil {
+		t.Fatalf("expected direct CommitPopoverNoteEdit to clear pdfPopNoteRTs liveUI")
+	}
+
+	pdfState.StartPopoverNoteEdit(hl.ID)
+	end = pdfState.PopNoteEditor.Buffer.Len()
+	pdfState.PopNoteEditor.Buffer.Edit(editor.Edit{Start: end, End: end, Text: "\n关闭提交"})
+	ctrl.CloseTab(0, 0)
+	var savedBody string
+	for _, it := range pdfState.Annot.Items {
+		if it.ID == hl.ID {
+			savedBody = it.Body
+		}
+	}
+	if !strings.Contains(savedBody, "已保存内容") || !strings.Contains(savedBody, "关闭提交") {
+		t.Fatalf("expected both direct commit and CloseTab commit persisted, got %q", savedBody)
+	}
+	if _, exists := ctrl.pdfPopNoteRTs[pdfState]; exists {
+		t.Fatalf("expected CloseTab to clean up pdfPopNoteRTs entry")
 	}
 }
 
@@ -331,6 +384,10 @@ func TestPDFToolbarScaleAndColorPersistedAcrossReopen(t *testing.T) {
 }
 
 func TestRightDrawersIconFirstTabsAndFilters(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
 	ws := t.TempDir()
 	mdPath := filepath.Join(ws, "paper-notes.md")
 	refPath := filepath.Join(ws, "ref.md")
@@ -347,7 +404,7 @@ func TestRightDrawersIconFirstTabsAndFilters(t *testing.T) {
 	ctrl.BackupDir = t.TempDir()
 	ctrl.Sidebar.SetPendingRoot(ws)
 
-	// 1. Markdown right drawer: icon-only main tabs & type filter bar
+	// 1. Markdown right drawer: compact Claude-Code-style Notes/Backlinks toggle pill & close button only
 	if err := ctrl.OpenFileInPlace(mdPath); err != nil {
 		t.Fatal(err)
 	}
@@ -365,30 +422,22 @@ func TestRightDrawersIconFirstTabsAndFilters(t *testing.T) {
 
 	for _, label := range []string{"批注", "反向链接"} {
 		info, ok := tester.AccessByRole(ui.RoleTab, label)
-		if !ok || info.Description == "" {
-			t.Fatalf("expected MD drawer RoleTab %q with tooltip, ok=%v info=%+v", label, ok, info)
+		if !ok || info.Description == "" || info.Bounds.W <= 0 || info.Bounds.H <= 0 || info.Bounds.W > 70 || info.Bounds.H > 26 {
+			t.Fatalf("expected compact MD drawer RoleTab %q (0<w<=70, 0<h<=26) with tooltip, ok=%v info=%+v", label, ok, info)
 		}
 	}
-	for _, label := range []string{"全部", "段落", "公式", "代码"} {
-		info, ok := tester.AccessByRole(ui.RoleTab, label)
-		if !ok || info.Bounds.W > 30 || info.Bounds.H > 24 || info.Description == "" {
-			t.Fatalf("expected compact icon-only MD filter RoleTab %q (<=30x24), ok=%v info=%+v", label, ok, info)
+	for _, removed := range []string{"一键导出全部批注为 Markdown 读书笔记", "新建批注 (Ctrl+Alt+M)", "一键隐藏全部高亮与批注 (Ctrl+Alt+H)"} {
+		if _, ok := tester.Access(removed); ok {
+			t.Fatalf("expected clutter button %q removed from MD drawer header", removed)
 		}
 	}
-
-	if err := tester.Click("公式"); err != nil {
-		t.Fatalf("click 公式 filter failed: %v", err)
+	for _, removedTab := range []string{"全部", "段落", "公式", "代码"} {
+		if _, ok := tester.AccessByRole(ui.RoleTab, removedTab); ok {
+			t.Fatalf("expected filter tab %q removed from MD drawer header", removedTab)
+		}
 	}
-	tester.Frame()
-	if tester.HasText("MD 段落笔记") || !tester.HasText("MD 公式笔记") {
-		t.Fatalf("expected math filter to show only MD 公式笔记")
-	}
-	if err := tester.Click("全部"); err != nil {
-		t.Fatalf("click 全部 filter failed: %v", err)
-	}
-	tester.Frame()
 	if !tester.HasText("MD 段落笔记") || !tester.HasText("MD 公式笔记") {
-		t.Fatalf("expected All filter to restore both MD notes")
+		t.Fatalf("expected both MD notes visible in minimalist drawer")
 	}
 	if err := tester.Click("反向链接"); err != nil {
 		t.Fatalf("click 反向链接 tab failed: %v", err)
@@ -398,47 +447,45 @@ func TestRightDrawersIconFirstTabsAndFilters(t *testing.T) {
 		t.Fatalf("expected backlinks tab with compact L3 badge, got tab=%q texts=%v", ctrl.RightDrawerTab, tester.Texts())
 	}
 
-	// 2. PDF right drawer: icon-only main tabs & type filter bar
+	// 2. PDF right drawer: same compact toggle pill & close button only, hiding body-less ink strokes
 	ctrl.RightDrawerTab = "notes"
 	if err := ctrl.OpenFileInPlace(pdfPath); err != nil {
 		t.Fatal(err)
 	}
 	pdfTab := ctrl.activeTab()
+	beforeCount := pdfMeaningfulNoteCount(pdfTab.PDF.Annot.Items)
 	uid0 := pdfTab.PDF.PageUIDAt(0)
 	hl := pdfTab.PDF.AddHighlight(uid0, pdfannot.ColorGreen, pdfannot.StyleHighlight, "Attention", []pdfannot.NormRect{{X: 0.1, Y: 0.1, W: 0.2, H: 0.02}})
 	pdfTab.PDF.UpdateAnnotationBody(hl.ID, "PDF 高亮评注")
 	ink := pdfTab.PDF.AddInk(uid0, pdfannot.PenFountain, "#E5484D", 3.0, 0.9, []pdfannot.InkPoint{{X: 0.2, Y: 0.3, W: 3}, {X: 0.3, Y: 0.35, W: 3}})
 	pdfTab.PDF.UpdateAnnotationBody(ink.ID, "PDF 手写批注")
+	_ = pdfTab.PDF.AddInk(uid0, pdfannot.PenFountain, "#E5484D", 3.0, 0.9, []pdfannot.InkPoint{{X: 0.4, Y: 0.4, W: 3}, {X: 0.5, Y: 0.45, W: 3}})
 
 	tester.Frame()
 	tester.Frame()
 
 	for _, label := range []string{"批注", "反向链接"} {
 		info, ok := tester.AccessByRole(ui.RoleTab, label)
-		if !ok || info.Description == "" {
-			t.Fatalf("expected PDF drawer RoleTab %q with tooltip, ok=%v info=%+v", label, ok, info)
+		if !ok || info.Description == "" || info.Bounds.W <= 0 || info.Bounds.H <= 0 || info.Bounds.W > 70 || info.Bounds.H > 26 {
+			t.Fatalf("expected compact PDF drawer RoleTab %q (0<w<=70, 0<h<=26) with tooltip, ok=%v info=%+v", label, ok, info)
 		}
 	}
-	for _, label := range []string{"全部", "标记", "框选/便签", "手写"} {
-		info, ok := tester.AccessByRole(ui.RoleTab, label)
-		if !ok || info.Bounds.W > 30 || info.Bounds.H > 24 || info.Description == "" {
-			t.Fatalf("expected compact icon-only PDF filter RoleTab %q (<=30x24), ok=%v info=%+v", label, ok, info)
+	wantDesc := fmt.Sprintf("批注 (%d)", beforeCount+2)
+	if notesTab, ok := tester.AccessByRole(ui.RoleTab, "批注"); !ok || notesTab.Description != wantDesc {
+		t.Fatalf("expected PDF notes count to exclude body-less ink stroke (%s), got %+v", wantDesc, notesTab)
+	}
+	for _, removed := range []string{"导出批注为 Markdown 读书笔记", "一键隐藏全部高亮与批注 (Ctrl+Alt+H)"} {
+		if _, ok := tester.Access(removed); ok {
+			t.Fatalf("expected clutter button %q removed from PDF drawer header", removed)
 		}
 	}
-
-	if err := tester.Click("手写"); err != nil {
-		t.Fatalf("click 手写 filter failed: %v", err)
+	for _, removedTab := range []string{"全部", "标记", "框选/便签", "手写"} {
+		if _, ok := tester.AccessByRole(ui.RoleTab, removedTab); ok {
+			t.Fatalf("expected filter tab %q removed from PDF drawer header", removedTab)
+		}
 	}
-	tester.Frame()
-	if ctrl.pdfFilterKind != "ink" || tester.HasText("PDF 高亮评注") || !tester.HasText("PDF 手写批注") {
-		t.Fatalf("expected 手写 filter to show only PDF 手写批注, filter=%q", ctrl.pdfFilterKind)
-	}
-	if err := tester.Click("标记"); err != nil {
-		t.Fatalf("click 标记 filter failed: %v", err)
-	}
-	tester.Frame()
-	if ctrl.pdfFilterKind != "markup" || !tester.HasText("PDF 高亮评注") || tester.HasText("PDF 手写批注") {
-		t.Fatalf("expected 标记 filter to show only PDF 高亮评注, filter=%q", ctrl.pdfFilterKind)
+	if !tester.HasText("PDF 高亮评注") || !tester.HasText("PDF 手写批注") {
+		t.Fatalf("expected PDF highlight and commented ink notes visible")
 	}
 	if err := tester.Click("反向链接"); err != nil {
 		t.Fatalf("click PDF 反向链接 tab failed: %v", err)

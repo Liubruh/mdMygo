@@ -846,6 +846,21 @@ func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) 
 
 // ==================== 3. 图片灯箱居中大图预览 ====================
 
+func (w *WindowController) openImageLightbox(src ui.ImageSource, title string, width, height int) {
+	if src == nil {
+		return
+	}
+	if tab := w.activeTab(); tab != nil {
+		if tab.LiveUI == nil {
+			tab.LiveUI = livepreview.NewInteractiveState()
+		}
+		w.LiveUI = tab.LiveUI
+	} else if w.LiveUI == nil {
+		w.LiveUI = livepreview.NewInteractiveState()
+	}
+	w.LiveUI.OpenLightbox(src, title, width, height)
+}
+
 func (w *WindowController) renderImageLightbox(c *ui.Context, cfg config.Config) {
 	if w.LiveUI == nil || !w.LiveUI.LightboxOpen || w.LiveUI.LightboxSrc == nil {
 		return

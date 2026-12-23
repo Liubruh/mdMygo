@@ -256,9 +256,37 @@ func parseAlignValue(val string) (ui.Align, bool) {
 	}
 }
 
+func isHTMLImgTagAt(low string, idx int) bool {
+	if idx < 0 || !strings.HasPrefix(low[idx:], "<img") {
+		return false
+	}
+	after := idx + 4
+	if after >= len(low) {
+		return false
+	}
+	switch low[after] {
+	case ' ', '\t', '\n', '\r', '/', '>':
+		return true
+	default:
+		return false
+	}
+}
+
 func parseHTMLImageTag(raw string) (imageSpec, bool) {
 	low := strings.ToLower(raw)
-	idx := strings.Index(low, "<img")
+	idx := -1
+	for off := 0; off < len(low); {
+		rel := strings.Index(low[off:], "<img")
+		if rel < 0 {
+			break
+		}
+		cand := off + rel
+		if isHTMLImgTagAt(low, cand) {
+			idx = cand
+			break
+		}
+		off = cand + 4
+	}
 	if idx < 0 {
 		return imageSpec{}, false
 	}
@@ -639,6 +667,57 @@ func fitImageSize(w, h int, spec imageSpec, maxW, maxH float32) (float32, float3
 		rh = 12
 	}
 	return rw, rh
+}
+
+// IsStandaloneImageLine reports whether trimmed is a standalone Markdown or HTML image line.
+func IsStandaloneImageLine(trimmed string) bool {
+	if trimmed == "" {
+		return false
+	}
+	if _, ok := parseMarkdownImageLine(trimmed); ok {
+		return true
+	}
+	if isHTMLImgTagAt(strings.ToLower(trimmed), 0) && hasClosedImgTag(trimmed) {
+		closeIdx := strings.IndexByte(trimmed, '>')
+		if closeIdx < 0 {
+			return false
+		}
+		rest := strings.TrimSpace(trimmed[closeIdx+1:])
+		if rest != "" && !strings.EqualFold(rest, "</img>") {
+			return false
+		}
+		_, ok := parseHTMLImageTag(trimmed)
+		return ok
+	}
+	return false
+}
+
+func compactNoteImageBlock(st *editor.State, line int, spec imageSpec, baseDir string, uiState *InteractiveState, onLoaded func(), onOpenLightbox func(src ui.ImageSource, title string, width, height int)) editor.Block {
+	_, entry := resolveImageSource(spec.Src, baseDir, onLoaded)
+	estH := float32(46)
+	if entry != nil && entry.src != nil && entry.width > 0 && entry.height > 0 {
+		_, h := fitImageSize(entry.width, entry.height, spec, 286, 220)
+		estH = h + 8
+		if spec.Alt != "" {
+			estH += 18
+		}
+	}
+	return editor.Block{
+		Line:        line,
+		Height:      estH,
+		Interactive: true,
+		Label:       i18n.T("图片: ", "Image: ") + spec.Src,
+		Content: func(c *ui.Context, e ui.Element, blk editor.Block) {
+			e.FillWidth().Padding(4, 0).Children(func() {
+				renderNoteImage(c, fmt.Sprintf("note-ed-img-%d", blk.Line), spec, MarkdownNoteRenderOpts{
+					BaseDir:        baseDir,
+					UIState:        uiState,
+					OnAssetLoaded:  onLoaded,
+					OnOpenLightbox: onOpenLightbox,
+				})
+			})
+		},
+	}
 }
 
 // imageBlock 构建真实 GPU 图片渲染块（兼容 Markdown、HTML <img> 与 <picture>、支持八方向窗口式拖拽放大缩小、对齐/外层超链接、点击灯箱大图预览与网络重试）。

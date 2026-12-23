@@ -87,6 +87,10 @@ func CommitMathEditor(buf *editor.Buffer, uiState *InteractiveState, onModify fu
 	if uiState == nil || uiState.MathLine < 0 {
 		return
 	}
+	if uiState.MathEditor != nil && uiState.MathEditor.Buffer != nil && uiState.MathEditor.Buffer.Version() != uiState.MathEditorSyncVer {
+		uiState.MathDraft = uiState.MathEditor.Buffer.String()
+		uiState.MathEditorSyncVer = uiState.MathEditor.Buffer.Version()
+	}
 	if buf == nil || uiState.MathLine >= buf.LineCount() {
 		uiState.CloseMathEditor()
 		return
@@ -115,7 +119,217 @@ func CommitMathEditor(buf *editor.Buffer, uiState *InteractiveState, onModify fu
 //   - 常态：极简圆弧卡片内居中渲染（长公式自动横向平滑滚动，绝不纵向挤压乱码）；
 //   - 点击公式卡片：不退回 Markdown 源码，在公式正下方弹出 Notion 风格白色圆角浮层实时预览编辑；
 //   - 只有当公式内容完全清空后再按 Backspace / 点击删除时，才删除整个公式块。
-func mathBlockWidget(st *editor.State, first int, rawExpr string, baseSize float32, uiState *InteractiveState, onModify func(), onCopy func(string), annCtx blockAnnotationCtx, findMatches []FindMatch) editor.Block {
+func measureMathTextW(c *ui.Context, text, font string, size float32, italic bool, weight int) float32 {
+	if text == "" {
+		return 0
+	}
+	if c != nil {
+		if w, _ := c.MeasureText(0, ui.Span{Text: text, Font: font, Size: size, Italic: italic, Weight: weight}); w > 0 {
+			return w
+		}
+	}
+	units := float32(0)
+	for _, r := range text {
+		if r > 0x7F {
+			units += 1.0
+		} else if r == ' ' {
+			units += 0.28
+		} else {
+			units += 0.54
+		}
+	}
+	if weight >= 600 {
+		units *= 1.06
+	}
+	return units * size
+}
+
+func measureMathLineWidth(c *ui.Context, nodes []mathfmt.Node, size float32) float32 {
+	total := float32(0)
+	subFloor := float32(12)
+	labelFloor := float32(11)
+	if size < 14 {
+		subFloor = max(float32(7.5), size*0.72)
+		labelFloor = max(float32(7.0), size*0.64)
+	}
+	for i, n := range nodes {
+		if i > 0 {
+			total += 1
+		}
+		switch n.Kind {
+		case mathfmt.NodeText:
+			w := 0
+			if n.Bold {
+				w = 700
+			}
+			total += measureMathTextW(c, n.Text, MathFont, size, n.Italic, w)
+		case mathfmt.NodeProse:
+			w := 0
+			if n.Bold {
+				w = 700
+			}
+			total += measureMathTextW(c, n.Text, ProseFont, size*0.88, n.Italic, w)
+		case mathfmt.NodeScript:
+			baseW := measureMathLineWidth(c, n.Base, size)
+			subW := measureMathLineWidth(c, n.Sub, size*0.70)
+			supW := measureMathLineWidth(c, n.Sup, size*0.70)
+			corr := float32(0)
+			if len(n.Sup) > 0 && endsWithItalic(n.Base) {
+				corr = max(float32(3.0), size*0.20)
+			}
+			total += baseW + max(subW, supW+corr) + 2
+		case mathfmt.NodeFrac:
+			subSize := max(subFloor, size*0.84)
+			nw := measureMathLineWidth(c, n.Num, subSize)
+			dw := measureMathLineWidth(c, n.Den, subSize)
+			total += max(nw, dw) + 18
+		case mathfmt.NodeSqrt:
+			radW := max(float32(15), size*0.82)
+			if size < 14 {
+				radW = max(float32(9), size*0.82)
+			}
+			idxW := measureMathLineWidth(c, n.Index, size*0.62)
+			bodyW := measureMathLineWidth(c, n.Body, size*0.96)
+			total += radW + idxW + bodyW + 14
+		case mathfmt.NodeBigOp:
+			opSize := size * 1.45
+			if n.OpText == "lim" {
+				opSize = size * 1.05
+			}
+			opW := measureMathTextW(c, n.OpText, MathFont, opSize, false, 0)
+			subW := measureMathLineWidth(c, n.Sub, size*0.64)
+			supW := measureMathLineWidth(c, n.Sup, size*0.64)
+			total += max(opW, max(subW, supW)) + 8
+		case mathfmt.NodeBrace:
+			labelSize := max(labelFloor, size*0.68)
+			bodyW := measureMathLineWidth(c, n.Body, size)
+			labelW := measureMathLineWidth(c, n.Label, labelSize)
+			total += max(bodyW, labelW) + 8
+		case mathfmt.NodeAccent:
+			total += measureMathLineWidth(c, n.Body, size) + 3
+		case mathfmt.NodeMatrix:
+			cols := 0
+			for _, row := range n.MatrixRows {
+				if len(row) > cols {
+					cols = len(row)
+				}
+			}
+			cellSize := max(subFloor, size*0.90)
+			mw := float32(0)
+			for ci := 0; ci < cols; ci++ {
+				cw := float32(0)
+				for ri := range n.MatrixRows {
+					if ci < len(n.MatrixRows[ri]) {
+						if w := measureMathLineWidth(c, n.MatrixRows[ri][ci], cellSize); w > cw {
+							cw = w
+						}
+					}
+				}
+				mw += cw
+			}
+			if cols > 1 {
+				mw += float32(cols-1) * 14
+			}
+			total += mw + 16 + 18 + 14
+		case mathfmt.NodeDelim:
+			bw := float32(0)
+			for _, d := range n.Delim {
+				if d == "" {
+					continue
+				}
+				if hasTallMathNode(n.Body) {
+					if d == "‖" || d == "/" || d == "\\" {
+						bw += 10
+					} else {
+						bw += 9
+					}
+					bw += 2
+				} else {
+					bw += measureMathTextW(c, d, MathFont, size, false, 0)
+				}
+			}
+			total += measureMathLineWidth(c, n.Body, size) + bw
+		}
+	}
+	return total
+}
+
+func measureMathBlockWidth(c *ui.Context, parsed mathfmt.ParsedBlock, size float32) float32 {
+	maxW := float32(0)
+	for _, ln := range parsed.Lines {
+		if w := measureMathLineWidth(c, ln.Nodes, size); w > maxW {
+			maxW = w
+		}
+	}
+	if parsed.IsCases {
+		maxW += measureMathTextW(c, "{", MathFont, size*1.9, false, 0) + 4
+	}
+	return maxW
+}
+
+func renderCompactNoteMathCard(c *ui.Context, key, expr string, baseSize float32, editing bool, t *ui.Theme) ui.Element {
+	parsed := mathfmt.ParseBlock(expr)
+	baseMathSz := max(float32(14), baseSize+1.2)
+	mathSz := baseMathSz
+	needsHScroll := false
+	card := ui.Box(c.Key(key + "-card")).FillWidth().Background(t.Surface).Radius(6)
+	if editing {
+		card.Border(1, t.Accent.Alpha(0.55))
+	}
+	innerMinW := float32(0)
+	if bnd := card.LayoutBounds(); bnd.W > 24 {
+		innerMinW = bnd.W - 24
+	}
+	if strings.TrimSpace(expr) != "" {
+		natW := measureMathBlockWidth(c, parsed, baseMathSz)
+		if innerMinW == 0 {
+			card.DrawOver(func(p *ui.Painter, r ui.Rect) {
+				if r.W > 24 && natW > r.W-24 {
+					p.AnimationFrame()
+				}
+			})
+		} else if natW > innerMinW {
+			scaled := max(float32(9.0), baseMathSz*(innerMinW/natW))
+			mathSz = scaled
+			needsHScroll = measureMathBlockWidth(c, parsed, scaled) > innerMinW
+		}
+	}
+	card.Children(func() {
+		ui.ScrollHorizontal(c.Key(key+"-scroll")).FillWidth().Scrollbars(needsHScroll).Padding(9, 12).Children(func() {
+			if strings.TrimSpace(expr) == "" {
+				row := ui.Row(c).Justify(ui.Center).AlignItems(ui.Center).Shrink(0)
+				if innerMinW > 0 {
+					row.MinWidth(innerMinW)
+				} else {
+					row.FillWidth()
+				}
+				row.Children(func() {
+					ui.Text(c, i18n.T("输入 LaTeX 数学公式…", "Enter LaTeX math…")).FontSize(12.5).TextColor(t.TextMuted.Alpha(0.65))
+				})
+				return
+			}
+			centerRow := ui.Row(c).Justify(ui.Center).AlignItems(ui.Center).Shrink(0)
+			if innerMinW > 0 {
+				centerRow.MinWidth(innerMinW)
+			} else {
+				centerRow.FillWidth()
+			}
+			centerRow.Children(func() {
+				if parsed.IsCases {
+					ui.Text(c, "{").Font(MathFont).FontSize(mathSz*1.9).TextColor(t.Text).Padding(0, 4, 0, 0).Shrink(0)
+				}
+				ui.Column(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
+					for _, ln := range parsed.Lines {
+						renderMathNodes(c, ln.Nodes, mathSz, t.Text, t.TextMuted)
+					}
+				})
+			})
+		})
+	})
+	return card
+}
+
+func mathBlockWidget(st *editor.State, first int, rawExpr string, baseSize float32, uiState *InteractiveState, onModify func(), onCopy func(string), annCtx blockAnnotationCtx, findMatches []FindMatch, compactNote bool) editor.Block {
 	isEditing := uiState != nil && uiState.MathLine == first
 	displaySource := rawExpr
 	if isEditing {
@@ -129,11 +343,23 @@ func mathBlockWidget(st *editor.State, first int, rawExpr string, baseSize float
 	}
 
 	estH := float32(30)
+	if compactNote {
+		estH = 26
+	}
 	for _, ln := range parsed.Lines {
 		estH += estimateLineHeight(ln.Nodes)
 	}
+	if compactNote && !isEditing && uiState != nil && uiState.CompactBlockHeights != nil {
+		if ch := uiState.CompactBlockHeights[first]; ch > 0 {
+			estH = ch
+		}
+	}
 	if isEditing {
-		estH += 136
+		if compactNote {
+			estH += 100
+		} else {
+			estH += 136
+		}
 	}
 
 	return editor.Block{
@@ -179,6 +405,178 @@ func mathBlockWidget(st *editor.State, first int, rawExpr string, baseSize float
 
 			commitMath := func() {
 				CommitMathEditor(st.Buffer, uiState, onModify)
+			}
+
+			if compactNote {
+				commitAndAdvance := func() {
+					CommitMathEditor(st.Buffer, uiState, onModify)
+					if st != nil && st.Buffer != nil {
+						if _, endLine, ok := displayMathRange(st.Buffer, blk.Line); ok {
+							if endLine+1 >= st.Buffer.LineCount() {
+								st.Buffer.Edit(editor.Edit{Start: st.Buffer.Len(), End: st.Buffer.Len(), Text: "\n"})
+								st.Select(st.Buffer.Len(), st.Buffer.Len())
+								if onModify != nil {
+									onModify()
+								}
+							} else {
+								off := st.Buffer.Offset(editor.Pos{Line: endLine + 1, Col: 0})
+								st.Select(off, off)
+							}
+						}
+					}
+					if uiState != nil {
+						uiState.NeedMainEditorFocus = true
+					}
+					c.AnimationFrame()
+				}
+
+				e.Padding(4, 0).Children(func() {
+					mathWrap := ui.Column(c.Key(fmt.Sprintf("math-wrap-%d", blk.Line))).FillWidth().Gap(6)
+					if editingNow && mathWrap.PressedOutside() {
+						commitMath()
+						editingNow = false
+					}
+					if !editingNow && uiState != nil {
+						blkLine := blk.Line
+						mathWrap.DrawOver(func(p *ui.Painter, r ui.Rect) {
+							if r.H > 0 {
+								measured := r.H + 8
+								prev := uiState.CompactBlockHeights[blkLine]
+								if measured-prev > 1 || prev-measured > 1 {
+									if uiState.CompactBlockHeights == nil {
+										uiState.CompactBlockHeights = make(map[int]float32)
+									}
+									uiState.CompactBlockHeights[blkLine] = measured
+									uiState.Rev++
+									p.AnimationFrame()
+								}
+							}
+						})
+					}
+					mathWrap.Children(func() {
+						card := renderCompactNoteMathCard(c, fmt.Sprintf("math-%d", blk.Line), liveExpr, baseSize, editingNow, t)
+						if card.Clicked() && uiState != nil && !editingNow {
+							CollapseMainEditorSelection(st, uiState)
+							uiState.OpenMathEditor(blk.Line, rawExpr)
+							c.AnimationFrame()
+						}
+						if !editingNow {
+							return
+						}
+						ui.Column(c.Key(fmt.Sprintf("math-notion-pop-%d", blk.Line))).FillWidth().
+							Background(popupBg).Border(1, t.Border).Radius(8).Padding(8, 10).Gap(6).
+							Shadow(0, 6, 18, 0, popupShadow).Clip().Transition(uianim.Collapse()).Children(func() {
+							if c.Shortcut(ui.Cmd, ui.KeyEnter) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyEnter)) {
+								commitAndAdvance()
+								return
+							}
+							if c.Shortcut(0, ui.KeyEscape) {
+								uiState.CloseMathEditor()
+								uiState.NeedMainEditorFocus = true
+								c.AnimationFrame()
+								return
+							}
+							if uiState.MathDraft == "" && (c.Shortcut(0, ui.KeyBackspace) || c.Shortcut(0, ui.KeyDelete)) {
+								deleteMathBlock()
+								uiState.NeedMainEditorFocus = true
+								return
+							}
+
+							if uiState.MathEditor == nil || uiState.MathEditor.Buffer == nil {
+								buf := editor.NewBuffer(uiState.MathDraft)
+								uiState.MathEditor = &editor.State{
+									Buffer:         buf,
+									SoftWrap:       true,
+									LineNumbers:    editor.LineNumbersOff,
+									NoIndentGuides: true,
+									NoFolding:      true,
+									NoActiveLine:   true,
+								}
+								uiState.MathEditor.Select(buf.Len(), buf.Len())
+								uiState.MathEditorSyncVer = buf.Version()
+								uiState.MathNeedFocus = true
+							}
+							mEd := uiState.MathEditor
+							if mEd.Buffer.Version() == uiState.MathEditorSyncVer && mEd.Buffer.String() != uiState.MathDraft {
+								mEd.Buffer.EditRemote(editor.Edit{Start: 0, End: mEd.Buffer.Len(), Text: uiState.MathDraft})
+								uiState.MathEditorSyncVer = mEd.Buffer.Version()
+							}
+							mTheme := *editor.DefaultTheme(t)
+							mTheme.Background = t.Surface
+							mTheme.ActiveLine = TransparentEditorColor
+							mEd.Font = ui.Font{Family: MonoFont, Size: 12}
+							mEd.LineHeight = 1.45
+							mEd.Theme = &mTheme
+							mEd.SoftWrap = true
+							mEd.OnInput = func(ev ui.InputEvent) bool {
+								if ev.Kind == ui.InputPointerDown {
+									CollapseMainEditorSelection(st, uiState)
+									uiState.MathNeedFocus = true
+									return false
+								}
+								if ev.Kind == ui.InputKeyDown {
+									if ev.Key == ui.KeyEnter && (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 {
+										commitAndAdvance()
+										return true
+									}
+									if ev.Key == ui.KeyEscape {
+										uiState.CloseMathEditor()
+										uiState.NeedMainEditorFocus = true
+										c.AnimationFrame()
+										return true
+									}
+									if (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) && mEd.Buffer.Len() == 0 {
+										deleteMathBlock()
+										uiState.NeedMainEditorFocus = true
+										return true
+									}
+								}
+								return false
+							}
+
+							ui.Box(c.Key(fmt.Sprintf("math-edbox-%d", blk.Line))).FillWidth().Height(58).Radius(6).
+								Background(t.Surface).Border(1, t.Border).Padding(5, 7).Clip().Children(func() {
+								edEl := editor.View(c.Key(fmt.Sprintf("math-ed-%d", blk.Line)), mEd).
+									Fill().FocusRingColor(ui.Transparent)
+								if uiState.MathNeedFocus {
+									edEl.Focus()
+									uiState.MathNeedFocus = false
+								}
+							})
+							if curVer := mEd.Buffer.Version(); curVer != uiState.MathEditorSyncVer {
+								uiState.MathEditorSyncVer = curVer
+								uiState.MathDraft = mEd.Buffer.String()
+							}
+
+							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+								if strings.TrimSpace(uiState.MathDraft) == "" {
+									if ui.Button(c.Key(fmt.Sprintf("math-del-%d", blk.Line)), i18n.T("删除", "Delete")).
+										KeepFocus().Shrink(0).FontSize(11).Padding(3, 9).Radius(6).
+										Border(0, ui.Transparent).Background(t.Danger.Alpha(0.12)).TextColor(t.Danger).Clicked() {
+										deleteMathBlock()
+										uiState.NeedMainEditorFocus = true
+										return
+									}
+								} else {
+									if ui.Button(c.Key(fmt.Sprintf("math-cancel-%d", blk.Line)), i18n.T("取消", "Cancel")).
+										KeepFocus().Shrink(0).FontSize(11).Padding(3, 9).Radius(6).
+										Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Clicked() {
+										uiState.CloseMathEditor()
+										uiState.NeedMainEditorFocus = true
+										c.AnimationFrame()
+										return
+									}
+								}
+								ui.Spacer(c)
+								if ui.PrimaryButton(c.Key(fmt.Sprintf("math-done-%d", blk.Line)), i18n.T("完成 ↵", "Done ↵")).
+									KeepFocus().Shrink(0).FontSize(11.5).Padding(3, 12).Radius(6).Clicked() {
+									commitAndAdvance()
+								}
+							})
+						})
+					})
+				})
+				return
 			}
 
 			e.Padding(8, 0).Children(func() {
@@ -235,7 +633,7 @@ func mathBlockWidget(st *editor.State, first int, rawExpr string, baseSize float
 								}
 								centerRow.Children(func() {
 									if liveParsed.IsCases {
-										ui.Text(c, "{").Font(MathFont).FontSize(mathSize * 2.1).TextColor(t.Text).
+										ui.Text(c, "{").Font(MathFont).FontSize(mathSize*2.1).TextColor(t.Text).
 											Padding(0, 6, 0, 0).Shrink(0)
 									}
 									ui.Column(c).AlignItems(ui.Center).Gap(12).Shrink(0).Children(func() {
@@ -569,8 +967,12 @@ func renderMathNodes(c *ui.Context, nodes []mathfmt.Node, size float32, color, m
 			case mathfmt.NodeFrac:
 				flushSpans()
 				subSize := size * 0.84
-				if subSize < 12 {
-					subSize = 12
+				minSub := float32(12)
+				if size < 14 {
+					minSub = max(float32(7.5), size*0.72)
+				}
+				if subSize < minSub {
+					subSize = minSub
 				}
 				ui.Column(c).AlignItems(ui.Center).Padding(0, 5).Gap(2).Shrink(0).Children(func() {
 					ui.Box(c).Padding(0, 4).Shrink(0).Children(func() {
@@ -585,6 +987,9 @@ func renderMathNodes(c *ui.Context, nodes []mathfmt.Node, size float32, color, m
 			case mathfmt.NodeSqrt:
 				flushSpans()
 				radW := max(float32(15), size*0.82)
+				if size < 14 {
+					radW = max(float32(9), size*0.82)
+				}
 				ui.Row(c).AlignItems(ui.Stretch).Padding(0, 3).Shrink(0).Children(func() {
 					if len(n.Index) > 0 {
 						ui.Box(c).Padding(0, 0, 0, 0).AlignItems(ui.Start).Shrink(0).Children(func() {
@@ -649,8 +1054,12 @@ func renderMathNodes(c *ui.Context, nodes []mathfmt.Node, size float32, color, m
 			case mathfmt.NodeBrace:
 				flushSpans()
 				labelSize := size * 0.68
-				if labelSize < 11 {
-					labelSize = 11
+				minLabel := float32(11)
+				if size < 14 {
+					minLabel = max(float32(7.0), size*0.64)
+				}
+				if labelSize < minLabel {
+					labelSize = minLabel
 				}
 				ui.Column(c).AlignItems(ui.Center).Padding(0, 4).Gap(2).Shrink(0).Children(func() {
 					if n.Over {
@@ -914,8 +1323,12 @@ func renderMathMatrix(c *ui.Context, n mathfmt.Node, size float32, color, muted 
 		}
 	}
 	cellSize := size * 0.90
-	if cellSize < 12 {
-		cellSize = 12
+	minCell := float32(12)
+	if size < 14 {
+		minCell = max(float32(7.5), size*0.72)
+	}
+	if cellSize < minCell {
+		cellSize = minCell
 	}
 
 	ui.Row(c).AlignItems(ui.Stretch).Padding(0, 4).Gap(3).Shrink(0).Children(func() {

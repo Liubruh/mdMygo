@@ -330,25 +330,25 @@ type InteractiveState struct {
 	quotePress         htmlBlockPressState
 
 	// Notion 风格可视化表格原地单元格编辑状态 + 拖拽列宽/行高状态
-	TableLine         int                  // 当前激活表格的起始行（-1 表示未激活）
-	TableRow          int                  // -1 表示表头行，>=0 表示数据行索引
-	TableCol          int                  // 列索引
-	TableSelKind      string               // 整行/整列选中类型："" / "row" / "col"
-	TableSelIndex     int                  // 整行/整列选中索引
-	TableMenuOpen     bool                 // 表格手柄或「更多」弹出菜单开关
-	TableMenuKind     string               // 弹出菜单类型："" / "row" / "col" / "more"
-	TableMenuIndex    int                  // 弹出菜单关联的行或列索引
-	CellDraft            string               // 当前正在编辑的单元格草稿文本
-	CellEditor           *editor.State        // 多行自适应折行单元格编辑器（彻底解决 2 行以上文字被单行输入框裁切问题）
-	CellEditorSyncVer    uint64               // 单元格编辑器最近一次同步到表格 Markdown 的 Buffer 版本号
+	TableLine            int           // 当前激活表格的起始行（-1 表示未激活）
+	TableRow             int           // -1 表示表头行，>=0 表示数据行索引
+	TableCol             int           // 列索引
+	TableSelKind         string        // 整行/整列选中类型："" / "row" / "col"
+	TableSelIndex        int           // 整行/整列选中索引
+	TableMenuOpen        bool          // 表格手柄或「更多」弹出菜单开关
+	TableMenuKind        string        // 弹出菜单类型："" / "row" / "col" / "more"
+	TableMenuIndex       int           // 弹出菜单关联的行或列索引
+	CellDraft            string        // 当前正在编辑的单元格草稿文本
+	CellEditor           *editor.State // 多行自适应折行单元格编辑器（彻底解决 2 行以上文字被单行输入框裁切问题）
+	CellEditorSyncVer    uint64        // 单元格编辑器最近一次同步到表格 Markdown 的 Buffer 版本号
 	CellDecVer           uint64
 	CellDecAnchor        int
 	CellDecHead          int
-	CellNeedFocus        bool                 // 单元格刚切换或点击时请求键盘焦点
+	CellNeedFocus        bool // 单元格刚切换或点击时请求键盘焦点
 	CellCodeBgs          []editor.TextBackground
 	cellFit              subEditorFitState
 	cellPress            htmlBlockPressState
-	CellUsePopover       bool                 // 含行内 LaTeX 公式的单元格采用原地渲染 + 锚定浮层编辑
+	CellUsePopover       bool // 含行内 LaTeX 公式的单元格采用原地渲染 + 锚定浮层编辑
 	TableCellPopoverOpen bool
 	TableLayouts         map[int]*TableLayout // 各表格自定义列宽权重与行高
 
@@ -363,7 +363,7 @@ type InteractiveState struct {
 	DragTableLine   int
 	DragKind        string // "col"、"col-end" 或 "row"
 	DragIndex       int
-	DragHandleKey   string  // 当前正在拖拽的分割线唯一键（避免同列其他行分割线误结束拖拽）
+	DragHandleKey   string // 当前正在拖拽的分割线唯一键（避免同列其他行分割线误结束拖拽）
 	DragStartPos    float32
 	DragAccum       float32 // 拖拽累计位移（窗口坐标增量，不受分割线自身位置变化干扰）
 	DragStartA      float32
@@ -381,11 +381,13 @@ type InteractiveState struct {
 
 	// 块锚点行号迁移追踪：文档上方增删行时自动迁移 TableLayouts / CodeSessions / MermaidEditLines / MathLine 等状态，
 	// 并在块被删除时及时清理会话避免内存泄漏。
-	codeSessionClock uint64
-	trackedBuf       *editor.Buffer
-	trackedVer       uint64
-	trackedLines     int
-	trackedAnchors   []blockAnchor
+	CompactMode         bool
+	CompactBlockHeights map[int]float32
+	codeSessionClock    uint64
+	trackedBuf          *editor.Buffer
+	trackedVer          uint64
+	trackedLines        int
+	trackedAnchors      []blockAnchor
 
 	// 滚动锚定保护：在代码块/Mermaid 内容增长或折叠主编辑器选区时，防止 mygo restoreScroll / reveal 引发视口跳动
 	PinScrollFrames int
@@ -423,15 +425,16 @@ func (f *subEditorFitState) resetEdit() {
 // NewInteractiveState 创建默认的交互状态管理器。
 func NewInteractiveState() *InteractiveState {
 	return &InteractiveState{
-		CodeSessions:      make(map[int]*CodeBlockSession),
-		MermaidEditLines:  make(map[int]bool),
-		MermaidScrolls:    make(map[int]*ui.ScrollState),
+		CodeSessions:         make(map[int]*CodeBlockSession),
+		MermaidEditLines:     make(map[int]bool),
+		MermaidScrolls:       make(map[int]*ui.ScrollState),
 		DetailsOpen:          make(map[int]bool),
 		DetailsCopiedLine:    -1,
 		DetailsLine:          -1,
 		DetailsBodyDecAnchor: -1,
 		DetailsBodyDecCaret:  -1,
 		TableLayouts:         make(map[int]*TableLayout),
+		CompactBlockHeights:  make(map[int]float32),
 		MathLine:             -1,
 		CodeLine:             -1,
 		EditLangLine:         -1,
@@ -445,22 +448,22 @@ func NewInteractiveState() *InteractiveState {
 		QuoteLine:            -1,
 		QuoteDecAnchor:       -1,
 		QuoteDecHead:         -1,
-		TableLine:        -1,
-		TableRow:         -2,
-		TableCol:         -1,
-		TableSelIndex:    -1,
-		TableMenuIndex:   -1,
-		CellDecAnchor:    -1,
-		CellDecHead:      -1,
-		DragTableLine:    -1,
-		HoverColDivLine:  -1,
-		HoverColDivIdx:   -1,
-		HoverRowDivLine:  -1,
-		HoverRowDivIdx:   -2,
-		HoverCellLine:    -1,
-		HoverCellRow:     -2,
-		HoverCellCol:     -1,
-		PinBlockLine:     -1,
+		TableLine:            -1,
+		TableRow:             -2,
+		TableCol:             -1,
+		TableSelIndex:        -1,
+		TableMenuIndex:       -1,
+		CellDecAnchor:        -1,
+		CellDecHead:          -1,
+		DragTableLine:        -1,
+		HoverColDivLine:      -1,
+		HoverColDivIdx:       -1,
+		HoverRowDivLine:      -1,
+		HoverRowDivIdx:       -2,
+		HoverCellLine:        -1,
+		HoverCellRow:         -2,
+		HoverCellCol:         -1,
+		PinBlockLine:         -1,
 	}
 }
 
@@ -488,6 +491,7 @@ func (s *InteractiveState) Reset() {
 	s.detailsFit = subEditorFitState{}
 	s.htmlPress = htmlBlockPressState{}
 	s.TableLayouts = make(map[int]*TableLayout)
+	s.CompactBlockHeights = make(map[int]float32)
 	s.MathLine = -1
 	s.MathDraft = ""
 	s.MathEditor = nil
@@ -598,8 +602,9 @@ func (s *InteractiveState) ReconcileBuffer(b *editor.Buffer) {
 	if s.trackedBuf == b && s.trackedVer == ver {
 		return
 	}
-	nextAnchors := scanBlockAnchors(b)
+	nextAnchors := scanBlockAnchorsMode(b, s.CompactMode)
 	if s.trackedBuf != b {
+		s.CompactBlockHeights = make(map[int]float32)
 		s.trackedBuf = b
 		s.trackedVer = ver
 		s.trackedLines = b.LineCount()
@@ -608,6 +613,9 @@ func (s *InteractiveState) ReconcileBuffer(b *editor.Buffer) {
 	}
 
 	delta := b.LineCount() - s.trackedLines
+	if delta != 0 && len(s.CompactBlockHeights) > 0 {
+		s.CompactBlockHeights = make(map[int]float32)
+	}
 	oldToNew := matchBlockAnchors(s.trackedAnchors, nextAnchors, delta)
 
 	oldHas := make(map[blockAnchorKind]map[int]bool)
@@ -843,6 +851,10 @@ func (s *InteractiveState) ClearCodeSelections(exceptLine int) {
 }
 
 func scanBlockAnchors(b *editor.Buffer) []blockAnchor {
+	return scanBlockAnchorsMode(b, false)
+}
+
+func scanBlockAnchorsMode(b *editor.Buffer, compact bool) []blockAnchor {
 	var out []blockAnchor
 	n := b.LineCount()
 	for i := 0; i < n; i++ {
@@ -882,33 +894,35 @@ func scanBlockAnchors(b *editor.Buffer) []blockAnchor {
 			i = last
 			continue
 		}
-		if det, last, ok := detectHTMLDetailsRange(b, i); ok {
-			out = append(out, blockAnchor{kind: anchorDetails, line: i, sig: strings.TrimSpace(det.Summary)})
-			i = last
-			continue
-		}
-		if items, last, ok := blockquoteRange(b, i); ok {
-			if alert, isAlert := detectGitHubAlert(items); isAlert {
-				out = append(out, blockAnchor{kind: anchorAlert, line: i, sig: alert.kind + "\x00" + alert.title})
+		if !compact {
+			if det, last, ok := detectHTMLDetailsRange(b, i); ok {
+				out = append(out, blockAnchor{kind: anchorDetails, line: i, sig: strings.TrimSpace(det.Summary)})
 				i = last
 				continue
 			}
-			firstTxt := ""
-			if len(items) > 0 {
-				firstTxt = strings.TrimSpace(items[0].text)
+			if items, last, ok := blockquoteRange(b, i); ok {
+				if alert, isAlert := detectGitHubAlert(items); isAlert {
+					out = append(out, blockAnchor{kind: anchorAlert, line: i, sig: alert.kind + "\x00" + alert.title})
+					i = last
+					continue
+				}
+				firstTxt := ""
+				if len(items) > 0 {
+					firstTxt = strings.TrimSpace(items[0].text)
+				}
+				out = append(out, blockAnchor{kind: anchorQuote, line: i, sig: firstTxt})
+				i = last
+				continue
 			}
-			out = append(out, blockAnchor{kind: anchorQuote, line: i, sig: firstTxt})
-			i = last
-			continue
-		}
-		if items, last, ok := detectHTMLBlockquoteRange(b, i); ok {
-			firstTxt := ""
-			if len(items) > 0 {
-				firstTxt = strings.TrimSpace(items[0].text)
+			if items, last, ok := detectHTMLBlockquoteRange(b, i); ok {
+				firstTxt := ""
+				if len(items) > 0 {
+					firstTxt = strings.TrimSpace(items[0].text)
+				}
+				out = append(out, blockAnchor{kind: anchorQuote, line: i, sig: firstTxt})
+				i = last
+				continue
 			}
-			out = append(out, blockAnchor{kind: anchorQuote, line: i, sig: firstTxt})
-			i = last
-			continue
 		}
 	}
 	return out

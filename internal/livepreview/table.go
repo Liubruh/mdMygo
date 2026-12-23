@@ -648,7 +648,6 @@ func alignToUI(a TableAlign) ui.Align {
 	}
 }
 
-
 func clampFloat32(v, lo, hi float32) float32 {
 	if v < lo {
 		return lo
@@ -830,6 +829,467 @@ func drawPillDots(p *ui.Painter, r ui.Rect, vertical bool, col ui.Color) {
 			W: dotSize,
 			H: dotSize,
 		}, col, dotSize*0.5)
+	}
+}
+
+func resolveCompactNoteTableWidths(c *ui.Context, td TableData, availW float32, fontFamily string, cellFont, cellPadH float32) (colWidths []float32, totalW float32, needsHScroll bool) {
+	cols := len(td.Headers)
+	if cols == 0 {
+		return nil, 0, false
+	}
+	const (
+		minColW    float32 = 52
+		maxNatColW float32 = 240
+	)
+	natW := make([]float32, cols)
+	sumNat := float32(0)
+	for j := 0; j < cols; j++ {
+		w := measureTableCellSingleLineW(c, td.Headers[j], fontFamily, cellFont, true)
+		for _, row := range td.Rows {
+			if j < len(row) {
+				if rw := measureTableCellSingleLineW(c, row[j], fontFamily, cellFont, false); rw > w {
+					w = rw
+				}
+			}
+		}
+		cw := clampFloat32(w+cellPadH*2+2, minColW, maxNatColW)
+		natW[j] = cw
+		sumNat += cw
+	}
+	if availW <= 0 || sumNat <= availW {
+		return natW, sumNat, false
+	}
+	minTotal := float32(cols) * minColW
+	if minTotal > availW {
+		out := make([]float32, cols)
+		for j := range out {
+			out[j] = minColW
+		}
+		return out, minTotal, true
+	}
+	sumExcess := sumNat - minTotal
+	if sumExcess <= 0 {
+		return natW, sumNat, false
+	}
+	scale := (availW - minTotal) / sumExcess
+	out := make([]float32, cols)
+	for j := 0; j < cols; j++ {
+		cw := minColW + (natW[j]-minColW)*scale
+		out[j] = cw
+		totalW += cw
+	}
+	return out, totalW, false
+}
+
+// CommitTableCell flushes any unsynced inline cell editor draft into the table at uiState.TableLine
+// (preserving the leading '|' so block anchors stay stable) and closes the table editor.
+func CommitTableCell(buf *editor.Buffer, uiState *InteractiveState) {
+	if uiState == nil || uiState.TableLine < 0 {
+		return
+	}
+	if buf != nil && uiState.CellEditor != nil && uiState.CellEditor.Buffer != nil &&
+		uiState.CellEditor.Buffer.Version() != uiState.CellEditorSyncVer {
+		uiState.CellEditorSyncVer = uiState.CellEditor.Buffer.Version()
+		val := editableToCellMarkdown(uiState.CellEditor.Buffer.String())
+		uiState.CellDraft = val
+		startLine := uiState.TableLine
+		if startLine >= 0 && startLine+1 < buf.LineCount() &&
+			strings.HasPrefix(strings.TrimSpace(buf.Line(startLine)), "|") && isTableDelimiter(buf.Line(startLine+1)) {
+			endLine := startLine + 1
+			for endLine+1 < buf.LineCount() && strings.HasPrefix(strings.TrimSpace(buf.Line(endLine+1)), "|") {
+				endLine++
+			}
+			liveLines := make([]string, 0, endLine-startLine+1)
+			for i := startLine; i <= endLine; i++ {
+				liveLines = append(liveLines, buf.Line(i))
+			}
+			cur := ParseTable(liveLines)
+			if len(cur.Headers) > 0 {
+				cur.SetCell(uiState.TableRow, uiState.TableCol, val)
+				formatted := FormatTable(cur)
+				startOff := buf.Offset(editor.Pos{Line: startLine, Col: 0})
+				endOff := buf.Offset(editor.Pos{Line: endLine, Col: len(buf.Line(endLine))})
+				if len(formatted) > 0 && startOff < endOff && buf.Slice(startOff, startOff+1) == formatted[:1] {
+					buf.Edit(editor.Edit{Start: startOff + 1, End: endOff, Text: formatted[1:]})
+				} else {
+					buf.Edit(editor.Edit{Start: startOff, End: endOff, Text: formatted})
+				}
+			}
+		}
+	}
+	uiState.CloseTableEditor()
+}
+
+// compactNoteTableBlock renders an adaptive compact GFM table inside CompactNote editors,
+// matching renderNoteTable visuals without Notion row/column handle gutters while keeping in-place cell editing.
+func compactNoteTableBlock(st *editor.State, first, last int, fontFamily string, baseSize float32, spec themes.Spec, uiState *InteractiveState, onModify func(), onOpenLink func(string)) editor.Block {
+	b := st.Buffer
+	lines := make([]string, 0, last-first+1)
+	for i := first; i <= last; i++ {
+		lines = append(lines, b.Line(i))
+	}
+	td := ParseTable(lines)
+	cellFont := max(float32(11.5), baseSize*0.91)
+	cellLHPx, cellLHMul := RoundedLineMetrics(cellFont, 1.45)
+	const (
+		cellPadV float32 = 5
+		cellPadH float32 = 8
+	)
+	estHeight := float32(8+2) + float32(1+len(td.Rows))*(cellLHPx+cellPadV*2+1)
+	if uiState != nil && uiState.CompactBlockHeights != nil {
+		if ch := uiState.CompactBlockHeights[first]; ch > 0 {
+			estHeight = ch
+		}
+	}
+
+	return editor.Block{
+		Line:        first,
+		Height:      estHeight,
+		Interactive: true,
+		Label:       i18n.T("批注表格", "Note Table"),
+		Content: func(c *ui.Context, e ui.Element, blk editor.Block) {
+			cols := len(td.Headers)
+			if cols == 0 {
+				return
+			}
+			t := c.Theme()
+			codeCol := spec.TokInline
+			if codeCol.A == 0 {
+				codeCol = t.Accent
+			}
+			codeBg := spec.InlineCodeBg
+			if codeBg.A == 0 {
+				codeBg = codeCol.Alpha(0.11)
+			}
+
+			locateTable := func() (startLine, endLine int, cur TableData, ok bool) {
+				buf := st.Buffer
+				startLine = blk.Line
+				if startLine < 0 || startLine+1 >= buf.LineCount() {
+					return 0, 0, TableData{}, false
+				}
+				if !strings.HasPrefix(strings.TrimSpace(buf.Line(startLine)), "|") || !isTableDelimiter(buf.Line(startLine+1)) {
+					return 0, 0, TableData{}, false
+				}
+				endLine = startLine + 1
+				for endLine+1 < buf.LineCount() && strings.HasPrefix(strings.TrimSpace(buf.Line(endLine+1)), "|") {
+					endLine++
+				}
+				liveLines := make([]string, 0, endLine-startLine+1)
+				for i := startLine; i <= endLine; i++ {
+					liveLines = append(liveLines, buf.Line(i))
+				}
+				cur = ParseTable(liveLines)
+				if len(cur.Headers) == 0 {
+					return 0, 0, TableData{}, false
+				}
+				return startLine, endLine, cur, true
+			}
+
+			mutateTable := func(fn func(*TableData)) {
+				startLine, endLine, cur, ok := locateTable()
+				if !ok {
+					return
+				}
+				fn(&cur)
+				formatted := FormatTable(cur)
+				buf := st.Buffer
+				startOff := buf.Offset(editor.Pos{Line: startLine, Col: 0})
+				endOff := buf.Offset(editor.Pos{Line: endLine, Col: len(buf.Line(endLine))})
+				if len(formatted) > 0 && startOff < endOff && buf.Slice(startOff, startOff+1) == formatted[:1] {
+					buf.Edit(editor.Edit{Start: startOff + 1, End: endOff, Text: formatted[1:]})
+				} else {
+					buf.Edit(editor.Edit{Start: startOff, End: endOff, Text: formatted})
+				}
+				if onModify != nil {
+					onModify()
+				}
+			}
+
+			flushCellEdit := func() {
+				if uiState == nil || uiState.TableLine != blk.Line || uiState.CellEditor == nil || uiState.CellEditor.Buffer == nil {
+					return
+				}
+				ver := uiState.CellEditor.Buffer.Version()
+				if ver == uiState.CellEditorSyncVer {
+					return
+				}
+				uiState.CellEditorSyncVer = ver
+				val := editableToCellMarkdown(uiState.CellEditor.Buffer.String())
+				uiState.CellDraft = val
+				rEdit, cEdit := uiState.TableRow, uiState.TableCol
+				mutateTable(func(d *TableData) { d.SetCell(rEdit, cEdit, val) })
+			}
+
+			e.Padding(4, 0).Children(func() {
+				wrap := ui.Box(c.Key(fmt.Sprintf("cnt-wrap-%d", blk.Line))).FillWidth()
+				if uiState != nil && uiState.TableLine == blk.Line && wrap.PressedOutside() {
+					flushCellEdit()
+					uiState.CloseTableEditor()
+				}
+				availW := wrap.LayoutBounds().W - 2
+				colWidths, totalW, needsHScroll := resolveCompactNoteTableWidths(c, td, availW, fontFamily, cellFont, cellPadH)
+				if uiState != nil || availW <= 0 {
+					blkLine := blk.Line
+					capturedAvailW := availW
+					capturedTotalW := totalW
+					wrap.DrawOver(func(p *ui.Painter, r ui.Rect) {
+						needFrame := false
+						if uiState != nil && r.H > 0 {
+							measured := r.H + 8
+							prev := uiState.CompactBlockHeights[blkLine]
+							if math.Abs(float64(measured-prev)) > 1.0 {
+								if uiState.CompactBlockHeights == nil {
+									uiState.CompactBlockHeights = make(map[int]float32)
+								}
+								uiState.CompactBlockHeights[blkLine] = measured
+								uiState.Rev++
+								needFrame = true
+							}
+						}
+						if capturedAvailW <= 0 && r.W > 2 && capturedTotalW > r.W-2 {
+							needFrame = true
+						}
+						if needFrame {
+							p.AnimationFrame()
+						}
+					})
+				}
+
+				renderCell := func(rowIdx, colIdx int, text string, isHeader bool) {
+					al := AlignLeft
+					if colIdx < len(td.Aligns) {
+						al = td.Aligns[colIdx]
+					}
+					editing := uiState != nil && uiState.TableLine == blk.Line &&
+						uiState.TableSelKind == "" &&
+						uiState.TableRow == rowIdx && uiState.TableCol == colIdx
+					cellKey := fmt.Sprintf("cnt-tc-%d-%d-%d", blk.Line, rowIdx, colIdx)
+					cellKeyID := blk.Line*100000 + (rowIdx+2)*1000 + colIdx
+					cellEl := ui.Column(c.Key(cellKey)).Width(colWidths[colIdx]).Shrink(0).MinWidth(0).
+						Gap(2).AlignItems(ui.Start).Justify(ui.Start)
+					if editing {
+						cellEl.Padding(cellPadV, max(0, cellPadH-4), cellPadV, max(0, cellPadH-8))
+					} else {
+						cellEl.Padding(cellPadV, cellPadH)
+					}
+					if colIdx > 0 {
+						cellEl.BorderWidth(0, 0, 0, 1).BorderColor(t.Border.Alpha(0.45))
+					}
+
+					var cellLink string
+					if editing && uiState != nil {
+						if uiState.CellEditor == nil || uiState.CellEditor.Buffer == nil {
+							uiState.SelectTableCell(blk.Line, rowIdx, colIdx, text)
+						}
+						cellEd := uiState.CellEditor
+						headerW := 0
+						if isHeader {
+							headerW = 700
+						}
+						cellEd.Theme = buildSubEditorTheme(spec, t, t.Text, t.Accent, codeCol, t.Accent)
+						cellEd.Font = ui.Font{Family: fontFamily, Size: cellFont, Weight: headerW}
+						cellEd.LineHeight = cellLHMul
+						cellEd.SoftWrap = true
+						cellEd.FitContent = true
+						cellEd.NoScrollbars = true
+						cellEd.NoActiveLine = true
+						cellEd.NoFolding = true
+						cellEd.NoIndentGuides = true
+						cellEd.LineNumbers = editor.LineNumbersOff
+
+						curSubVer := cellEd.Buffer.Version()
+						curSel := cellEd.Selection()
+						if curSubVer != uiState.CellDecVer || curSel.Anchor != uiState.CellDecAnchor || curSel.Head != uiState.CellDecHead {
+							subDec := Compute(cellEd, Options{
+								FontFamily:        fontFamily,
+								BaseFontSize:      cellFont,
+								ThemeSpec:         spec,
+								CompactBlankLines: false,
+								SubEditor:         true,
+								InlineOnly:        true,
+								OnOpenLink:        onOpenLink,
+							})
+							cellEd.SetReplacements(subDec.Replacements)
+							cellEd.SetBlocks(subDec.Blocks)
+							cellEd.SetLineStyles(subDec.LineStyles)
+							cellEd.TextBackgrounds = nil
+							uiState.CellCodeBgs = subDec.TextBackgrounds
+							uiState.CellDecVer = curSubVer
+							uiState.CellDecAnchor = curSel.Anchor
+							uiState.CellDecHead = curSel.Head
+						}
+
+						rCur, cCur := rowIdx, colIdx
+						moveTo := func(nr, nc int) {
+							flushCellEdit()
+							_, _, curTD, ok := locateTable()
+							if !ok {
+								curTD = td
+							}
+							if nr >= len(curTD.Rows) {
+								mutateTable(func(d *TableData) { d.AddRow() })
+								uiState.SelectTableCell(blk.Line, len(curTD.Rows), nc, "")
+								return
+							}
+							nextVal := ""
+							if nr == -1 && nc < len(curTD.Headers) {
+								nextVal = curTD.Headers[nc]
+							} else if nr >= 0 && nr < len(curTD.Rows) && nc < len(curTD.Rows[nr]) {
+								nextVal = curTD.Rows[nr][nc]
+							}
+							uiState.SelectTableCell(blk.Line, nr, nc, nextVal)
+						}
+						cellEd.OnInput = func(ev ui.InputEvent) bool {
+							if ev.Kind == ui.InputPointerDown {
+								CollapseMainEditorSelection(st, uiState)
+								uiState.CellNeedFocus = true
+								return false
+							}
+							if ev.Kind == ui.InputKeyDown {
+								if ev.Key == ui.KeyEscape {
+									flushCellEdit()
+									uiState.CloseTableEditor()
+									uiState.NeedMainEditorFocus = true
+									c.AnimationFrame()
+									return true
+								}
+								if ev.Key == ui.KeyEnter && (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 {
+									flushCellEdit()
+									uiState.CloseTableEditor()
+									uiState.NeedMainEditorFocus = true
+									c.AnimationFrame()
+									return true
+								}
+								if ev.Key == ui.KeyEnter && ev.Mods == 0 {
+									moveTo(rCur+1, cCur)
+									return true
+								}
+								if ev.Key == ui.KeyTab && (ev.Mods == 0 || ev.Mods == ui.Shift) {
+									_, _, curTD, ok := locateTable()
+									if !ok {
+										curTD = td
+									}
+									numCols := len(curTD.Headers)
+									if numCols == 0 {
+										return true
+									}
+									nr, nc := rCur, cCur
+									if ev.Mods == ui.Shift {
+										nc--
+										if nc < 0 {
+											nc = numCols - 1
+											nr--
+											if nr < -1 {
+												return true
+											}
+										}
+									} else {
+										nc++
+										if nc >= numCols {
+											nc = 0
+											nr++
+										}
+									}
+									moveTo(nr, nc)
+									return true
+								}
+							}
+							return false
+						}
+
+						cellEl.Children(func() {
+							pillWrap := ui.Box(c).FillWidth()
+							AttachSubEditorCodePills(pillWrap, cellEd, uiState.CellCodeBgs)
+							pillWrap.Children(func() {
+								edEl := editor.View(c.Key(cellKey+"-ed"), cellEd).FillWidth().FocusRingColor(ui.Transparent)
+								guardSubEditorFitContent(edEl, cellEd, &uiState.cellFit, cellKeyID, 0)
+								if uiState.CellNeedFocus {
+									edEl.Focus()
+									uiState.CellNeedFocus = false
+								}
+							})
+						})
+						if ver := cellEd.Buffer.Version(); ver != uiState.CellEditorSyncVer {
+							uiState.CellEditorSyncVer = ver
+							val := editableToCellMarkdown(cellEd.Buffer.String())
+							uiState.CellDraft = val
+							mutateTable(func(d *TableData) { d.SetCell(rowIdx, colIdx, val) })
+						}
+						return
+					}
+
+					cellEl.Cursor(ui.CursorText)
+					cellEl.Children(func() {
+						cOpts := inlineRichOpts{
+							FontFamily:            fontFamily,
+							FontSize:              cellFont,
+							TextColor:             t.Text,
+							CodeColor:             codeCol,
+							CodeBg:                codeBg,
+							AccentColor:           t.Accent,
+							BoldBase:              isHeader,
+							Align:                 alignToUI(al),
+							LineHeight:            1.45,
+							FixedLineHeight:       cellLHPx,
+							MatchEditorInlineCode: true,
+							BreakLongTokens:       true,
+						}
+						visLines := splitCellVisualLines(text)
+						for li, vln := range visLines {
+							if strings.TrimSpace(vln) == "" {
+								ui.Box(c).Height(cellLHPx)
+								continue
+							}
+							rowEl := ui.Row(c.Key(fmt.Sprintf("%s-l%d", cellKey, li))).FillWidth().Justify(alignToUI(al))
+							rowEl.Children(func() {
+								_, lnURL := renderInlineMarkdownText(c, vln, cOpts)
+								if cellLink == "" && lnURL != "" {
+									cellLink = lnURL
+								}
+							})
+						}
+					})
+					if !editing && uiState != nil {
+						recordSubEditorReadHeight(cellEl, &uiState.cellFit, cellKeyID, cellPadV*2)
+						if cellEl.Clicked() {
+							if cellLink != "" && onOpenLink != nil && len(parseInlineMarkdownSegs(text)) == 1 {
+								onOpenLink(cellLink)
+								return
+							}
+							flushCellEdit()
+							CollapseMainEditorSelection(st, uiState)
+							uiState.SelectTableCell(blk.Line, rowIdx, colIdx, text)
+						}
+					}
+				}
+
+				wrap.Children(func() {
+					ui.ScrollHorizontal(c.Key(fmt.Sprintf("cnt-hscroll-%d", blk.Line))).FillWidth().Scrollbars(needsHScroll).Children(func() {
+						ui.Column(c.Key(fmt.Sprintf("cnt-grid-%d", blk.Line))).Width(totalW).Shrink(0).
+							Radius(6).Border(1, t.Border.Alpha(0.75)).Clip().Children(func() {
+							ui.Row(c.Key(fmt.Sprintf("cnt-hdr-%d", blk.Line))).FillWidth().Background(t.Surface).AlignItems(ui.Stretch).Children(func() {
+								for j := 0; j < cols; j++ {
+									renderCell(-1, j, td.Headers[j], true)
+								}
+							})
+							for rIdx, row := range td.Rows {
+								ui.Row(c.Key(fmt.Sprintf("cnt-r-%d-%d", blk.Line, rIdx))).FillWidth().AlignItems(ui.Stretch).
+									BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.45)).Children(func() {
+									for j := 0; j < cols; j++ {
+										val := ""
+										if j < len(row) {
+											val = row[j]
+										}
+										renderCell(rIdx, j, val, false)
+									}
+								})
+							}
+						})
+					})
+				})
+			})
+		},
 	}
 }
 
@@ -1465,7 +1925,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 
 								tableGrid.Children(func() {
 									// 单元格渲染器
-									cellLHPx, cellLHMul := roundedLineMetrics(cellFont, 1.45)
+									cellLHPx, cellLHMul := RoundedLineMetrics(cellFont, 1.45)
 									renderCell := func(rowIdx, colIdx int, text string, isHeader bool) {
 										al := AlignLeft
 										if colIdx < len(td.Aligns) {
@@ -1663,7 +2123,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 										cellBox.Children(func() {
 											if useInlineEd && cellEd != nil {
 												pillWrap := ui.Box(c).Grow(1).FillWidth()
-												attachSubEditorCodePills(pillWrap, cellEd, uiState.CellCodeBgs)
+												AttachSubEditorCodePills(pillWrap, cellEd, uiState.CellCodeBgs)
 												pillWrap.Children(func() {
 													edEl := editor.View(c.Key(cellKey+"-ed"), cellEd).
 														Grow(1).FillWidth().FocusRingColor(ui.Transparent)

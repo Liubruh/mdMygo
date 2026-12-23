@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
+	"github.com/Liubruh/mdMygo/internal/notepopover"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/pdfengine"
 	"github.com/egoist/mygo/ui"
@@ -69,9 +70,9 @@ type RenderConfig struct {
 
 // TabState 维护单个 PDF 标签页的全部阅读、缓存、批注、手写与交互状态。
 type TabState struct {
-	Path    string
-	Doc     pdfengine.Document
-	DocErr  string
+	Path       string
+	Doc        pdfengine.Document
+	DocErr     string
 	Annot      pdfannot.DocumentState
 	History    *pdfannot.History
 	Cache      *PageCache
@@ -109,33 +110,24 @@ type TabState struct {
 	SearchResultRev uint64
 
 	// 文本/框选/手写/图形拖拽临时状态
-	PendingSel     *PendingSelection
-	EditPopAnn         string
-	EditPopPageUID     string
-	EditPopNormX       float32
-	EditPopNormY       float32
-	EditPopW           float32
-	EditPopBodyH       float32
-	editPopJustOpened  bool
-	editPopResizeMode  string
-	editPopDragStartW  float32
-	editPopDragStartH  float32
-	editPopDragAccumX  float32
-	editPopDragAccumY  float32
-	editPopLastBodyH   float32
-	editPopDragLockedY float32
-	PopNoteEditingID  string
-	PopNoteEditor     *editor.State
-	PopNoteNeedFocus  bool
-	PopNotePrefix     string
-	PopNoteSuffix     string
-	Laser          []LaserStroke
-	hoverSel       *PendingSelection
-	selDragPage    int
-	selStartIdx    int
-	selStartX      float32
-	selStartY      float32
-	selActive      bool
+	PendingSel       *PendingSelection
+	EditPopAnn       string
+	EditPopPageUID   string
+	EditPopNormX     float32
+	EditPopNormY     float32
+	EditPop          notepopover.State
+	PopNoteEditingID string
+	PopNoteEditor    *editor.State
+	PopNoteNeedFocus bool
+	PopNotePrefix    string
+	PopNoteSuffix    string
+	Laser            []LaserStroke
+	hoverSel         *PendingSelection
+	selDragPage      int
+	selStartIdx      int
+	selStartX        float32
+	selStartY        float32
+	selActive        bool
 
 	inkDraftPage   int
 	inkDraft       *pdfannot.Annotation
@@ -167,34 +159,35 @@ type TabState struct {
 	textCache      map[string][]pdfengine.TextChar
 	textCacheOrder []string
 	textLoading    map[string]bool
-	searchMu    sync.RWMutex
-	searchGen   atomic.Uint64
+	searchMu       sync.RWMutex
+	searchGen      atomic.Uint64
 
 	// 页面视口位置追踪（用于 JumpToPage 平滑滚动与悬浮条精确跟手）
-	PendingJumpPage int
+	PendingJumpPage   int
 	pendingJumpOffset float32
-	pageTops        []float32
-	pageHeights     []float32
-	pageRects       map[string]ui.Rect
-	lastViewportW   float32
-	lastViewportH   float32
-	lastScrollTopY  float32
-	lastScale       float32
+	pageTops          []float32
+	pageHeights       []float32
+	pageRects         map[string]ui.Rect
+	lastViewportW     float32
+	lastViewportH     float32
+	lastScrollTopY    float32
+	lastScale         float32
 
 	mu     sync.Mutex
 	closed bool
 
 	// 与宿主 WindowController 解耦的回调
-	OnRequestUI   func()
-	OnSaveSidecar func(pdfPath string, st pdfannot.DocumentState)
-	OnQuoteToMD   func(pdfPath string, pageNum int, quote, note string)
-	OnCopyText    func(text string)
-	OnNotify      func(title, desc, kind string)
-	OnStartEditID       func(annID string)
-	OnRenderPopoverBody  func(c *ui.Context, target pdfannot.Annotation, fs float32, line, hoverBg, faintText ui.Color)
-	OnPaperChange        func(filter pdfannot.PaperFilter)
-	OnToolbarScaleChange func(scale float32)
-	OnMarkupColorChange  func(color string)
+	OnRequestUI               func()
+	OnSaveSidecar             func(pdfPath string, st pdfannot.DocumentState)
+	OnQuoteToMD               func(pdfPath string, pageNum int, quote, note string)
+	OnCopyText                func(text string)
+	OnNotify                  func(title, desc, kind string)
+	OnStartEditID             func(annID string)
+	OnRenderPopoverBody       func(c *ui.Context, target pdfannot.Annotation, fs float32, line, hoverBg, faintText ui.Color)
+	OnBeforeCommitPopoverNote func()
+	OnPaperChange             func(filter pdfannot.PaperFilter)
+	OnToolbarScaleChange      func(scale float32)
+	OnMarkupColorChange       func(color string)
 }
 
 // NewTabState 为已打开（或待展示错误）的 PDF 文档构造独立标签页状态。
@@ -208,21 +201,21 @@ func NewTabState(path string, doc pdfengine.Document, st pdfannot.DocumentState,
 	filter = pdfannot.NormalizePaperFilter(string(filter))
 
 	ts := &TabState{
-		Path:        path,
-		Doc:         doc,
-		Annot:       st,
-		History:     pdfannot.NewHistory(),
-		Zoom:        zoom,
-		Layout:      layout,
+		Path:            path,
+		Doc:             doc,
+		Annot:           st,
+		History:         pdfannot.NewHistory(),
+		Zoom:            zoom,
+		Layout:          layout,
 		PaperFilter:     filter,
 		Tool:            ToolSelect,
 		TBScale:         1.0,
-		PenPreset:   pdfannot.PenFountain,
-		InkColor:    "#E5484D",
-		InkWidth:    3.0,
-		InkOpacity:  0.92,
-		MarkupStyle: pdfannot.StyleHighlight,
-		MarkupColor: pdfannot.ColorYellow,
+		PenPreset:       pdfannot.PenFountain,
+		InkColor:        "#E5484D",
+		InkWidth:        3.0,
+		InkOpacity:      0.92,
+		MarkupStyle:     pdfannot.StyleHighlight,
+		MarkupColor:     pdfannot.ColorYellow,
 		ShapeKind:       pdfannot.ShapeArrow,
 		TextColor:       "#1F2329",
 		TextSize:        14,
@@ -817,7 +810,7 @@ func (ts *TabState) OpenEditPopover(annID, pageUID string, normX, normY float32)
 	ts.EditPopPageUID = pageUID
 	ts.EditPopNormX = normX
 	ts.EditPopNormY = normY
-	ts.editPopJustOpened = true
+	ts.EditPop.MarkOpened()
 	if ts.OnRequestUI != nil {
 		ts.OnRequestUI()
 	}
@@ -866,16 +859,7 @@ func (ts *TabState) SyncPopoverNoteDraft() {
 		return
 	}
 	draft := ts.PopNoteEditor.Buffer.String()
-	body := draft
-	if strings.TrimSpace(ts.PopNotePrefix) != "" || strings.TrimSpace(ts.PopNoteSuffix) != "" {
-		var parts []string
-		for _, s := range []string{ts.PopNotePrefix, strings.ReplaceAll(draft, "\r\n", "\n"), ts.PopNoteSuffix} {
-			if t := strings.TrimSpace(s); t != "" {
-				parts = append(parts, t)
-			}
-		}
-		body = strings.Join(parts, "\n\n")
-	}
+	body := notepopover.AssembleBody(ts.PopNotePrefix, draft, ts.PopNoteSuffix)
 	ts.SyncAnnotationBodyLive(ts.PopNoteEditingID, body)
 }
 
@@ -884,21 +868,13 @@ func (ts *TabState) CommitPopoverNoteEdit() {
 	if ts == nil || ts.PopNoteEditingID == "" {
 		return
 	}
+	if ts.OnBeforeCommitPopoverNote != nil {
+		ts.OnBeforeCommitPopoverNote()
+	}
 	id := ts.PopNoteEditingID
 	body := ""
 	if ts.PopNoteEditor != nil && ts.PopNoteEditor.Buffer != nil {
-		draft := ts.PopNoteEditor.Buffer.String()
-		if strings.TrimSpace(ts.PopNotePrefix) != "" || strings.TrimSpace(ts.PopNoteSuffix) != "" {
-			var parts []string
-			for _, s := range []string{ts.PopNotePrefix, strings.ReplaceAll(draft, "\r\n", "\n"), ts.PopNoteSuffix} {
-				if t := strings.TrimSpace(s); t != "" {
-					parts = append(parts, t)
-				}
-			}
-			body = strings.Join(parts, "\n\n")
-		} else {
-			body = draft
-		}
+		body = notepopover.AssembleBody(ts.PopNotePrefix, ts.PopNoteEditor.Buffer.String(), ts.PopNoteSuffix)
 	}
 	ts.PopNotePrefix = ""
 	ts.PopNoteSuffix = ""
@@ -915,10 +891,7 @@ func (ts *TabState) CloseEditPopover() {
 	}
 	ts.CommitPopoverNoteEdit()
 	ts.EditPopAnn = ""
-	ts.editPopJustOpened = false
-	ts.editPopResizeMode = ""
-	ts.editPopDragAccumX = 0
-	ts.editPopDragAccumY = 0
+	ts.EditPop.Reset()
 }
 
 // IsEditingText 返回当前 PDF 画布或页内浮层是否正处于文本输入焦点中（用于屏蔽单键工具热键）。
@@ -1083,6 +1056,7 @@ func (ts *TabState) DeleteAnnotation(id string) {
 			}
 			if ts.EditPopAnn == id {
 				ts.EditPopAnn = ""
+				ts.EditPop.Reset()
 			}
 			ts.commitChange()
 			return
@@ -1227,7 +1201,7 @@ func (ts *TabState) Undo() bool {
 	ts.PopNoteNeedFocus = false
 	ts.Annot = prev
 	ts.EditPopAnn = ""
-	ts.editPopJustOpened = false
+	ts.EditPop.Reset()
 	ts.commitChange()
 	return true
 }
@@ -1251,7 +1225,7 @@ func (ts *TabState) Redo() bool {
 	ts.PopNoteNeedFocus = false
 	ts.Annot = next
 	ts.EditPopAnn = ""
-	ts.editPopJustOpened = false
+	ts.EditPop.Reset()
 	ts.commitChange()
 	return true
 }

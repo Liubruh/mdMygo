@@ -209,6 +209,141 @@ func normalizeInlineBounds(line string, lo, hi int) (int, int) {
 	return lo, hi
 }
 
+// TrimSelectionForAnnotationQuote trims leading block prefixes and accidental Markdown/HTML
+// formatting delimiters swept into a Live Preview selection while keeping inline math intact.
+func TrimSelectionForAnnotationQuote(b *editor.Buffer, start, end int) (int, int) {
+	if b == nil {
+		return start, end
+	}
+	lo, hi := start, end
+	if hi < lo {
+		lo, hi = hi, lo
+	}
+	bufLen := b.Len()
+	if lo < 0 {
+		lo = 0
+	}
+	if hi > bufLen {
+		hi = bufLen
+	}
+	if lo >= hi {
+		return start, end
+	}
+	origLo, origHi := lo, hi
+
+	startPos := b.Pos(lo)
+	endPos := b.Pos(hi)
+	startLine := startPos.Line
+	if isLineInsideFencedCode(b, startLine) {
+		return lo, hi
+	}
+	effectiveEndLine := endPos.Line
+	trailingNL := endPos.Col == 0 && endPos.Line > startLine
+	if trailingNL {
+		effectiveEndLine = endPos.Line - 1
+	}
+
+	startText := b.Line(startLine)
+	startTrimmed := strings.TrimRight(startText, "\r")
+	startCol := startPos.Col
+	if prefixLen := markdownLinePrefixLen(startText); prefixLen > 0 && startCol < prefixLen {
+		if effectiveEndLine > startLine || trailingNL || endPos.Col > prefixLen {
+			startCol = prefixLen
+		}
+	}
+	endBound := len(startTrimmed)
+	if effectiveEndLine == startLine && !trailingNL && endPos.Col < endBound {
+		endBound = endPos.Col
+	}
+	var newEnd int
+	startCol, newEnd = trimInlineBounds(startTrimmed, startCol, endBound)
+	if effectiveEndLine == startLine {
+		hi = b.Offset(editor.Pos{Line: startLine, Col: newEnd})
+		endPos = b.Pos(hi)
+	}
+	lo = b.Offset(editor.Pos{Line: startLine, Col: startCol})
+
+	if effectiveEndLine > startLine && !isLineInsideFencedCode(b, effectiveEndLine) {
+		endText := strings.TrimRight(b.Line(effectiveEndLine), "\r")
+		endLimit := min(endPos.Col, len(endText))
+		if trailingNL {
+			endLimit = len(endText)
+		}
+		_, endCol := trimInlineBounds(endText, 0, endLimit)
+		hi = b.Offset(editor.Pos{Line: effectiveEndLine, Col: endCol})
+	}
+	if lo >= hi {
+		return origLo, origHi
+	}
+	return lo, hi
+}
+
+func trimInlineBounds(line string, lo, hi int) (int, int) {
+	if lo < 0 {
+		lo = 0
+	}
+	if hi > len(line) {
+		hi = len(line)
+	}
+	if lo >= hi || line == "" {
+		return lo, hi
+	}
+
+	mathSpans := findInlineMathSpans(line)
+	formatSpans := findInlineFormatSpans(line, mathSpans)
+	exclude := make([][2]int, 0, len(mathSpans)+len(formatSpans))
+	exclude = append(exclude, mathSpans...)
+	for _, f := range formatSpans {
+		if f.isCode {
+			exclude = append(exclude, [2]int{f.openStart, f.closeEnd})
+		}
+	}
+	mdLinks := findMarkdownLinks(line)
+	wikiLinks := findWikiLinks(line)
+	htmlSpans := findInlineHTMLSpans(line, exclude)
+
+	for {
+		prevLo, prevHi := lo, hi
+		for _, f := range formatSpans {
+			lo, hi = trimDelimitedSpan(lo, hi, f.openStart, f.openEnd, f.closeStart, f.closeEnd)
+		}
+		for _, m := range mdLinks {
+			if m.isImage || overlapsAny(m.start, m.end, exclude) {
+				continue
+			}
+			lo, hi = trimDelimitedSpan(lo, hi, m.start, m.openEnd, m.tailStart, m.end)
+		}
+		for _, w := range wikiLinks {
+			if overlapsAny(w.start, w.end, exclude) {
+				continue
+			}
+			lo, hi = trimDelimitedSpan(lo, hi, w.start, w.openEnd, w.tailStart, w.end)
+		}
+		for _, h := range htmlSpans {
+			if h.isBR || h.entityText != "" {
+				continue
+			}
+			if h.openEnd > h.start && h.closeStart >= h.openEnd && h.end > h.closeStart {
+				lo, hi = trimDelimitedSpan(lo, hi, h.start, h.openEnd, h.closeStart, h.end)
+			}
+		}
+		if lo == prevLo && hi == prevHi {
+			break
+		}
+	}
+	return lo, hi
+}
+
+func trimDelimitedSpan(lo, hi, openStart, openEnd, closeStart, closeEnd int) (int, int) {
+	if ((lo > openStart && lo < openEnd) || (lo == openStart && hi <= closeEnd)) && openEnd < hi {
+		lo = openEnd
+	}
+	if ((hi > closeStart && hi < closeEnd) || (hi == closeEnd && lo >= openStart)) && lo < closeStart {
+		hi = closeStart
+	}
+	return lo, hi
+}
+
 func expandDelimitedSpan(lo, hi, openStart, openEnd, closeStart, closeEnd int) (int, int) {
 	if openStart < lo && lo < openEnd && hi > openStart {
 		lo = openStart

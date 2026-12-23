@@ -4,12 +4,62 @@ import (
 	"strings"
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
+	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/egoist/mygo/ui"
 )
 
 // AllColors 定义批注系统统一的 5 色柔雅纸感荧光色序。
 var AllColors = []string{"yellow", "green", "blue", "pink", "purple"}
+
+// 文本标记样式常量（Markdown 与 PDF 共用）。
+const (
+	StyleHighlight = "highlight"
+	StyleUnderline = "underline"
+	StyleWavy      = "wavy"
+	StyleStrike    = "strike"
+)
+
+// AllStyles 返回全部文本标记样式顺序列表。
+var AllStyles = []string{StyleHighlight, StyleUnderline, StyleWavy, StyleStrike}
+
+// NormalizeStyle 规范化文本标记样式标识。
+func NormalizeStyle(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case StyleUnderline, StyleWavy, StyleStrike:
+		return strings.ToLower(strings.TrimSpace(s))
+	default:
+		return StyleHighlight
+	}
+}
+
+// StyleIcon 返回文本标记样式对应的线性图标。
+func StyleIcon(style string) *ui.SVG {
+	switch NormalizeStyle(style) {
+	case StyleUnderline:
+		return icons.TextUnderline
+	case StyleWavy:
+		return icons.TextWavy
+	case StyleStrike:
+		return icons.TextStrike
+	default:
+		return icons.PDFMarkup
+	}
+}
+
+// StyleLabel 返回文本标记样式的本地化名称。
+func StyleLabel(style string) string {
+	switch NormalizeStyle(style) {
+	case StyleUnderline:
+		return i18n.T("下划线", "Underline")
+	case StyleWavy:
+		return i18n.T("波浪线", "Wavy Underline")
+	case StyleStrike:
+		return i18n.T("删除线", "Strikethrough")
+	default:
+		return i18n.T("高亮", "Highlight")
+	}
+}
 
 // NormalizeColor 将颜色标识归一化为合法的 5 色之一。
 func NormalizeColor(c string) string {

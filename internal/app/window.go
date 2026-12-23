@@ -22,6 +22,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/integration"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/livepreview"
+	"github.com/Liubruh/mdMygo/internal/notepopover"
 	"github.com/Liubruh/mdMygo/internal/outline"
 	"github.com/Liubruh/mdMygo/internal/palette"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
@@ -209,6 +210,18 @@ type WindowController struct {
 	pdfNoteNeedFocus    bool
 	pdfNotePrefix       string
 	pdfNoteSuffix       string
+	mdNoteRT            noteEditRuntime
+	mdNoteOrigBody      string
+	pdfDrawerNoteRT     noteEditRuntime
+	pdfPopNoteRTs       map[*pdfview.TabState]*noteEditRuntime
+	mdNotePop           notepopover.State
+	mdNotePopTabID      uint64
+	mdNotePopAnnID      string
+	mdNotePopEditingID  string
+	mdNotePopEditor     *editor.State
+	mdNotePopNeedFocus  bool
+	mdNotePopRT         noteEditRuntime
+	mdNotePopOrigBody   string
 	themeSpec           themes.Spec
 	sidebarHasFocus     bool
 	rightDrawerHasFocus bool
@@ -1332,6 +1345,18 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 	if !isPDFTab && (c.Shortcut(ui.Cmd|ui.Alt, ui.KeyM) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Alt, ui.KeyM))) {
 		w.AnnotateCurrentSelectionOrParagraph(w.preferredAnnotationColor(), true)
 		return
+	}
+	// Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z 批注撤销与重做（仅当无可撤回正文或正文版本未变时接管，避免吞掉正文 Ctrl+Z）
+	if !isPDFTab && w.EditingAnnotationID == "" && w.mdNotePopEditingID == "" && !w.Finding &&
+		(activeTab == nil || activeTab.LiveUI == nil || !activeTab.LiveUI.HasActiveSubEditor()) {
+		if w.canUndoAnnotation(activeTab) && (c.Shortcut(ui.Cmd, ui.KeyZ) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyZ))) {
+			w.UndoAnnotation(activeTab)
+			return
+		}
+		if w.canRedoAnnotation(activeTab) && (c.Shortcut(ui.Cmd, ui.KeyY) || c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) || (ui.Cmd != ui.Ctrl && (c.Shortcut(ui.Ctrl, ui.KeyY) || c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ)))) {
+			w.RedoAnnotation(activeTab)
+			return
+		}
 	}
 
 	// Ctrl+P 快速跳转工作区文档

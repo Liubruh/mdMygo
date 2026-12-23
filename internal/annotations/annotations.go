@@ -31,6 +31,14 @@ const (
 	ColorPurple = "purple"
 )
 
+// 文本标记样式常量（与 internal/pdfannot 保持统一）。
+const (
+	StyleHighlight = "highlight"
+	StyleUnderline = "underline"
+	StyleWavy      = "wavy"
+	StyleStrike    = "strike"
+)
+
 // AllColors 返回全部高亮颜色顺序列表。
 var AllColors = []string{ColorYellow, ColorGreen, ColorBlue, ColorPink, ColorPurple}
 
@@ -38,6 +46,7 @@ var AllColors = []string{ColorYellow, ColorGreen, ColorBlue, ColorPink, ColorPur
 type Note struct {
 	ID          string     `json:"id"`
 	Kind        TargetKind `json:"kind"`
+	Style       string     `json:"style,omitempty"` // 文本标记样式（highlight/underline/wavy/strike）
 	Color       string     `json:"color"`
 	Line        int        `json:"line"`                  // 0-based 锚定起始行
 	EndLine     int        `json:"endLine,omitempty"`     // 0-based 结束行
@@ -75,6 +84,16 @@ func NormalizeColor(c string) string {
 	}
 }
 
+// NormalizeStyle 规范化文本标记样式，非法或空值回退为荧光高亮。
+func NormalizeStyle(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case StyleHighlight, StyleUnderline, StyleWavy, StyleStrike:
+		return strings.ToLower(strings.TrimSpace(s))
+	default:
+		return StyleHighlight
+	}
+}
+
 // SidecarPath 返回当前文档对应的批注存储路径（文档库内为 .mdmygo/annotations/<docId>.json，外部文件为应用数据目录）。
 func SidecarPath(docPath string) string {
 	return annotstore.ResolveAnnotationPath(docPath, annotstore.KindMarkdown)
@@ -100,6 +119,7 @@ func Load(docPath string) ([]Note, error) {
 	}
 	for i := range m.Notes {
 		m.Notes[i].Color = NormalizeColor(m.Notes[i].Color)
+		m.Notes[i].Style = NormalizeStyle(m.Notes[i].Style)
 		if m.Notes[i].ID == "" {
 			m.Notes[i].ID = NewID()
 		}
