@@ -1801,8 +1801,40 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 		totalLines = w.Editor.Buffer.LineCount()
 	}
 	wsRoots := w.activeWorkspaceRoots(cfg)
+	unhealthy := w.Guard.UnhealthyCount()
+	showUpd, updSnap := w.shouldShowUpdatePill(cfg)
+	settingsBadgeKind := ""
+	settingsTip := i18n.T("设置 (Ctrl+,)", "Settings (Ctrl+,)")
+	if unhealthy > 0 {
+		settingsBadgeKind = "danger"
+		settingsTip = i18n.Tf("设置 (Ctrl+,) · %d 个模块降级", "Settings (Ctrl+,) · %d degraded", unhealthy)
+	} else if showUpd {
+		settingsBadgeKind = "accent"
+		if updSnap.Release != nil {
+			settingsTip = i18n.Tf("设置 (Ctrl+,) · 发现新版 %s", "Settings (Ctrl+,) · Update %s available", updSnap.Release.Version)
+		} else {
+			settingsTip = i18n.T("设置 (Ctrl+,) · 更新进行中", "Settings (Ctrl+,) · Updating")
+		}
+	}
 	props := sidebar.Props{
-		GlassMode:             cfg.GlassEffect,
+		GlassMode:         cfg.GlassEffect,
+		SettingsOpen:      w.Settings.Open,
+		SettingsBadgeKind: settingsBadgeKind,
+		SettingsTooltip:   settingsTip,
+		OnOpenSettings: func() {
+			w.Palette.Close()
+			if !w.Settings.Open && w.Guard.UnhealthyCount() > 0 {
+				w.Settings.OpenTab(settingsview.TabHealth)
+				return
+			}
+			if !w.Settings.Open {
+				if hasUpd, _ := w.shouldShowUpdatePill(w.currentConfig()); hasUpd {
+					w.Settings.OpenTab(settingsview.TabSystem)
+					return
+				}
+			}
+			w.Settings.Toggle()
+		},
 		ActiveTab:             cfg.SidebarTab,
 		Headings:              w.cachedHeadings,
 		CurrentLine:           w.Editor.CursorPos().Line,
@@ -1925,7 +1957,6 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 
 func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, immersivePaper bool, centerAreaW float32) {
 	t := c.Theme()
-	pos := w.Editor.CursorPos()
 	fs := float32(cfg.UIFontSize) - 1
 	if fs < 10.5 {
 		fs = 10.5
@@ -1935,388 +1966,148 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 	if !cfg.GlassEffect || centerAreaW <= 0 {
 		availW = 900
 	}
-	compact := cfg.GlassEffect && availW < 720
-	iconOnly := cfg.GlassEffect && availW < 560
 	ultraNarrow := cfg.GlassEffect && availW < 420
 
 	activeTab := w.activeTab()
 	isPDF := activeTab != nil && activeTab.IsPDF && activeTab.PDF != nil
 
-	saveStatus := i18n.T("草稿", "Draft")
-	saveStatusShort := i18n.T("草稿", "Draft")
-	dotCol := t.TextMuted
-	if w.Host != nil {
-		st := w.Host.State()
-		switch {
-		case isPDF:
-			saveStatus = i18n.T("批注伴生同步", "Annotations Synced")
-			saveStatusShort = i18n.T("已同步", "Synced")
-			dotCol = t.Success
-		case st.Path == "":
-			if st.Edited {
-				saveStatus = i18n.T("草稿 · Hot Exit", "Draft · Hot Exit")
-				saveStatusShort = i18n.T("草稿", "Draft")
-				dotCol = t.Accent
-			}
-		case st.ReadOnly:
-			saveStatus = i18n.T("只读", "Read-Only")
-			saveStatusShort = i18n.T("只读", "Read-Only")
-			dotCol = t.Warning
-		case st.Edited:
-			saveStatus = i18n.T("未保存 · Hot Exit", "Unsaved · Hot Exit")
-			saveStatusShort = i18n.T("未保存", "Unsaved")
-			dotCol = t.Accent
-		default:
-			saveStatus = i18n.T("已自动保存", "Saved")
-			saveStatusShort = i18n.T("已保存", "Saved")
-			dotCol = t.Success
-		}
+	hoverFill := t.Border.Alpha(0.32)
+	if cfg.GlassEffect {
+		hoverFill = liquidglass.FillSubtle(t.Dark)
 	}
 
-	btnRadius := float32(6)
-	if cfg.GlassEffect {
-		btnRadius = 999
+	ghostIconBtn := func(key, tip string, svg *ui.SVG, active bool, activeCol, activeBg ui.Color) ui.Element {
+		btn := ui.Box(c.Key(key)).Role(ui.RoleButton).KeepFocus().Shrink(0).
+			Size(26, 26).Radius(7).Center().Cursor(ui.CursorPointer).
+			Label(tip).Tooltip(tip).Background(ui.Transparent)
+		icCol := t.TextMuted.Alpha(0.68)
+		if active {
+			icCol = activeCol
+			if activeBg.A > 0 {
+				btn.Background(activeBg)
+			}
+		} else if btn.Hovered() {
+			btn.Background(hoverFill)
+			icCol = t.Text
+		}
+		btn.Children(func() {
+			ui.Icon(c, svg).FontSize(fs + 1.5).TextColor(icCol)
+		})
+		return btn
 	}
 
 	renderLeftControls := func() {
-		// 1. 左区（遵循空间映射直觉：控制左侧边栏、全局设置、命令面板开关 + 呼吸保存状态）
-		iconPadH := float32(7)
-		if iconOnly {
-			iconPadH = 5
-		}
-		sideBtn := ui.Button(c.Key("sb-sidebar"), "").Label(i18n.T("切换侧边栏 (Ctrl+Shift+L)", "Toggle Sidebar (Ctrl+Shift+L)")).Padding(4, iconPadH).Radius(btnRadius).
-			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
-		if cfg.ShowSidebar {
-			sideBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
-		} else if sideBtn.Hovered() {
-			sideBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
-		}
-		sideBtn.Children(func() {
-			ui.Icon(c, icons.Sidebar).FontSize(fs + 1.5)
-		})
+		sideBtn := ghostIconBtn(
+			"sb-sidebar",
+			i18n.T("切换侧边栏 (Ctrl+Shift+L)", "Toggle Sidebar (Ctrl+Shift+L)"),
+			icons.Sidebar,
+			cfg.ShowSidebar,
+			t.Text.Alpha(0.88),
+			ui.Transparent,
+		)
 		if sideBtn.Clicked() {
 			w.ToggleSidebar()
 		}
 
-		setBtn := ui.Button(c.Key("sb-settings"), "").Label(i18n.T("可视化设置画面 (Ctrl+,)", "Settings (Ctrl+,)")).Padding(4, iconPadH).Radius(btnRadius).
-			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
-		if w.Settings.Open {
-			setBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
-		} else if setBtn.Hovered() {
-			setBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
-		}
-		setBtn.Children(func() {
-			ui.Icon(c, icons.Settings).FontSize(fs + 1.5)
-		})
-		if setBtn.Clicked() {
-			w.Palette.Close()
-			w.Settings.Toggle()
-		}
-
-		cmdBtn := ui.Button(c.Key("sb-palette"), "").Label(i18n.T("Quick Pick 命令面板 (Ctrl+Shift+P)", "Command Palette (Ctrl+Shift+P)")).Padding(4, iconPadH).Radius(btnRadius).
-			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
-		if cmdBtn.Hovered() {
-			cmdBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
-		}
-		cmdBtn.Children(func() {
-			ui.Icon(c, icons.Command).FontSize(fs + 1.5)
-		})
-		if cmdBtn.Clicked() {
-			w.Settings.Close()
-			w.Palette.Toggle()
-		}
-
-		ui.Box(c).Width(1).Height(12).Background(t.Border.Alpha(0.8)).Margin(0, 2).Shrink(0)
-
-		// 安静的保存状态呼吸微点 + 自适应状态标签
-		statusPadH := float32(4)
-		if iconOnly {
-			statusPadH = 2
-		}
-		ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(0, statusPadH).Tooltip(saveStatus).Shrink(0).Children(func() {
-			ui.Box(c).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
-			if !iconOnly {
-				lbl := saveStatus
-				if compact {
-					lbl = saveStatusShort
-				}
-				ui.Text(c, lbl).FontSize(fs - 0.3).TextColor(t.TextMuted).SingleLine()
+		if !isPDF {
+			srcMode := !cfg.EnableLivePreview
+			srcBtn := ghostIconBtn(
+				"sb-source-mode",
+				i18n.T("源码视图 (Ctrl+/)", "Source View (Ctrl+/)"),
+				icons.CodeSource,
+				srcMode,
+				t.Accent,
+				t.Accent.Alpha(0.13),
+			)
+			if srcBtn.Clicked() {
+				w.ToggleSourceMode()
 			}
-		})
+		}
 	}
 
 	renderRightControls := func() {
-		// 2. 右区（更新提醒胶囊 + 文档度量 + 聚焦/源码视图切换 + 正对上方右侧抽屉的合体批注胶囊）
-		if showUpd, updSnap := w.shouldShowUpdatePill(cfg); showUpd {
-			pillLabel := ""
-			switch updSnap.Status {
-			case updater.StatusDownloading:
-				pillLabel = i18n.Tf("↓ 更新中 %d%%", "↓ Updating %d%%", int(math.Round(float64(updSnap.Progress.Percent*100))))
-			case updater.StatusReadyToRestart:
-				pillLabel = i18n.T("↻ 准备重启", "↻ Restarting")
-			default:
-				if updSnap.Release != nil {
-					pillLabel = i18n.Tf("↑ 发现新版 %s", "↑ Update %s", updSnap.Release.Version)
-				}
-			}
-			if pillLabel != "" {
-				updBtn := ui.Button(c.Key("sb-update-pill"), "").
-					Label(i18n.T("点击查看更新说明并一键安装", "Click to view release notes and install update")).
-					FontSize(fs-0.5).Padding(2, 8).Radius(999).Border(1, t.Accent.Alpha(0.35)).
-					Background(t.Accent.Alpha(0.13)).TextColor(t.Accent).Shrink(0).Children(func() {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icons.Update).FontSize(fs)
-						ui.Text(c, pillLabel).FontSize(fs - 0.5).Bold().SingleLine()
-					})
-				})
-				if updBtn.Clicked() {
-					w.OpenUpdateDialog()
-				}
-				if !iconOnly {
-					ui.Text(c, "·").FontSize(fs).TextColor(t.TextMuted.Alpha(0.5))
-				}
-			}
-		}
-
-		if unhealthy := w.Guard.UnhealthyCount(); unhealthy > 0 {
-			if ui.Button(c.Key("sb-health-warn"), i18n.Tf("⚠ %d 模块降级", "⚠ %d Degraded", unhealthy)).
-				FontSize(fs).Padding(2, 8).Radius(999).Border(0, ui.Transparent).
-				Background(t.Danger.Alpha(0.12)).TextColor(t.Danger).Shrink(0).Clicked() {
-				w.Settings.OpenTab(settingsview.TabHealth)
-			}
-			if !iconOnly {
-				ui.Text(c, "·").FontSize(fs).TextColor(t.TextMuted.Alpha(0.5))
-			}
-		}
-
 		noteCount := 0
 		if isPDF {
-			paperLbl := i18n.T("纸面：原纸", "Paper: Original")
-			switch pdfannot.NormalizePaperFilter(cfg.PDFPaperFilter) {
-			case pdfannot.PaperSepia:
-				paperLbl = i18n.T("纸面：护眼", "Paper: Sepia")
-			case pdfannot.PaperDarkPaper:
-				paperLbl = i18n.T("纸面：暗夜纸", "Paper: Dark")
-			}
-			if iconOnly {
-				paperLbl = i18n.T("纸面", "Paper")
-			}
-			paperBtn := ui.Button(c.Key("sb-pdf-paper"), paperLbl).FontSize(fs-0.5).Padding(2, 7).Radius(btnRadius).
-				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
-			if paperBtn.Hovered() {
-				paperBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
-			}
-			if paperBtn.Clicked() {
-				w.CyclePDFPaperFilter(activeTab)
-			}
-
-			pgLabel := i18n.Tf("第 %d / %d 页", "Page %d / %d", activeTab.PDF.ActivePageIdx+1, max(1, activeTab.PDF.PageCount()))
-			if compact {
-				pgLabel = fmt.Sprintf("%d/%d", activeTab.PDF.ActivePageIdx+1, max(1, activeTab.PDF.PageCount()))
-			}
-			pgBtn := ui.Button(c.Key("sb-pdf-page"), pgLabel).
-				Tooltip(i18n.T("点击跳转至下一页", "Click for next page")).
-				FontSize(fs-0.2).Padding(2, 7).Radius(btnRadius).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
+			pgLabel := fmt.Sprintf("%d/%d", activeTab.PDF.ActivePageIdx+1, max(1, activeTab.PDF.PageCount()))
+			pgBtn := ui.Row(c.Key("sb-pdf-page")).Role(ui.RoleButton).KeepFocus().Shrink(0).
+				Height(24).Padding(0, 6).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+				Label(pgLabel).Tooltip(i18n.T("点击跳转至下一页", "Click for next page"))
+			pgCol := t.TextMuted.Alpha(0.72)
 			if pgBtn.Hovered() {
-				pgBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
+				pgBtn.Background(hoverFill)
+				pgCol = t.Text
 			}
+			pgBtn.Children(func() {
+				ui.Text(c, pgLabel).FontSize(fs - 0.3).TextColor(pgCol).SingleLine()
+			})
 			if pgBtn.Clicked() && activeTab.PDF.PageCount() > 0 {
 				activeTab.PDF.JumpToPage((activeTab.PDF.ActivePageIdx + 1) % activeTab.PDF.PageCount())
 			}
 
 			if !ultraNarrow {
-				ui.Text(c, fmt.Sprintf("%d%%", int(activeTab.PDF.Zoom*100+0.5))).FontSize(fs-0.2).TextColor(t.TextMuted).Padding(0, 4).SingleLine()
+				ui.Text(c, fmt.Sprintf("%d%%", int(activeTab.PDF.Zoom*100+0.5))).
+					FontSize(fs-0.3).TextColor(t.TextMuted.Alpha(0.70)).Padding(0, 3).SingleLine()
 			}
 			noteCount = pdfMeaningfulNoteCount(activeTab.PDF.Annot.Items)
-		} else {
-			modeBtnPadH := float32(7)
-			if iconOnly {
-				modeBtnPadH = 5
-			}
-			focusBtn := ui.Button(c.Key("sb-focus-mode"), "").
-				Label(i18n.T("切换当前段落聚焦模式 (Focus Mode)", "Toggle Focus Mode")).
-				Tooltip(i18n.T("聚焦模式 (Focus Mode)", "Focus Mode")).
-				Padding(3, modeBtnPadH).Radius(btnRadius).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
-			if cfg.FocusMode {
-				focusBtn.Background(t.Accent.Alpha(0.13)).TextColor(t.Accent)
-			} else if focusBtn.Hovered() {
-				focusBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
-			}
-			focusBtn.Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.FocusTarget).FontSize(fs + 0.5)
-					if !iconOnly {
-						lbl := ui.Text(c, i18n.T("聚焦", "Focus")).FontSize(fs - 0.4).SingleLine()
-						if cfg.FocusMode {
-							lbl.Bold()
-						}
-					}
-				})
-			})
-			if focusBtn.Clicked() {
-				w.updateConfig(func(x *config.Config) { x.FocusMode = !x.FocusMode })
-			}
-
-			srcMode := !cfg.EnableLivePreview
-			srcBtn := ui.Button(c.Key("sb-source-mode"), "").
-				Label(i18n.T("切换纯 Markdown 源码视图 (Ctrl+/)", "Toggle Markdown Source View (Ctrl+/)")).
-				Tooltip(i18n.T("纯 Markdown 源码视图 (Ctrl+/)", "Markdown Source View (Ctrl+/)")).
-				Padding(3, modeBtnPadH).Radius(btnRadius).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
-			if srcMode {
-				srcBtn.Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
-			} else if srcBtn.Hovered() {
-				srcBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
-			}
-			srcBtn.Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.CodeSource).FontSize(fs + 0.5)
-					if !iconOnly {
-						lbl := ui.Text(c, i18n.T("源码", "Source")).FontSize(fs - 0.4).SingleLine()
-						if srcMode {
-							lbl.Bold()
-						}
-					}
-				})
-			})
-			if srcBtn.Clicked() {
-				w.ToggleSourceMode()
-			}
-
-			if !iconOnly {
-				cursorLbl := i18n.Tf("行 %d, 列 %d", "Ln %d, Col %d", pos.Line+1, pos.Col+1)
-				if compact {
-					cursorLbl = fmt.Sprintf("%d:%d", pos.Line+1, pos.Col+1)
-				}
-				ui.Text(c, cursorLbl).FontSize(fs).TextColor(t.TextMuted).Padding(0, 3).SingleLine()
-			}
-
-			if cfg.EnableStats && !ultraNarrow {
-				if !iconOnly {
-					ui.Text(c, "·").FontSize(fs).TextColor(t.TextMuted.Alpha(0.5))
-				}
-				statsLbl := w.cachedStats.Summary()
-				if compact {
-					statsLbl = i18n.Tf("%d 词", "%d w", w.cachedStats.Words)
-				}
-				statBtn := ui.Button(c.Key("sb-stats-btn"), statsLbl).
-					Label(i18n.T("点击查看详细字数与段落统计", "Click for detailed word and paragraph stats")).
-					Tooltip(w.cachedStats.Summary()).
-					FontSize(fs).Padding(2, 6).Radius(btnRadius).
-					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Shrink(0)
-				if w.StatsPopoverOpen {
-					statBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
-				} else if statBtn.Hovered() {
-					statBtn.Background(t.Border.Alpha(0.4)).TextColor(t.Text)
-				}
-				if statBtn.Clicked() {
-					w.StatsPopoverOpen = !w.StatsPopoverOpen
-				}
-			}
-
-			// 右下角合体式「[💬 批注 N | 👁]」双段胶囊（空间上与右侧批注/反向链接抽屉严格上下对齐）
-			if activeTab != nil {
-				noteCount = len(activeTab.Notes)
-			}
+		} else if activeTab != nil {
+			noteCount = len(activeTab.Notes)
 		}
-		annLabel := i18n.T("批注", "Notes")
-		if noteCount > 0 {
-			annLabel = i18n.Tf("批注 %d", "Notes %d", noteCount)
-		}
-		if iconOnly {
-			if noteCount > 0 {
-				annLabel = fmt.Sprintf("%d", noteCount)
-			} else {
-				annLabel = ""
-			}
-		}
-		pillBg := t.Background.Alpha(0.65)
-		pillBorder := t.Border.Alpha(0.85)
-		if cfg.GlassEffect {
-			pillBg = liquidglass.FillSubtle(t.Dark)
-			pillBorder = liquidglass.HairlineBorder(t.Dark)
-		}
-		ui.Row(c.Key("sb-ann-split-pill")).Height(23).AlignItems(ui.Center).Shrink(0).
-			Radius(btnRadius).Background(pillBg).Border(1, pillBorder).Clip().Children(func() {
-			annBtn := ui.Button(c.Key("sb-ann-panel"), "").
-				Label(i18n.T("打开 / 收起论文批注与反链栏（支持 Markdown / 公式 / 粘贴图片）", "Toggle Annotations & Backlinks Panel")).
-				FillHeight().Padding(0, 7).Radius(0).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-			if cfg.ShowAnnotations && w.AnnotationPanelOpen {
-				annBtn.Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
-			} else if annBtn.Hovered() {
-				annBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
-			}
-			annBtn.Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, icons.Comment).FontSize(fs + 0.5)
-					if annLabel != "" {
-						ui.Text(c, annLabel).FontSize(fs - 0.2).SingleLine()
-					}
-				})
-			})
-			if annBtn.Clicked() {
-				w.ToggleAnnotationPanel()
-			}
 
-			ui.Box(c).Width(1).Height(12).Background(pillBorder)
-
-			hideAnnTip := i18n.T("一键隐藏全部高亮与注释 (Ctrl+Alt+H)", "Hide all highlights & annotations (Ctrl+Alt+H)")
-			if !cfg.ShowAnnotations {
-				hideAnnTip = i18n.T("当前已隐藏注释 — 点击一键恢复显示 (Ctrl+Alt+H)", "Annotations hidden — click to show (Ctrl+Alt+H)")
-			}
-			hideAnnBtn := ui.Button(c.Key("sb-ann-hide"), "").Label(hideAnnTip).
-				FillHeight().Padding(0, 6).Radius(0).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-			if !cfg.ShowAnnotations {
-				hideAnnBtn.Background(t.Warning.Alpha(0.15)).TextColor(t.Warning)
-			} else if hideAnnBtn.Hovered() {
-				hideAnnBtn.Background(t.Border.Alpha(0.38)).TextColor(t.Text)
-			}
-			hideAnnBtn.Children(func() {
-				ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-					if cfg.ShowAnnotations {
-						ui.Icon(c, icons.Eye).FontSize(fs + 0.5)
-					} else {
-						ui.Icon(c, icons.EyeOff).FontSize(fs + 0.5)
-						if !iconOnly {
-							ui.Text(c, i18n.T("已隐藏注释", "Hidden")).FontSize(fs - 0.5).SingleLine()
-						}
-					}
-				})
-			})
+		if !cfg.ShowAnnotations {
+			hideAnnBtn := ghostIconBtn(
+				"sb-ann-hide",
+				i18n.T("当前已隐藏批注 — 点击恢复显示 (Ctrl+Alt+H)", "Annotations hidden — click to show (Ctrl+Alt+H)"),
+				icons.EyeOff,
+				true,
+				t.Warning,
+				t.Warning.Alpha(0.12),
+			)
 			if hideAnnBtn.Clicked() {
 				w.ToggleShowAnnotations()
 			}
+		}
+
+		annTip := i18n.T("打开 / 收起批注栏", "Toggle Annotations Panel")
+		annBtn := ui.Row(c.Key("sb-ann-panel")).Role(ui.RoleButton).KeepFocus().Shrink(0).
+			Height(26).MinWidth(26).Padding(0, 6).Gap(3).Radius(7).
+			Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+			Label(annTip).Tooltip(annTip).Background(ui.Transparent)
+		annCol := t.TextMuted.Alpha(0.72)
+		if cfg.ShowAnnotations && w.AnnotationPanelOpen {
+			annBtn.Background(t.Accent.Alpha(0.12))
+			annCol = t.Accent
+		} else if annBtn.Hovered() {
+			annBtn.Background(hoverFill)
+			annCol = t.Text
+		}
+		annBtn.Children(func() {
+			ui.Icon(c, icons.Comment).FontSize(fs + 1).TextColor(annCol)
+			if noteCount > 0 {
+				ui.Text(c, fmt.Sprintf("%d", noteCount)).FontSize(fs - 0.5).TextColor(annCol).SingleLine()
+			}
 		})
+		if annBtn.Clicked() {
+			w.ToggleAnnotationPanel()
+		}
 	}
 
 	if cfg.GlassEffect {
-		padH := float32(8)
-		gap := float32(4)
-		if compact {
-			padH = 6
-			gap = 3
-		}
-		if iconOnly {
-			padH = 5
-			gap = 2
-		}
-		ui.Row(c.Key("bottom-statusbar")).Absolute().Left(12).Right(12).Bottom(10).
-			AlignItems(ui.Center).Gap(6).Clip().PassThrough().Children(func() {
-			leftCap := ui.Row(c.Key("sb-glass-left")).Height(32).Padding(0, padH).Gap(gap).AlignItems(ui.Center).MinWidth(0).Shrink(1)
-			liquidglass.ApplyInteractive(c, "sb-glass-left", leftCap, t, liquidglass.KindCapsule, 999).Children(renderLeftControls)
+		ui.Row(c.Key("bottom-statusbar")).Absolute().Left(10).Right(10).Bottom(8).
+			AlignItems(ui.Center).PassThrough().Children(func() {
+			ui.Row(c.Key("sb-glass-left")).Height(28).Gap(2).AlignItems(ui.Center).Shrink(0).Children(renderLeftControls)
 			ui.Spacer(c).MinWidth(8).PassThrough()
-			rightCap := ui.Row(c.Key("sb-glass-right")).Height(32).Padding(0, padH).Gap(gap).AlignItems(ui.Center).MinWidth(0).Shrink(1)
-			liquidglass.ApplyInteractive(c, "sb-glass-right", rightCap, t, liquidglass.KindCapsule, 999).Children(renderRightControls)
+			ui.Row(c.Key("sb-glass-right")).Height(28).Gap(3).AlignItems(ui.Center).Shrink(0).Children(renderRightControls)
 		})
 		return
 	}
 
-	barH := max(28, fs+16)
+	barH := float32(26)
 	barBg := t.Surface
 	if immersivePaper {
 		barBg = t.Background
 	}
-	bar := ui.Row(c.Key("bottom-statusbar")).Height(barH).FillWidth().Padding(0, 10).Gap(5).AlignItems(ui.Center).
-		Background(barBg).BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.85))
+	bar := ui.Row(c.Key("bottom-statusbar")).Height(barH).FillWidth().Shrink(0).Padding(0, 8).Gap(3).AlignItems(ui.Center).
+		Background(barBg).BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.55))
 	bar.Children(func() {
 		renderLeftControls()
 		ui.Box(c).Grow(1)

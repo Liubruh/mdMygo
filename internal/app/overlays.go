@@ -782,7 +782,7 @@ func (w *WindowController) buildFindMatchBackgrounds(t *ui.Theme, tab *EditorTab
 // ==================== 2. 底部字数统计详情浮层 ====================
 
 func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) {
-	if !w.StatsPopoverOpen || !cfg.ShowStatusBar || cfg.ZenMode {
+	if !w.StatsPopoverOpen || !cfg.EnableStats || cfg.ZenMode {
 		return
 	}
 	t := c.Theme()
@@ -803,7 +803,7 @@ func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) 
 
 	statsBottom := float32(14)
 	if cfg.GlassEffect {
-		statsBottom = 54
+		statsBottom = 44
 	}
 	statsPop := ui.Column(c.Key("stats-popover")).Absolute().Bottom(statsBottom).Right(16).Width(232).
 		Padding(12, 14).Gap(7).Transition(uianim.PopoverRise())
@@ -815,9 +815,16 @@ func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) 
 	statsPop.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, i18n.T("文档详细统计", "Document Statistics")).FontSize(fs + 0.5).Bold().TextColor(t.Text).Grow(1)
-			closeBtn := ui.Button(c.Key("sp-close"), "").Label(i18n.T("关闭统计", "Close Statistics")).Size(18, 18).Padding(0).Radius(5).Center().
-				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
-				ui.Icon(c, icons.Close).FontSize(fs - 1.5)
+			closeBtn := ui.Box(c.Key("sp-close")).Role(ui.RoleButton).KeepFocus().Shrink(0).
+				Label(i18n.T("关闭统计", "Close Statistics")).Size(18, 18).Radius(5).Center().Cursor(ui.CursorPointer).
+				Background(ui.Transparent)
+			icCol := t.TextMuted
+			if closeBtn.Hovered() {
+				closeBtn.Background(t.Border.Alpha(0.35))
+				icCol = t.Text
+			}
+			closeBtn.Children(func() {
+				ui.Icon(c, icons.Close).FontSize(fs - 1.5).TextColor(icCol)
 			})
 			if closeBtn.Clicked() {
 				w.StatsPopoverOpen = false
@@ -841,6 +848,10 @@ func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) 
 			readStr = i18n.Tf("约 %d 分钟", "~%d min", st.ReadMin)
 		}
 		statRow(i18n.T("预计阅读时长", "Reading Time"), readStr)
+		if tab := w.activeTab(); (tab == nil || !tab.IsPDF) && w.Editor != nil {
+			pos := w.Editor.CursorPos()
+			statRow(i18n.T("当前光标", "Cursor"), i18n.Tf("行 %d, 列 %d", "Ln %d, Col %d", pos.Line+1, pos.Col+1))
+		}
 	})
 }
 

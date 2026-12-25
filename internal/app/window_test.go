@@ -12,6 +12,7 @@ import (
 
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
+	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/pdfview"
@@ -19,6 +20,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/safeguard"
 	"github.com/Liubruh/mdMygo/internal/settingsview"
 	"github.com/Liubruh/mdMygo/internal/sidebar"
+	"github.com/Liubruh/mdMygo/internal/updater"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -2042,4 +2044,145 @@ func TestImageLightboxZoomEnlargesBeyondOriginalSize(t *testing.T) {
 	if ctrl.LiveUI.LightboxZoom != 0 || !tester.HasText("200%") {
 		t.Fatalf("expected Fit to reset zoom=0 (200%%), got zoom=%v texts=%v", ctrl.LiveUI.LightboxZoom, tester.Texts())
 	}
+}
+
+func TestTyporaMinimalStatusBarAndDocEndStats(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(config.LangZH))
+	defer i18n.Set(string(prevLang))
+
+	ctrl, store, guard := newTestController(t)
+	_ = store.Update(func(c *config.Config) {
+		c.Language = config.LangZH
+		c.GlassEffect = true
+		c.ShowSidebar = true
+		c.ShowStatusBar = true
+		c.ShowAnnotations = true
+		c.EnableStats = true
+		c.EnableLivePreview = true
+	})
+
+	dir := t.TempDir()
+	docPath := filepath.Join(dir, "sample.md")
+	emptyPath := filepath.Join(dir, "empty.md")
+	if err := os.WriteFile(docPath, []byte("# Title\n\nhello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(emptyPath, []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.OpenFileInPlace(docPath); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.updateMu.Lock()
+	ctrl.updateSnap = updater.Snapshot{
+		CurrentVersion: "v2.0.3",
+		Status:         updater.StatusAvailable,
+		Release:        &updater.ReleaseInfo{Version: "v2.0.4"},
+	}
+	ctrl.updateMu.Unlock()
+
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+	tester.Frame()
+
+	for _, forbidden := range []string{"已自动保存", "草稿", "聚焦", "↑ 发现新版", "行 1, 列 1"} {
+		if tester.HasText(forbidden) {
+			t.Fatalf("expected removed clutter %q not to appear on main page, texts=%v", forbidden, tester.Texts())
+		}
+	}
+
+	sideBtn, okS := tester.AccessByRole(ui.RoleButton, "切换侧边栏 (Ctrl+Shift+L)")
+	srcBtn, okC := tester.AccessByRole(ui.RoleButton, "源码视图 (Ctrl+/)")
+	annBtn, okA := tester.AccessByRole(ui.RoleButton, "打开 / 收起批注栏")
+	if !okS || !okC || !okA {
+		t.Fatalf("expected minimal corner controls (side=%v src=%v ann=%v)", okS, okC, okA)
+	}
+	leftSpan := max(sideBtn.Bounds.X+sideBtn.Bounds.W, srcBtn.Bounds.X+srcBtn.Bounds.W) - min(sideBtn.Bounds.X, srcBtn.Bounds.X)
+	if leftSpan <= 0 || leftSpan >= 90 || sideBtn.Bounds.H <= 0 || annBtn.Bounds.W <= 0 || annBtn.Bounds.W >= 90 || annBtn.Bounds.H <= 0 {
+		t.Fatalf("unexpected corner button bounds: side=%+v src=%+v ann=%+v", sideBtn.Bounds, srcBtn.Bounds, annBtn.Bounds)
+	}
+
+	if _, okHide := tester.AccessByRole(ui.RoleButton, "当前已隐藏批注 — 点击恢复显示 (Ctrl+Alt+H)"); okHide {
+		t.Fatalf("expected hidden-annotations restore button to stay hidden when ShowAnnotations=true")
+	}
+
+	// Clicking bottom corner buttons preserves editor focus without calling Focus().
+	if err := tester.Click("源码视图 (Ctrl+/)"); err != nil {
+		t.Fatalf("click source mode toggle failed: %v", err)
+	}
+	tester.Frame()
+	if store.Get().EnableLivePreview {
+		t.Fatalf("expected clicking source icon to switch off Live Preview")
+	}
+	if err := tester.Click("源码视图 (Ctrl+/)"); err != nil {
+		t.Fatalf("click source mode restore failed: %v", err)
+	}
+	tester.Frame()
+	if !store.Get().EnableLivePreview {
+		t.Fatalf("expected second click on source icon to restore Live Preview")
+	}
+
+	// Check document-end stats footer appears on non-empty doc and opens stats popover with cursor row.
+	docEndBtn, okEnd := tester.AccessByRole(ui.RoleButton, "点击查看详细字数与段落统计")
+	if !okEnd || docEndBtn.Bounds.H <= 0 {
+		t.Fatalf("expected document-end stats footer on non-empty doc, ok=%v bounds=%+v texts=%v", okEnd, docEndBtn.Bounds, tester.Texts())
+	}
+	beforeLen := ctrl.Editor.Buffer.Len()
+	tester.ClickAt(docEndBtn.Bounds.X+docEndBtn.Bounds.W*0.5, docEndBtn.Bounds.Y+docEndBtn.Bounds.H*0.5)
+	tester.Frame()
+	if !ctrl.StatsPopoverOpen || !tester.HasText("文档详细统计") || !tester.HasText("当前光标") || !tester.HasText("行 1, 列 1") {
+		t.Fatalf("expected clicking doc-end stats to open popover with cursor row, open=%v texts=%v", ctrl.StatsPopoverOpen, tester.Texts())
+	}
+	tester.Type("Z")
+	tester.Frame()
+	if ctrl.Editor.Buffer.Len() != beforeLen+1 {
+		t.Fatalf("expected KeepFocus on doc-end stats button to preserve editor typing, len before=%d after=%d", beforeLen, ctrl.Editor.Buffer.Len())
+	}
+	ctrl.StatsPopoverOpen = false
+
+	// Toggle ShowAnnotations=false -> restore icon appears.
+	_ = store.Update(func(c *config.Config) {
+		c.ShowAnnotations = false
+	})
+	tester.Frame()
+	if _, okHide := tester.AccessByRole(ui.RoleButton, "当前已隐藏批注 — 点击恢复显示 (Ctrl+Alt+H)"); !okHide {
+		t.Fatalf("expected hidden-annotations restore icon when ShowAnnotations=false")
+	}
+
+	// Sidebar settings button routes to TabSystem when an update is available.
+	setBtn, okSet := tester.AccessByRole(ui.RoleButton, "设置 (Ctrl+,) · 发现新版 v2.0.4")
+	if !okSet {
+		t.Fatalf("expected sidebar settings button with update badge tooltip")
+	}
+	tester.ClickAt(setBtn.Bounds.X+setBtn.Bounds.W*0.5, setBtn.Bounds.Y+setBtn.Bounds.H*0.5)
+	tester.Frame()
+	if !ctrl.Settings.Open || ctrl.Settings.ActiveTab != settingsview.TabSystem {
+		t.Fatalf("expected settings button to open TabSystem when update available, open=%v tab=%v", ctrl.Settings.Open, ctrl.Settings.ActiveTab)
+	}
+	ctrl.Settings.Close()
+
+	// Empty document hides document-end stats footer while live preview is healthy.
+	if err := ctrl.OpenFileInPlace(emptyPath); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	tester.Frame()
+	if _, okEmptyEnd := tester.AccessByRole(ui.RoleButton, "点击查看详细字数与段落统计"); okEmptyEnd {
+		t.Fatalf("expected document-end stats footer to be hidden for empty document")
+	}
+
+	// Sidebar settings button routes to TabHealth when a module is degraded.
+	_ = guard.Run("livepreview", func() { panic("boom") })
+	tester.Frame()
+	healthBtn, okHealth := tester.AccessByRole(ui.RoleButton, "设置 (Ctrl+,) · 1 个模块降级")
+	if !okHealth {
+		t.Fatalf("expected sidebar settings button with degraded module tooltip")
+	}
+	tester.ClickAt(healthBtn.Bounds.X+healthBtn.Bounds.W*0.5, healthBtn.Bounds.Y+healthBtn.Bounds.H*0.5)
+	tester.Frame()
+	if !ctrl.Settings.Open || ctrl.Settings.ActiveTab != settingsview.TabHealth {
+		t.Fatalf("expected settings button to open TabHealth when module degraded, open=%v tab=%v", ctrl.Settings.Open, ctrl.Settings.ActiveTab)
+	}
+	ctrl.Settings.Close()
 }

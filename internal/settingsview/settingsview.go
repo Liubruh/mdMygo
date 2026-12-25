@@ -168,7 +168,7 @@ func (s *State) View(c *ui.Context, p Props) {
 			if curVer == "" {
 				curVer = version.Display()
 			}
-			ui.Text(c, curVer).FontSize(uiSize - 1).Bold().Padding(2, 8).Radius(999).
+			ui.Text(c, curVer).FontSize(uiSize-1).Bold().Padding(2, 8).Radius(999).
 				Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
 			ui.Text(c, l.T("所有更改实时热生效并写入 settings.json", "All changes apply live and save to settings.json")).FontSize(uiSize - 0.5).TextColor(t.TextMuted).Grow(1)
 
@@ -304,11 +304,11 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 	ui.Column(c).FillWidth().Gap(10).Padding(12).Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, l.T("配色主题", "Color Theme")).FontSize(fs + 0.5).Bold().Grow(1)
-			if ui.Button(c.Key("sv-scan-vsc-th"), l.T("扫描本机 VS Code 主题", "Scan Local VS Code Themes")).FontSize(fs - 1).
+			if ui.Button(c.Key("sv-scan-vsc-th"), l.T("扫描本机 VS Code 主题", "Scan Local VS Code Themes")).FontSize(fs-1).
 				Padding(4, 10).Radius(8).Clicked() && p.OnScanVSCodeThemes != nil {
 				p.OnScanVSCodeThemes()
 			}
-			if ui.PrimaryButton(c.Key("sv-imp-vsc-th"), l.T("导入 VS Code 主题…", "Import VS Code Theme…")).FontSize(fs - 1).
+			if ui.PrimaryButton(c.Key("sv-imp-vsc-th"), l.T("导入 VS Code 主题…", "Import VS Code Theme…")).FontSize(fs-1).
 				Padding(4, 11).Radius(8).Clicked() && p.OnImportVSCodeTheme != nil {
 				p.OnImportVSCodeTheme()
 			}
@@ -356,7 +356,7 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 			for _, sp := range allSpecs {
 				spec := sp
 				active := string(cfg.Theme) == spec.ID
-				card := ui.Column(c.Key("sv-th-" + spec.ID)).Width(138).Padding(6).Gap(6).Radius(10).
+				card := ui.Column(c.Key("sv-th-"+spec.ID)).Width(138).Padding(6).Gap(6).Radius(10).
 					Background(t.Background).Border(1, t.Border).Tooltip(spec.Desc).Transition(uianim.ColorFade())
 				if active {
 					card.Border(1.6, t.Accent).Background(t.Accent.Alpha(0.08))
@@ -454,11 +454,11 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 	// 2. VS Code 文件图标主题导入
 	settingRow(c, l.T("VS Code 文件图标主题", "VS Code File Icon Theme"), l.Tf("当前：%s（支持导入 VS Code icon-theme.json）", "Active: %s (supports importing VS Code icon-theme.json)", themes.ActiveIconThemeName()), fs, func() {
 		ui.Row(c).Gap(6).Children(func() {
-			if ui.Button(c.Key("sv-imp-icons"), l.T("导入图标 JSON…", "Import Icon JSON…")).FontSize(fs - 0.5).Padding(5, 11).Radius(8).Clicked() && p.OnImportIconTheme != nil {
+			if ui.Button(c.Key("sv-imp-icons"), l.T("导入图标 JSON…", "Import Icon JSON…")).FontSize(fs-0.5).Padding(5, 11).Radius(8).Clicked() && p.OnImportIconTheme != nil {
 				p.OnImportIconTheme()
 			}
 			if cfg.IconTheme != "" && cfg.IconTheme != "builtin" {
-				if ui.Button(c.Key("sv-rst-icons"), l.T("恢复内置", "Reset Built-in")).FontSize(fs - 0.5).Padding(5, 10).Radius(8).Clicked() && p.OnResetIconTheme != nil {
+				if ui.Button(c.Key("sv-rst-icons"), l.T("恢复内置", "Reset Built-in")).FontSize(fs-0.5).Padding(5, 10).Radius(8).Clicked() && p.OnResetIconTheme != nil {
 					p.OnResetIconTheme()
 				}
 			}
@@ -539,7 +539,7 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 	})
 
 	showStatus := cfg.ShowStatusBar
-	settingRow(c, l.T("显示底部状态栏", "Show Bottom Status Bar"), l.T("底部的超薄信息条（字数、光标位置与模块健康）", "Compact status strip showing word count, cursor position, and module health"), fs, func() {
+	settingRow(c, l.T("显示底部状态栏", "Show Bottom Status Bar"), l.T("底角极简侧边栏、源码与批注开关图标", "Minimal bottom-corner icons for sidebar, source view, and annotations"), fs, func() {
 		if ui.Switch(c.Key("sv-sw-status"), &showStatus).Changed() {
 			val := showStatus
 			updateCfg(p, func(x *config.Config) { x.ShowStatusBar = val })
@@ -593,14 +593,14 @@ func (s *State) renderTypographyPreviewPinned(c *ui.Context, p Props, l i18n.Lan
 		Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c.Key("sv-font-preview-card")).FillWidth().Height(24).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, l.T("实时字体演示样例", "Live Typography Preview")).FontSize(fs + 0.5).Bold().TextColor(t.Text)
-			ui.Text(c, targetTag).FontSize(fs - 2).TextColor(t.TextMuted).
+			ui.Text(c, targetTag).FontSize(fs-2).TextColor(t.TextMuted).
 				Padding(1, 7).Radius(999).Background(t.Border.Alpha(0.35))
 			if len(activeFallbacks) > 0 {
-				ui.Text(c, l.Tf("回退 ×%d", "Fallbacks ×%d", len(activeFallbacks))).FontSize(fs - 2).Bold().TextColor(t.Accent).
+				ui.Text(c, l.Tf("回退 ×%d", "Fallbacks ×%d", len(activeFallbacks))).FontSize(fs-2).Bold().TextColor(t.Accent).
 					Padding(1, 7).Radius(999).Background(t.Accent.Alpha(0.12))
 			}
 			if isHoverPreview {
-				ui.Text(c, l.T("悬停预览", "Hover Preview")).FontSize(fs - 2).Bold().TextColor(t.Accent).
+				ui.Text(c, l.T("悬停预览", "Hover Preview")).FontSize(fs-2).Bold().TextColor(t.Accent).
 					Padding(1, 7).Radius(999).Background(t.Accent.Alpha(0.14))
 			}
 			ui.Spacer(c)
@@ -704,7 +704,7 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.TextInput(c.Key("sv-font-search"), &s.FontSearch).
 				Placeholder(l.T("搜索本机已安装字体名称…", "Search installed system fonts…")).FontSize(fs).Radius(8).Grow(1)
-			if ui.Button(c.Key("sv-font-reset"), l.T("恢复默认", "Reset")).FontSize(fs - 0.5).Padding(4, 10).Radius(8).Clicked() && p.OnSelectFont != nil {
+			if ui.Button(c.Key("sv-font-reset"), l.T("恢复默认", "Reset")).FontSize(fs-0.5).Padding(4, 10).Radius(8).Clicked() && p.OnSelectFont != nil {
 				p.OnSelectFont("", isUI)
 			}
 		})
@@ -740,7 +740,7 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 				fam := f.Family
 				active := strings.EqualFold(curFam, fam)
 				inFB := inFallbackSet[strings.ToLower(fam)]
-				row := ui.Row(c.Key("sv-f-" + fam)).FillWidth().Height(34).Padding(0, 10).Gap(10).
+				row := ui.Row(c.Key("sv-f-"+fam)).FillWidth().Height(34).Padding(0, 10).Gap(10).
 					Radius(7).AlignItems(ui.Center).Cursor(ui.CursorPointer)
 				hovered := row.Hovered()
 				if hovered {
@@ -771,10 +771,10 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 							ui.Text(c, l.T("等宽", "Mono")).FontSize(fs - 2).TextColor(t.TextMuted.Alpha(0.75)).Shrink(0)
 						}
 						if inFB {
-							ui.Text(c, l.T("已回退", "In Fallback")).FontSize(fs - 2).TextColor(t.Accent).
+							ui.Text(c, l.T("已回退", "In Fallback")).FontSize(fs-2).TextColor(t.Accent).
 								Padding(1, 6).Radius(4).Background(t.Accent.Alpha(0.10)).Shrink(0)
 						} else if ui.Button(c.Key("sv-fb-add-"+fam), l.T("+ 回退", "+ Fallback")).
-							KeepFocus().FontSize(fs - 2).Padding(1, 6).Radius(4).
+							KeepFocus().FontSize(fs-2).Padding(1, 6).Radius(4).
 							Border(1, t.Border.Alpha(0.75)).Background(t.Surface).TextColor(t.TextMuted).Clicked() {
 							fallbackBtnClicked = true
 							mutateFallbacks(func(list []string) []string {
@@ -815,7 +815,7 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 	ui.Column(c.Key("sv-font-fallback-card")).FillWidth().Gap(8).Padding(14).Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, l.T("字体回退顺序（未命中自动顺延）", "Font Fallback Chain")).FontSize(fs + 0.5).Bold()
-			ui.Text(c, targetLabel).FontSize(fs - 2).TextColor(t.TextMuted).
+			ui.Text(c, targetLabel).FontSize(fs-2).TextColor(t.TextMuted).
 				Padding(1, 7).Radius(999).Background(t.Border.Alpha(0.35))
 			ui.Spacer(c)
 			ui.Text(c, l.Tf("当前优先命中：%s", "First Hit: %s", firstHit)).FontSize(fs - 1.5).Bold().TextColor(t.Accent).SingleLine()
@@ -826,12 +826,12 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 		// 1. 首选字体状态行
 		ui.Row(c.Key("sv-fb-primary")).FillWidth().Padding(6, 10).Gap(8).Radius(7).
 			Background(t.Background).Border(1, t.Border.Alpha(0.7)).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, l.T("首选", "Primary")).FontSize(fs - 2).Bold().TextColor(t.Accent).
+			ui.Text(c, l.T("首选", "Primary")).FontSize(fs-2).Bold().TextColor(t.Accent).
 				Padding(1, 6).Radius(4).Background(t.Accent.Alpha(0.12)).Shrink(0)
 			primaryName := strings.TrimSpace(curFam)
 			if primaryName == "" {
 				ui.Text(c, l.T("默认无衬线字体栈", "Default Sans Stack")).FontSize(fs - 0.5).TextColor(t.Text).Grow(1).SingleLine()
-				ui.Text(c, l.T("已命中", "Matched")).FontSize(fs - 2).Bold().TextColor(t.Success).
+				ui.Text(c, l.T("已命中", "Matched")).FontSize(fs-2).Bold().TextColor(t.Success).
 					Padding(1, 6).Radius(4).Background(t.Success.Alpha(0.12)).Shrink(0)
 			} else {
 				ui.Text(c, primaryName).Font(fonts.BuildFontStack(primaryName, activeFallbacks, fonts.DefaultProseStack)).
@@ -839,10 +839,10 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 				pList := fonts.ParseFontList(primaryName)
 				primaryHit := len(pList) > 0 && (availMap[strings.ToLower(pList[0])] || fonts.IsGenericFamily(pList[0]))
 				if primaryHit {
-					ui.Text(c, l.T("已命中", "Matched")).FontSize(fs - 2).Bold().TextColor(t.Success).
+					ui.Text(c, l.T("已命中", "Matched")).FontSize(fs-2).Bold().TextColor(t.Success).
 						Padding(1, 6).Radius(4).Background(t.Success.Alpha(0.12)).Shrink(0)
 				} else {
-					ui.Text(c, l.T("未安装 · 将顺延", "Missing · Fallback")).FontSize(fs - 2).Bold().TextColor(t.Warning).
+					ui.Text(c, l.T("未安装 · 将顺延", "Missing · Fallback")).FontSize(fs-2).Bold().TextColor(t.Warning).
 						Padding(1, 6).Radius(4).Background(t.Warning.Alpha(0.14)).Shrink(0)
 				}
 			}
@@ -855,19 +855,19 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 			installed := availMap[strings.ToLower(strings.TrimSpace(fb))] || fonts.IsGenericFamily(fb)
 			ui.Row(c.Key(fmt.Sprintf("sv-fb-item-%d-%s", idx, fb))).FillWidth().Padding(6, 10).Gap(6).Radius(7).
 				Background(t.Background).Border(1, t.Border.Alpha(0.7)).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("#%d", idx+1)).FontSize(fs - 2).Bold().TextColor(t.TextMuted).
+				ui.Text(c, fmt.Sprintf("#%d", idx+1)).FontSize(fs-2).Bold().TextColor(t.TextMuted).
 					Padding(1, 6).Radius(4).Background(t.Border.Alpha(0.3)).Shrink(0)
 				ui.Text(c, fb).Font(fonts.BuildFontStack(fb, nil, fonts.DefaultProseStack)).
 					FontSize(fs - 0.5).TextColor(t.Text).Grow(1).SingleLine()
 				if installed {
-					ui.Text(c, l.T("已命中", "Matched")).FontSize(fs - 2).Bold().TextColor(t.Success).
+					ui.Text(c, l.T("已命中", "Matched")).FontSize(fs-2).Bold().TextColor(t.Success).
 						Padding(1, 6).Radius(4).Background(t.Success.Alpha(0.12)).Shrink(0)
 				} else {
-					ui.Text(c, l.T("未安装 · 跳过", "Missing · Skipped")).FontSize(fs - 2).Bold().TextColor(t.Warning).
+					ui.Text(c, l.T("未安装 · 跳过", "Missing · Skipped")).FontSize(fs-2).Bold().TextColor(t.Warning).
 						Padding(1, 6).Radius(4).Background(t.Warning.Alpha(0.14)).Shrink(0)
 				}
 				if idx > 0 {
-					if ui.Button(c.Key(fmt.Sprintf("sv-fb-up-%d", idx)), "↑").KeepFocus().FontSize(fs - 1.5).
+					if ui.Button(c.Key(fmt.Sprintf("sv-fb-up-%d", idx)), "↑").KeepFocus().FontSize(fs-1.5).
 						Padding(1, 6).Radius(4).Border(1, t.Border.Alpha(0.7)).Background(t.Surface).Clicked() {
 						mutateFallbacks(func(list []string) []string {
 							if idx > 0 && idx < len(list) {
@@ -878,7 +878,7 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 					}
 				}
 				if idx+1 < len(activeFallbacks) {
-					if ui.Button(c.Key(fmt.Sprintf("sv-fb-dn-%d", idx)), "↓").KeepFocus().FontSize(fs - 1.5).
+					if ui.Button(c.Key(fmt.Sprintf("sv-fb-dn-%d", idx)), "↓").KeepFocus().FontSize(fs-1.5).
 						Padding(1, 6).Radius(4).Border(1, t.Border.Alpha(0.7)).Background(t.Surface).Clicked() {
 						mutateFallbacks(func(list []string) []string {
 							if idx >= 0 && idx+1 < len(list) {
@@ -888,7 +888,7 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 						})
 					}
 				}
-				if ui.Button(c.Key(fmt.Sprintf("sv-fb-rm-%d", idx)), "×").KeepFocus().FontSize(fs - 1.5).
+				if ui.Button(c.Key(fmt.Sprintf("sv-fb-rm-%d", idx)), "×").KeepFocus().FontSize(fs-1.5).
 					Padding(1, 6).Radius(4).Border(1, t.Border.Alpha(0.7)).Background(t.Surface).TextColor(t.TextMuted).Clicked() {
 					mutateFallbacks(func(list []string) []string {
 						if idx >= 0 && idx < len(list) {
@@ -903,7 +903,7 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 		// 3. 系统兜底栈尾行
 		ui.Row(c.Key("sv-fb-tail")).FillWidth().Padding(6, 10).Gap(8).Radius(7).
 			Background(t.Background.Alpha(0.6)).Border(1, t.Border.Alpha(0.45)).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, l.T("系统兜底", "System Default")).FontSize(fs - 2).TextColor(t.TextMuted).
+			ui.Text(c, l.T("系统兜底", "System Default")).FontSize(fs-2).TextColor(t.TextMuted).
 				Padding(1, 6).Radius(4).Background(t.Border.Alpha(0.28)).Shrink(0)
 			ui.Text(c, fonts.DefaultProseStack).FontSize(fs - 1.5).TextColor(t.TextMuted).Grow(1).SingleLine()
 		})
@@ -931,12 +931,12 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 				addFallbackInput()
 			}
 			if ui.Button(c.Key("sv-fb-add-btn"), l.T("添加回退", "Add")).KeepFocus().
-				FontSize(fs - 0.5).Padding(4, 12).Radius(8).Clicked() {
+				FontSize(fs-0.5).Padding(4, 12).Radius(8).Clicked() {
 				addFallbackInput()
 			}
 			if len(activeFallbacks) > 0 {
 				if ui.Button(c.Key("sv-fb-clear-btn"), l.T("清空回退", "Clear")).KeepFocus().
-					FontSize(fs - 0.5).Padding(4, 10).Radius(8).Clicked() {
+					FontSize(fs-0.5).Padding(4, 10).Radius(8).Clicked() {
 					mutateFallbacks(func([]string) []string { return nil })
 				}
 			}
@@ -1021,7 +1021,7 @@ func (s *State) renderEditor(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 	})
 
 	st := cfg.EnableStats
-	settingRow(c, l.T("底部实时字数统计", "Live Word Count"), l.T("实时统计中英文词数、字符数与阅读时间", "Continuously calculate word count, character count, and estimated reading time"), fs, func() {
+	settingRow(c, l.T("文末字数与阅读时长统计", "Document-End Word Count"), l.T("在文档末尾安静显示词数与阅读时间，点击查看详细指标与当前光标", "Show word count and reading time at document end; click for detailed metrics and cursor position"), fs, func() {
 		if ui.Switch(c.Key("sv-sw-stats"), &st).Changed() {
 			v := st
 			updateCfg(p, func(x *config.Config) { x.EnableStats = v })
@@ -1082,7 +1082,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, l.T("光标动效与拖尾（Zed Cursor Animation）", "Zed Cursor Animation & Trail")).FontSize(fs + 1).Bold().TextColor(t.Text)
-					ui.Text(c, l.T("内置 GPU 插件", "Built-in GPU")).FontSize(fs - 1.5).
+					ui.Text(c, l.T("内置 GPU 插件", "Built-in GPU")).FontSize(fs-1.5).
 						Padding(1, 7).Radius(999).Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
 				})
 				ui.Text(c, l.T("模仿 Zed / Neovide 的平滑弹性光标跟随与流线拖尾动效，静止时零性能消耗", "Smooth spring cursor interpolation and trail inspired by Zed / Neovide (0% overhead when idle)")).FontSize(fs - 0.5).TextColor(t.TextMuted)
@@ -1129,15 +1129,15 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 		})
 		ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
 			if ui.PrimaryButton(c.Key("sv-pl-install-starters"), l.T("安装示例插件（Zotero / 翻译）", "Install Starter Plugins (Zotero / Translate)")).
-				FontSize(fs - 0.5).Padding(5, 12).Radius(8).Clicked() && p.OnInstallStarterPlugins != nil {
+				FontSize(fs-0.5).Padding(5, 12).Radius(8).Clicked() && p.OnInstallStarterPlugins != nil {
 				p.OnInstallStarterPlugins()
 			}
 			if ui.Button(c.Key("sv-pl-open-dir"), l.T("打开插件目录", "Open Plugins Folder")).
-				FontSize(fs - 0.5).Padding(5, 11).Radius(8).Clicked() && p.OnOpenPluginsDir != nil {
+				FontSize(fs-0.5).Padding(5, 11).Radius(8).Clicked() && p.OnOpenPluginsDir != nil {
 				p.OnOpenPluginsDir()
 			}
 			if ui.Button(c.Key("sv-pl-reload"), l.T("重新扫描插件", "Rescan Plugins")).
-				FontSize(fs - 0.5).Padding(5, 11).Radius(8).Clicked() && p.OnReloadPlugins != nil {
+				FontSize(fs-0.5).Padding(5, 11).Radius(8).Clicked() && p.OnReloadPlugins != nil {
 				p.OnReloadPlugins()
 			}
 		})
@@ -1161,7 +1161,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 		for _, pl := range p.Plugins {
 			plug := pl
 			enabled := plug.Enabled
-			ui.Column(c.Key("sv-pl-card-" + plug.Manifest.ID)).FillWidth().Padding(14).Gap(10).
+			ui.Column(c.Key("sv-pl-card-"+plug.Manifest.ID)).FillWidth().Padding(14).Gap(10).
 				Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
 				// 头部：名称、版本、作者与启用开关
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
@@ -1169,7 +1169,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 						ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, plug.Manifest.Name).FontSize(fs + 1).Bold().TextColor(t.Text)
 							if plug.Manifest.Version != "" {
-								ui.Text(c, "v"+plug.Manifest.Version).FontSize(fs - 1.5).
+								ui.Text(c, "v"+plug.Manifest.Version).FontSize(fs-1.5).
 									Padding(1, 7).Radius(999).Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
 							}
 							if plug.Manifest.Author != "" {
@@ -1194,7 +1194,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 						for _, cm := range plug.Manifest.Commands {
 							cmd := cm
 							if ui.Button(c.Key("sv-pl-run-"+plug.Manifest.ID+"-"+cmd.ID), "▶ "+cmd.Title).
-								FontSize(fs - 1).Padding(4, 10).Radius(8).
+								FontSize(fs-1).Padding(4, 10).Radius(8).
 								Background(t.Background).Border(1, t.Border).Clicked() && p.OnRunPluginCommand != nil {
 								s.Close()
 								p.OnRunPluginCommand(plug.Manifest.ID, cmd.ID, cmd.Title)
@@ -1268,11 +1268,11 @@ func (s *State) renderSystem(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 	}
 	settingRow(c, l.T("Windows 资源管理器右键菜单", "Windows Explorer Context Menu"), ctxDesc, fs, func() {
 		ui.Row(c).Gap(6).Children(func() {
-			if ui.PrimaryButton(c.Key("sv-ctx-install"), l.T("注册右键菜单", "Register Menu")).FontSize(fs - 0.5).Padding(5, 12).Radius(8).Clicked() && p.OnInstallContextMenu != nil {
+			if ui.PrimaryButton(c.Key("sv-ctx-install"), l.T("注册右键菜单", "Register Menu")).FontSize(fs-0.5).Padding(5, 12).Radius(8).Clicked() && p.OnInstallContextMenu != nil {
 				p.OnInstallContextMenu()
 			}
 			if p.ContextMenuInstalled {
-				if ui.Button(c.Key("sv-ctx-remove"), l.T("移除", "Remove")).FontSize(fs - 0.5).Padding(5, 10).Radius(8).Clicked() && p.OnRemoveContextMenu != nil {
+				if ui.Button(c.Key("sv-ctx-remove"), l.T("移除", "Remove")).FontSize(fs-0.5).Padding(5, 10).Radius(8).Clicked() && p.OnRemoveContextMenu != nil {
 					p.OnRemoveContextMenu()
 				}
 			}
@@ -1281,20 +1281,20 @@ func (s *State) renderSystem(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 
 	recentDesc := l.Tf("已记录 %d 个最近文件夹、%d 个最近文件（按 Ctrl+R 快速切换）", "%d recent folders, %d recent files recorded (press Ctrl+R to switch)", len(cfg.RecentFolders), len(cfg.RecentFiles))
 	settingRow(c, l.T("最近打开的项目记录", "Recent Projects History"), recentDesc, fs, func() {
-		if ui.Button(c.Key("sv-clear-recents"), l.T("清空历史", "Clear History")).FontSize(fs - 0.5).Padding(5, 12).Radius(8).Clicked() && p.OnClearRecents != nil {
+		if ui.Button(c.Key("sv-clear-recents"), l.T("清空历史", "Clear History")).FontSize(fs-0.5).Padding(5, 12).Radius(8).Clicked() && p.OnClearRecents != nil {
 			p.OnClearRecents()
 		}
 	})
 
 	settingRow(c, l.T("用户配置文件 (settings.json)", "User Config File (settings.json)"), p.SettingsPath, fs, func() {
-		if ui.Button(c.Key("sv-open-json"), l.T("在编辑器中打开", "Open in Editor")).FontSize(fs - 0.5).Padding(5, 12).Radius(8).Clicked() && p.OnOpenSettingsJSON != nil {
+		if ui.Button(c.Key("sv-open-json"), l.T("在编辑器中打开", "Open in Editor")).FontSize(fs-0.5).Padding(5, 12).Radius(8).Clicked() && p.OnOpenSettingsJSON != nil {
 			s.Close()
 			p.OnOpenSettingsJSON()
 		}
 	})
 
 	settingRow(c, l.T("恢复默认设置", "Reset Default Settings"), l.T("将外观、字体与编辑器选项重置为 Typora 经典默认值", "Restore appearance, typography, and editor options to classic defaults"), fs, func() {
-		if ui.Button(c.Key("sv-reset-all"), l.T("恢复默认配置", "Reset All")).FontSize(fs - 0.5).Padding(5, 12).Radius(8).
+		if ui.Button(c.Key("sv-reset-all"), l.T("恢复默认配置", "Reset All")).FontSize(fs-0.5).Padding(5, 12).Radius(8).
 			TextColor(t.Danger).Clicked() && p.OnResetConfig != nil {
 			p.OnResetConfig()
 		}
@@ -1378,7 +1378,7 @@ func (s *State) renderUpdateCard(c *ui.Context, p Props, l i18n.Lang, fs float32
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, l.T("软件更新（GitHub Releases）", "Software Updates (GitHub Releases)")).FontSize(fs + 0.5).Bold().TextColor(t.Text)
-					ui.Text(c, badgeText).FontSize(fs - 1.5).Bold().Padding(2, 8).Radius(999).
+					ui.Text(c, badgeText).FontSize(fs-1.5).Bold().Padding(2, 8).Radius(999).
 						Background(badgeColor.Alpha(0.14)).TextColor(badgeColor)
 				})
 				ui.Text(c, detailText).FontSize(fs - 1).TextColor(t.TextMuted)
@@ -1386,25 +1386,25 @@ func (s *State) renderUpdateCard(c *ui.Context, p Props, l i18n.Lang, fs float32
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				switch snap.Status {
 				case updater.StatusDownloading:
-					if ui.Button(c.Key("sv-upd-cancel"), l.T("取消", "Cancel")).FontSize(fs - 0.5).Padding(5, 11).Radius(8).Clicked() && p.OnCancelUpdate != nil {
+					if ui.Button(c.Key("sv-upd-cancel"), l.T("取消", "Cancel")).FontSize(fs-0.5).Padding(5, 11).Radius(8).Clicked() && p.OnCancelUpdate != nil {
 						p.OnCancelUpdate()
 					}
 				case updater.StatusAvailable:
-					if ui.PrimaryButton(c.Key("sv-upd-install"), l.T("立即更新并重启", "Update & Restart")).FontSize(fs - 0.5).Padding(5, 12).Radius(8).Clicked() && p.OnInstallUpdate != nil {
+					if ui.PrimaryButton(c.Key("sv-upd-install"), l.T("立即更新并重启", "Update & Restart")).FontSize(fs-0.5).Padding(5, 12).Radius(8).Clicked() && p.OnInstallUpdate != nil {
 						p.OnInstallUpdate()
 					}
-					if ui.Button(c.Key("sv-upd-notes"), l.T("查看更新说明", "Release Notes")).FontSize(fs - 0.5).Padding(5, 10).Radius(8).Clicked() && p.OnOpenUpdateDialog != nil {
+					if ui.Button(c.Key("sv-upd-notes"), l.T("查看更新说明", "Release Notes")).FontSize(fs-0.5).Padding(5, 10).Radius(8).Clicked() && p.OnOpenUpdateDialog != nil {
 						p.OnOpenUpdateDialog()
 					}
 				case updater.StatusChecking:
-					ui.Button(c.Key("sv-upd-checking"), l.T("检查中…", "Checking…")).FontSize(fs - 0.5).Padding(5, 12).Radius(8).
+					ui.Button(c.Key("sv-upd-checking"), l.T("检查中…", "Checking…")).FontSize(fs-0.5).Padding(5, 12).Radius(8).
 						TextColor(t.TextMuted)
 				default:
-					if ui.PrimaryButton(c.Key("sv-upd-check"), l.T("检查更新", "Check for Updates")).FontSize(fs - 0.5).Padding(5, 12).Radius(8).Clicked() && p.OnCheckUpdates != nil {
+					if ui.PrimaryButton(c.Key("sv-upd-check"), l.T("检查更新", "Check for Updates")).FontSize(fs-0.5).Padding(5, 12).Radius(8).Clicked() && p.OnCheckUpdates != nil {
 						p.OnCheckUpdates()
 					}
 				}
-				if ui.Button(c.Key("sv-upd-gh"), "GitHub Releases").FontSize(fs - 0.5).Padding(5, 10).Radius(8).Clicked() && p.OnOpenReleasesPage != nil {
+				if ui.Button(c.Key("sv-upd-gh"), "GitHub Releases").FontSize(fs-0.5).Padding(5, 10).Radius(8).Clicked() && p.OnOpenReleasesPage != nil {
 					p.OnOpenReleasesPage()
 				}
 			})
@@ -1460,7 +1460,7 @@ func (s *State) renderHealth(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 			ui.Text(c, l.T("模块健康与故障隔离", "Module Health & Fault Isolation")).FontSize(fs + 3).Bold().TextColor(t.Text)
 			ui.Text(c, l.T("每个功能子模块运行在独立 safeguard 边界内，单点故障绝不影响写作", "Each submodule runs in an isolated safeguard boundary so a fault never interrupts writing")).FontSize(fs - 0.5).TextColor(t.TextMuted)
 		})
-		if ui.Button(c.Key("sv-health-reset-all"), l.T("一键恢复全部", "Recover All")).FontSize(fs - 0.5).Padding(5, 12).Radius(8).Clicked() && p.OnResetAllModules != nil {
+		if ui.Button(c.Key("sv-health-reset-all"), l.T("一键恢复全部", "Recover All")).FontSize(fs-0.5).Padding(5, 12).Radius(8).Clicked() && p.OnResetAllModules != nil {
 			p.OnResetAllModules()
 		}
 	})
@@ -1468,7 +1468,7 @@ func (s *State) renderHealth(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 	ui.Column(c).FillWidth().Gap(7).Children(func() {
 		for _, m := range p.Health {
 			mod := m
-			ui.Row(c.Key("sv-mod-" + mod.Name)).FillWidth().Padding(10, 14).Gap(10).AlignItems(ui.Center).
+			ui.Row(c.Key("sv-mod-"+mod.Name)).FillWidth().Padding(10, 14).Gap(10).AlignItems(ui.Center).
 				Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
 				statusText := l.T("运行正常", "Healthy")
 				statusColor := t.Success
@@ -1482,10 +1482,10 @@ func (s *State) renderHealth(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 						ui.Text(c, mod.LastError).FontSize(fs - 1).TextColor(t.Danger).SingleLine()
 					}
 				})
-				ui.Text(c, statusText).FontSize(fs - 1).Bold().Padding(2, 9).Radius(999).
+				ui.Text(c, statusText).FontSize(fs-1).Bold().Padding(2, 9).Radius(999).
 					Background(statusColor.Alpha(0.14)).TextColor(statusColor)
 				if !mod.Healthy {
-					if ui.Button(c.Key("sv-mod-rst-"+mod.Name), l.T("恢复", "Recover")).FontSize(fs - 1).Padding(3, 9).Radius(8).Clicked() && p.OnResetModule != nil {
+					if ui.Button(c.Key("sv-mod-rst-"+mod.Name), l.T("恢复", "Recover")).FontSize(fs-1).Padding(3, 9).Radius(8).Clicked() && p.OnResetModule != nil {
 						p.OnResetModule(mod.Name)
 					}
 				}
@@ -1532,7 +1532,7 @@ func segmentedButtons(c *ui.Context, keyPrefix string, fs float32, opts []segOpt
 		for i, o := range opts {
 			opt := o
 			btn := ui.Button(c.Key(fmt.Sprintf("%s-%d", keyPrefix, i)), opt.label).
-				FontSize(fs - 0.5).Padding(4, 11).Radius(7).Border(0, ui.Transparent).
+				FontSize(fs-0.5).Padding(4, 11).Radius(7).Border(0, ui.Transparent).
 				Transition(uianim.ColorFade())
 			if opt.active {
 				btn.Background(t.Accent).TextColor(t.AccentText)
@@ -1549,11 +1549,11 @@ func segmentedButtons(c *ui.Context, keyPrefix string, fs float32, opts []segOpt
 func stepper(c *ui.Context, keyPrefix, value string, fs float32, onDec, onInc func()) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		if ui.Button(c.Key(keyPrefix+"-dec"), "−").FontSize(fs + 1).Padding(3, 10).Radius(8).Clicked() && onDec != nil {
+		if ui.Button(c.Key(keyPrefix+"-dec"), "−").FontSize(fs+1).Padding(3, 10).Radius(8).Clicked() && onDec != nil {
 			onDec()
 		}
 		ui.Text(c, value).FontSize(fs).Bold().TextColor(t.Text).Width(56).TextAlign(ui.Center)
-		if ui.Button(c.Key(keyPrefix+"-inc"), "+").FontSize(fs + 1).Padding(3, 10).Radius(8).Clicked() && onInc != nil {
+		if ui.Button(c.Key(keyPrefix+"-inc"), "+").FontSize(fs+1).Padding(3, 10).Radius(8).Clicked() && onInc != nil {
 			onInc()
 		}
 	})

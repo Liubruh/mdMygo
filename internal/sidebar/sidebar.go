@@ -532,6 +532,10 @@ type Props struct {
 	OnRevealPath              func(path string)
 	OnOpenDefault             func(path string)
 	GlassMode                 bool
+	SettingsOpen              bool
+	SettingsBadgeKind         string
+	SettingsTooltip           string
+	OnOpenSettings            func()
 }
 
 // View 渲染紧凑一体式左侧边栏（顶部工作区快速切换 + 大纲/文件分段胶囊）。
@@ -603,6 +607,40 @@ func (s *State) View(c *ui.Context, p Props) {
 				},
 			})
 			ui.Spacer(c)
+			if p.OnOpenSettings != nil {
+				tip := p.SettingsTooltip
+				if tip == "" {
+					tip = i18n.T("设置 (Ctrl+,)", "Settings (Ctrl+,)")
+				}
+				hoverBg := t.Border.Alpha(0.32)
+				if t.Dark {
+					hoverBg = ui.RGBA(255, 255, 255, 0.06)
+				}
+				setBtn := ui.Box(c.Key("sb-settings-btn")).Role(ui.RoleButton).KeepFocus().Shrink(0).
+					Size(26, 26).Radius(7).Center().Cursor(ui.CursorPointer).
+					Label(tip).Tooltip(tip).Background(ui.Transparent)
+				icCol := t.TextMuted.Alpha(0.82)
+				if p.SettingsOpen {
+					setBtn.Background(t.Accent.Alpha(0.12))
+					icCol = t.Accent
+				} else if setBtn.Hovered() {
+					setBtn.Background(hoverBg)
+					icCol = t.Text
+				}
+				setBtn.Children(func() {
+					ui.Icon(c, icons.Settings).FontSize(13.5).TextColor(icCol)
+					if p.SettingsBadgeKind != "" {
+						badgeCol := t.Accent
+						if p.SettingsBadgeKind == "danger" {
+							badgeCol = t.Danger
+						}
+						ui.Box(c.Key("sb-settings-badge")).Absolute().Top(4).Right(4).Size(5, 5).Radius(999).Background(badgeCol).PassThrough()
+					}
+				})
+				if setBtn.Clicked() {
+					p.OnOpenSettings()
+				}
+			}
 		})
 
 		ui.Box(c.Key("sb-tab-stage")).Grow(1).FillWidth().Clip().

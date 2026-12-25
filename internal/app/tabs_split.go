@@ -3188,7 +3188,7 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 		return
 	}
 
-	bottomSpacer := float32(64)
+	bottomSpacer := float32(72)
 	if cfg.TypewriterMode {
 		vh := tab.lastViewportH
 		if vh <= 0 {
@@ -3277,6 +3277,23 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 					},
 					OnSelectAnnotation: w.SelectAnnotation,
 					FindMatches:        liveFindMatches,
+					BottomFooterText: func() string {
+						curCfg := w.currentConfig()
+						if !curCfg.EnableStats || curCfg.ZenMode || w.activeTab() != curTab || curTab.Editor == nil || curTab.Editor.Buffer == nil || curTab.Editor.Buffer.Len() == 0 {
+							return ""
+						}
+						st := w.cachedStats
+						if st.Words == 0 {
+							return ""
+						}
+						if st.ReadMin > 0 {
+							return i18n.Tf("%d 词 · 约 %d 分钟", "%d words · ~%d min", st.Words, st.ReadMin)
+						}
+						return i18n.Tf("%d 词 · < 1 分钟", "%d words · < 1 min", st.Words)
+					},
+					OnClickBottomFooter: func() {
+						w.StatsPopoverOpen = !w.StatsPopoverOpen
+					},
 				})
 			})
 			if err != nil {

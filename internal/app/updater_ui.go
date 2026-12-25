@@ -145,7 +145,7 @@ func (w *WindowController) CheckForUpdatesAsync(silent bool) {
 				} else if !ignored {
 					w.notify(
 						i18n.Tf("发现新版本 %s", "Update %s Available", rel.Version),
-						i18n.T("点击底部状态栏更新胶囊或「设置 → 系统与文件」即可一键拉取更新。", "Click the status bar update pill or open Settings to install."),
+						i18n.T("前往「设置 → 系统与文件」即可一键拉取更新。", "Open Settings → System & Files to install."),
 						"info",
 					)
 				}
@@ -355,7 +355,7 @@ func (w *WindowController) renderUpdateDialog(c *ui.Context, cfg config.Config) 
 			ui.Text(c, i18n.T("软件更新", "Software Update")).FontSize(fs + 2).Bold().TextColor(t.Text)
 			if snap.Release != nil {
 				ui.Text(c, fmt.Sprintf("%s → %s", snap.CurrentVersion, snap.Release.Version)).
-					FontSize(fs - 1).Bold().Padding(2, 9).Radius(999).
+					FontSize(fs-1).Bold().Padding(2, 9).Radius(999).
 					Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
 			}
 			ui.Spacer(c)
@@ -448,13 +448,13 @@ func (w *WindowController) renderUpdateDialog(c *ui.Context, cfg config.Config) 
 		// 底部按钮栏
 		ui.Row(c).FillWidth().Padding(12, 18).Gap(8).AlignItems(ui.Center).
 			BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			if ui.Button(c.Key("upd-dlg-gh"), i18n.T("在浏览器中查看", "View on GitHub")).FontSize(fs - 0.5).Padding(6, 11).Radius(8).Clicked() {
+			if ui.Button(c.Key("upd-dlg-gh"), i18n.T("在浏览器中查看", "View on GitHub")).FontSize(fs-0.5).Padding(6, 11).Radius(8).Clicked() {
 				w.OpenReleasesPage()
 			}
 			ui.Spacer(c)
 
 			if snap.Status == updater.StatusDownloading {
-				if ui.Button(c.Key("upd-dlg-cancel"), i18n.T("取消下载", "Cancel Download")).FontSize(fs - 0.5).Padding(6, 12).Radius(8).Clicked() {
+				if ui.Button(c.Key("upd-dlg-cancel"), i18n.T("取消下载", "Cancel Download")).FontSize(fs-0.5).Padding(6, 12).Radius(8).Clicked() {
 					w.CancelUpdateDownload()
 				}
 				return
@@ -462,20 +462,20 @@ func (w *WindowController) renderUpdateDialog(c *ui.Context, cfg config.Config) 
 
 			if snap.Status == updater.StatusAvailable || snap.Status == updater.StatusError {
 				if snap.Release != nil && snap.Status == updater.StatusAvailable {
-					if ui.Button(c.Key("upd-dlg-skip"), i18n.T("跳过此版本", "Skip Version")).FontSize(fs - 0.5).Padding(6, 11).Radius(8).Clicked() {
+					if ui.Button(c.Key("upd-dlg-skip"), i18n.T("跳过此版本", "Skip Version")).FontSize(fs-0.5).Padding(6, 11).Radius(8).Clicked() {
 						w.IgnoreAvailableUpdate()
 					}
 				}
-				if ui.Button(c.Key("upd-dlg-later"), i18n.T("稍后提醒", "Later")).FontSize(fs - 0.5).Padding(6, 11).Radius(8).Clicked() {
+				if ui.Button(c.Key("upd-dlg-later"), i18n.T("稍后提醒", "Later")).FontSize(fs-0.5).Padding(6, 11).Radius(8).Clicked() {
 					w.updateDialogOpen = false
 				}
 				if snap.Release != nil && snap.Release.AssetURL != "" {
-					if ui.PrimaryButton(c.Key("upd-dlg-install"), i18n.T("立即下载并安装", "Download & Install")).FontSize(fs - 0.5).Padding(6, 14).Radius(8).Clicked() {
+					if ui.PrimaryButton(c.Key("upd-dlg-install"), i18n.T("立即下载并安装", "Download & Install")).FontSize(fs-0.5).Padding(6, 14).Radius(8).Clicked() {
 						w.StartUpdateInstall()
 					}
 				}
 			} else {
-				if ui.PrimaryButton(c.Key("upd-dlg-check"), i18n.T("重新检查", "Check Again")).FontSize(fs - 0.5).Padding(6, 13).Radius(8).Clicked() {
+				if ui.PrimaryButton(c.Key("upd-dlg-check"), i18n.T("重新检查", "Check Again")).FontSize(fs-0.5).Padding(6, 13).Radius(8).Clicked() {
 					w.CheckForUpdatesAsync(false)
 				}
 			}

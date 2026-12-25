@@ -264,27 +264,29 @@ type FindMatch struct {
 
 // Options 控制即时渲染的基础排版、主题与交互回调参数。
 type Options struct {
-	FontFamily         string            // 正文排版字体（留空使用默认 ProseFont）
-	BaseFontSize       float32           // 正文基准字号
-	ViewportWidth      float32           // 编辑纸面当前可用像素宽度（用于图片自适应与放大上限）
-	TopSpacerHeight    float32           // 顶部液态玻璃留白高度（滚动后内容自然滑入玻璃之下）
-	BottomSpacerHeight float32           // 底部留白高度（打字机模式下让文档末行也能滚动至视口中央）
-	CompactBlankLines  bool              // 折叠 Markdown 块间空分隔行，呈现 Typedown / Typora 般紧凑自然的段落间距
-	ShowLineNumbers    bool              // 是否显示左侧行号槽（显示行号时不压缩空行高度，避免行号基线重叠）
-	GlassEffect        bool              // 是否为浮动菜单与读数胶囊启用液态玻璃材质
-	SubEditor          bool              // 是否为引用/提示/折叠块内部子编辑器（跳过块级卡片替换，保持内嵌文本直接可编辑）
-	InlineOnly         bool              // 仅执行行内词元级即时渲染（用于表格单元格子编辑器，避免把 #/- 误解析为标题/列表）
-	CompactNote        bool              // 批注卡片内统一单编辑器即时渲染（无嵌套子编辑器、标题无下划线、图片永不退回源码）
-	SuppressReveal     bool              // 指针拖拽划选期间抑制所有行与行内标记展开
-	BaseDir            string            // 当前文档所在目录，用于解析相对路径本地图片
-	ThemeSpec          themes.Spec       // 当前主题配色（驱动代码卡片等配色）
-	EditorTheme        *editor.Theme     // 语法着色主题
-	UIState            *InteractiveState // 持久化交互块状态（表格 / 代码块 / Mermaid / Notion 公式浮层）
-	OnModify           func()            // 交互修改 Buffer 后的回调
-	OnCopyText         func(string)      // 点击复制按钮时的回调
-	OnOpenLink         func(string)      // 点击或 Ctrl+点击链接（文档内锚点 / 本地文件 / 外部网址）时的跳转回调
-	OnAssetLoaded      func()            // 远程图片异步下载完成后的 UI 刷新回调
-	OnOpenLightbox     func(src ui.ImageSource, title string, width, height int)
+	FontFamily          string            // 正文排版字体（留空使用默认 ProseFont）
+	BaseFontSize        float32           // 正文基准字号
+	ViewportWidth       float32           // 编辑纸面当前可用像素宽度（用于图片自适应与放大上限）
+	TopSpacerHeight     float32           // 顶部液态玻璃留白高度（滚动后内容自然滑入玻璃之下）
+	BottomSpacerHeight  float32           // 底部留白高度（打字机模式下让文档末行也能滚动至视口中央）
+	CompactBlankLines   bool              // 折叠 Markdown 块间空分隔行，呈现 Typedown / Typora 般紧凑自然的段落间距
+	ShowLineNumbers     bool              // 是否显示左侧行号槽（显示行号时不压缩空行高度，避免行号基线重叠）
+	GlassEffect         bool              // 是否为浮动菜单与读数胶囊启用液态玻璃材质
+	SubEditor           bool              // 是否为引用/提示/折叠块内部子编辑器（跳过块级卡片替换，保持内嵌文本直接可编辑）
+	InlineOnly          bool              // 仅执行行内词元级即时渲染（用于表格单元格子编辑器，避免把 #/- 误解析为标题/列表）
+	CompactNote         bool              // 批注卡片内统一单编辑器即时渲染（无嵌套子编辑器、标题无下划线、图片永不退回源码）
+	SuppressReveal      bool              // 指针拖拽划选期间抑制所有行与行内标记展开
+	BaseDir             string            // 当前文档所在目录，用于解析相对路径本地图片
+	ThemeSpec           themes.Spec       // 当前主题配色（驱动代码卡片等配色）
+	EditorTheme         *editor.Theme     // 语法着色主题
+	UIState             *InteractiveState // 持久化交互块状态（表格 / 代码块 / Mermaid / Notion 公式浮层）
+	OnModify            func()            // 交互修改 Buffer 后的回调
+	OnCopyText          func(string)      // 点击复制按钮时的回调
+	OnOpenLink          func(string)      // 点击或 Ctrl+点击链接（文档内锚点 / 本地文件 / 外部网址）时的跳转回调
+	OnAssetLoaded       func()            // 远程图片异步下载完成后的 UI 刷新回调
+	OnOpenLightbox      func(src ui.ImageSource, title string, width, height int)
+	BottomFooterText    func() string
+	OnClickBottomFooter func()
 
 	// 论文阅读高亮与块级批注（段落高亮 + 数学公式/代码块评价注释，支持一键隐藏）
 	ShowAnnotations    bool                                                      // 是否显示高亮与注释入口（关闭时一键彻底隐藏）
@@ -1120,14 +1122,67 @@ func Compute(st *editor.State, opts Options) Decorations {
 
 	if !opts.InlineOnly && opts.BottomSpacerHeight > 0 && b.LineCount() > 0 {
 		bh := opts.BottomSpacerHeight
-		out.Blocks = append(out.Blocks, editor.Block{
-			Line:   b.LineCount() - 1,
-			Above:  false,
-			Height: bh,
-			Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
-				e.Height(bh)
-			},
-		})
+		footerTextFn := opts.BottomFooterText
+		onFooterClick := opts.OnClickBottomFooter
+		lastLine := b.LineCount() - 1
+		if footerTextFn != nil {
+			const footerH = float32(48)
+			fh := min(footerH, bh)
+			out.Blocks = append(out.Blocks, editor.Block{
+				Line:        lastLine,
+				Above:       false,
+				Height:      fh,
+				Interactive: true,
+				Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
+					e.FillWidth().Height(fh)
+					label := footerTextFn()
+					if label == "" {
+						return
+					}
+					t := c.Theme()
+					e.Children(func() {
+						ui.Column(c).FillWidth().Padding(18, 0, 0, 0).Gap(8).Children(func() {
+							ui.Box(c).FillWidth().Height(1).Background(t.Border.Alpha(0.45)).Shrink(0)
+							ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Children(func() {
+								btn := ui.Row(c.Key("doc-end-stats")).Role(ui.RoleButton).KeepFocus().Shrink(0).
+									Label(i18n.T("点击查看详细字数与段落统计", "Click for detailed word and paragraph stats")).
+									Padding(3, 8).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+								textCol := t.TextMuted.Alpha(0.70)
+								if btn.Hovered() {
+									btn.Background(t.Border.Alpha(0.28))
+									textCol = t.TextMuted
+								}
+								btn.Children(func() {
+									ui.Text(c, label).FontSize(11.5).TextColor(textCol).SingleLine()
+								})
+								if btn.Clicked() && onFooterClick != nil {
+									onFooterClick()
+								}
+							})
+						})
+					})
+				},
+			})
+			if rem := bh - fh; rem > 0 {
+				out.Blocks = append(out.Blocks, editor.Block{
+					Line:   lastLine,
+					Above:  false,
+					Height: rem,
+					Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
+						e.Height(rem)
+					},
+				})
+			}
+		} else {
+			out.Blocks = append(out.Blocks, editor.Block{
+				Line:   lastLine,
+				Above:  false,
+				Height: bh,
+				Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
+					e.Height(bh)
+				},
+			})
+		}
 	}
 
 	return out

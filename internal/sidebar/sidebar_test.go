@@ -756,3 +756,75 @@ func TestLibraryDragDropIntoAndOutOfFolder(t *testing.T) {
 		t.Fatalf("expected drag out to library header to call OnMovePath(%q, %q), got %+v", insideDoc, libRoot, moved)
 	}
 }
+
+func TestSidebarHeaderSettingsButtonAndBadges(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(config.LangZH))
+	defer i18n.Set(string(prevLang))
+
+	st := New()
+	const sbW = float32(244)
+	badgeKind := ""
+	tip := ""
+	settingsOpen := false
+	clicks := 0
+	draft := "a"
+	needFocus := true
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			ui.Box(c).Width(sbW).Height(400).Children(func() {
+				st.View(c, Props{
+					ActiveTab:         config.SidebarOutline,
+					SettingsOpen:      settingsOpen,
+					SettingsBadgeKind: badgeKind,
+					SettingsTooltip:   tip,
+					OnOpenSettings: func() {
+						clicks++
+					},
+				})
+			})
+			in := ui.TextInput(c.Key("sb-set-focus-sentinel"), &draft).FillWidth().Height(32)
+			if needFocus {
+				in.Focus()
+				needFocus = false
+			}
+		})
+	}, int(sbW), 460)
+	tester.Frame()
+
+	btn, ok := tester.AccessByRole(ui.RoleButton, "设置 (Ctrl+,)")
+	if !ok {
+		t.Fatalf("expected sidebar header settings button, texts=%v", tester.Texts())
+	}
+	if btn.Bounds.H <= 0 || btn.Bounds.W <= 0 || btn.Bounds.X+btn.Bounds.W > sbW {
+		t.Fatalf("settings button out of sidebar bounds: %+v (sbW=%v)", btn.Bounds, sbW)
+	}
+	tester.ClickAt(btn.Bounds.X+btn.Bounds.W*0.5, btn.Bounds.Y+btn.Bounds.H*0.5)
+	tester.Frame()
+	if clicks != 1 {
+		t.Fatalf("expected OnOpenSettings click count=1, got %d", clicks)
+	}
+	tester.Type("b")
+	tester.Frame()
+	if draft != "ab" {
+		t.Fatalf("expected KeepFocus on sb-settings-btn to preserve input typing, got draft=%q", draft)
+	}
+
+	badgeKind = "accent"
+	tip = "设置 (Ctrl+,) · 发现新版 v2.0.5"
+	tester.Frame()
+	accentBtn, ok := tester.AccessByRole(ui.RoleButton, tip)
+	if !ok || accentBtn.Bounds.H <= 0 {
+		t.Fatalf("expected settings button with accent update tooltip, ok=%v bounds=%+v", ok, accentBtn.Bounds)
+	}
+
+	badgeKind = "danger"
+	tip = "设置 (Ctrl+,) · 1 个模块降级"
+	settingsOpen = true
+	tester.Frame()
+	dangerBtn, ok := tester.AccessByRole(ui.RoleButton, tip)
+	if !ok || dangerBtn.Bounds.H <= 0 {
+		t.Fatalf("expected settings button with danger health tooltip, ok=%v bounds=%+v", ok, dangerBtn.Bounds)
+	}
+}
