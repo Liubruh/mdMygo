@@ -225,12 +225,15 @@ func blockquoteBlock(
 	}
 
 	// 估算折行后的高度（块组件渲染后 mygo 会自动采用真实测量高度）
-	linePx := baseSize * 1.68
-	estH := float32(14)
+	bqEstLHPx, _ := RoundedLineMetrics(baseSize, 1.68)
+	estH := float32(16)
+	if spec.QuoteBg.A > 0 {
+		estH = 26
+	}
 	for _, it := range items {
 		rc := utf8.RuneCountInString(it.text)
 		wrapped := max(1, (rc+34)/35)
-		estH += float32(wrapped) * linePx
+		estH += float32(wrapped) * bqEstLHPx
 	}
 
 	var localPress htmlBlockPressState
@@ -368,6 +371,7 @@ func blockquoteBlock(
 					if outer.PressedOutside() {
 						uiState.CloseQuoteEditor()
 						editingNow = false
+						c.AnimationFrame()
 					}
 				}
 				outer.Children(func() {
@@ -647,6 +651,7 @@ func githubAlertBlock(
 					if card.PressedOutside() {
 						uiState.CloseAlertEditor()
 						editingNow = false
+						c.AnimationFrame()
 					}
 				}
 				card.Children(func() {

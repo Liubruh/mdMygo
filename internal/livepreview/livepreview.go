@@ -269,7 +269,7 @@ type Options struct {
 	ViewportWidth       float32           // 编辑纸面当前可用像素宽度（用于图片自适应与放大上限）
 	TopSpacerHeight     float32           // 顶部液态玻璃留白高度（滚动后内容自然滑入玻璃之下）
 	BottomSpacerHeight  float32           // 底部留白高度（打字机模式下让文档末行也能滚动至视口中央）
-	CompactBlankLines   bool              // 折叠 Markdown 块间空分隔行，呈现 Typedown / Typora 般紧凑自然的段落间距
+	CompactBlankLines   bool              // 已弃用（仅为配置与调用兼容保留），普通文档空行始终保持标准行高以免行高跳变或与块元素重叠
 	ShowLineNumbers     bool              // 是否显示左侧行号槽（显示行号时不压缩空行高度，避免行号基线重叠）
 	GlassEffect         bool              // 是否为浮动菜单与读数胶囊启用液态玻璃材质
 	SubEditor           bool              // 是否为引用/提示/折叠块内部子编辑器（跳过块级卡片替换，保持内嵌文本直接可编辑）
@@ -567,37 +567,21 @@ func Compute(st *editor.State, opts Options) Decorations {
 
 		activeAlign, hasContainerAlign := activeHTMLAlign(alignStack)
 
-		// 1.5 Markdown 块间空分隔行紧凑折叠（对齐 Typedown / Typora 排版，无损保留原始 .md 空行）
-		// 注意：当开启左侧行号槽时，不可将空行压缩至小于行号字高，否则行号会与上下行严重重叠。
-		if opts.CompactBlankLines && !opts.ShowLineNumbers && trimmed == "" && !carets[i] {
-			prevText := ""
+		// 1.5 批注卡片（CompactNote）内将块间单个空分隔行对齐为 6px（与 RenderMarkdownNoteInteractive 保持像素级一致）；
+		// 普通文档空行始终保持标准行高，避免行高跳变或与块元素重叠。
+		if opts.CompactNote && !opts.ShowLineNumbers && trimmed == "" && !carets[i] {
+			prevTrim := ""
 			if i > 0 {
-				prevText = strings.TrimRight(b.Line(i-1), "\r")
+				prevTrim = strings.TrimSpace(strings.TrimRight(b.Line(i-1), "\r"))
 			}
-			nextText := ""
+			nextTrim := ""
 			if i+1 < b.LineCount() {
-				nextText = strings.TrimRight(b.Line(i+1), "\r")
+				nextTrim = strings.TrimSpace(strings.TrimRight(b.Line(i+1), "\r"))
 			}
-			prevTrim := strings.TrimSpace(prevText)
-			nextTrim := strings.TrimSpace(nextText)
-
-			// 仅折叠块间的单个空分隔行（连续多空行保持适度留白，光标落在该行时自动恢复正常行高）
 			if prevTrim != "" || nextTrim != "" {
-				gapSize := float32(5.5)
-				if opts.CompactNote {
-					gapSize = 6.0
-				} else {
-					switch {
-					case isListItemLine(prevText) && isListItemLine(nextText):
-						// 列表项之间的 Markdown 宽松空行折叠为极紧密间距（与 Typedown 一致）
-						gapSize = 3.0
-					case reHeading.MatchString(prevText) || reHeading.MatchString(nextText):
-						gapSize = 6.5
-					}
-				}
 				out.LineStyles = append(out.LineStyles, editor.LineStyle{
 					Line:       i,
-					Font:       ui.Font{Family: fontFamily, Size: gapSize},
+					Font:       ui.Font{Family: fontFamily, Size: 6.0},
 					LineHeight: 1.0,
 				})
 			}
@@ -1557,10 +1541,6 @@ func headingUnderlineBlock(line int, spec themes.Spec) editor.Block {
 			})
 		},
 	}
-}
-
-func isListItemLine(line string) bool {
-	return reBullet.MatchString(line) || reOrderedList.MatchString(line) || reTask.MatchString(line)
 }
 
 func isTableDelimiter(line string) bool {

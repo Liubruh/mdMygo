@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Liubruh/mdMygo/internal/themes"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -1240,5 +1242,85 @@ func TestImageCenterWidthContinuityAndCrossAvailWDrag(t *testing.T) {
 	tester.Frame()
 	if updated := st.Buffer.Line(0); strings.Contains(updated, `width="300"`) {
 		t.Fatalf("expected centered cross-availW drag to persist enlarged width, got %q", updated)
+	}
+}
+
+func TestBlockquoteFollowingBlankLineNoOverlapAndFullHeight(t *testing.T) {
+	md := "1. `invoke`\n> 参数\n"
+	var spec themes.Spec
+	for _, s := range themes.BuiltinSpecs() {
+		if s.ID == "lapis" {
+			spec = s
+			break
+		}
+	}
+	if spec.QuoteBg.A == 0 {
+		t.Fatalf("expected lapis theme to have QuoteBg")
+	}
+	st := &editor.State{
+		Buffer:     editor.NewBuffer(md),
+		SoftWrap:   true,
+		LineHeight: 1.70,
+	}
+	uiState := NewInteractiveState()
+
+	var bqBounds ui.Rect
+	applyDec := func() {
+		dec := Compute(st, Options{
+			BaseFontSize:      15,
+			ThemeSpec:         spec,
+			CompactBlankLines: true,
+			UIState:           uiState,
+		})
+		for k := range dec.Blocks {
+			if dec.Blocks[k].Line == 1 {
+				orig := dec.Blocks[k].Content
+				dec.Blocks[k].Content = func(c *ui.Context, e ui.Element, b editor.Block) {
+					orig(c, e, b)
+					if r := e.LayoutBounds(); r.W > 0 {
+						bqBounds = r
+					}
+				}
+			}
+		}
+		st.SetReplacements(dec.Replacements)
+		st.SetBlocks(dec.Blocks)
+		st.SetLineStyles(dec.LineStyles)
+	}
+
+	line2Off := st.Buffer.Offset(editor.Pos{Line: 2, Col: 0})
+	for _, tc := range []struct {
+		name     string
+		caretOff int
+	}{
+		{name: "caret_on_line_0", caretOff: 0},
+		{name: "caret_on_blank_line_2", caretOff: line2Off},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bqBounds = ui.Rect{}
+			st.Select(tc.caretOff, tc.caretOff)
+			applyDec()
+			tester := ui.NewTester(func(c *ui.Context) {
+				editor.View(c, st).Fill()
+			}, 900, 480)
+			tester.Frame()
+			tester.Frame()
+			tester.Frame()
+
+			if bqBounds.W <= 0 || bqBounds.H <= 0 {
+				t.Fatalf("expected measured blockquote bounds, got %+v", bqBounds)
+			}
+			listRect, ok0 := st.Rect(0)
+			emptyRect, ok2 := st.Rect(line2Off)
+			if !ok0 || !ok2 {
+				t.Fatalf("expected valid rects for line 0 (%v) and blank line 2 (%v)", ok0, ok2)
+			}
+			if bqBounds.Y+bqBounds.H > emptyRect.Y+0.5 {
+				t.Fatalf("blockquote block %+v overlaps following blank line %+v", bqBounds, emptyRect)
+			}
+			if math.Abs(float64(emptyRect.H-listRect.H)) > 1.0 {
+				t.Fatalf("expected blank line height (%.2f) to match normal line height (%.2f)", emptyRect.H, listRect.H)
+			}
+		})
 	}
 }

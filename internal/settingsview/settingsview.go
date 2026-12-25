@@ -964,14 +964,6 @@ func (s *State) renderEditor(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 		}
 	})
 
-	compactBlanks := cfg.CompactBlankLines
-	settingRow(c, l.T("紧凑空行排版（对齐 Typedown / Typora）", "Compact Blank Lines (Typora Style)"), l.T("将 Markdown 块间的空分隔行折叠为自然段落间距，不修改原始 .md 文件（开启行号槽时自动保持标准行高以防重叠）", "Collapse single blank separator lines between blocks without altering .md source (auto-disabled when line numbers are on)"), fs, func() {
-		if ui.Switch(c.Key("sv-sw-compact-blanks"), &compactBlanks).Changed() {
-			v := compactBlanks
-			updateCfg(p, func(x *config.Config) { x.CompactBlankLines = v })
-		}
-	})
-
 	zen := cfg.ZenMode
 	settingRow(c, l.T("禅模式 / 专注无界纸面 (F11 / Ctrl+Shift+Z)", "Zen Mode (F11 / Ctrl+Shift+Z)"), l.T("收起侧边栏、底栏与外围画布边距，呈现纯粹无边界 Typora 白纸写作体验", "Hide sidebar, status bar, and outer canvas margins for distraction-free writing"), fs, func() {
 		if ui.Switch(c.Key("sv-sw-zen"), &zen).Changed() {

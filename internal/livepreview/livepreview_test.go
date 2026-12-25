@@ -429,7 +429,7 @@ func TestTokenLevelInlineRevealOnlyTouchesActiveToken(t *testing.T) {
 	}
 }
 
-func TestCompactBlankLinesMatchesTypedownSpacing(t *testing.T) {
+func TestBlankLinesKeepStandardHeight(t *testing.T) {
 	md := strings.Join([]string{
 		"## 程序 2：特征提取",
 		"",
@@ -440,55 +440,46 @@ func TestCompactBlankLinesMatchesTypedownSpacing(t *testing.T) {
 		"1. 频域特征",
 		"",
 		"2. 局部 PAC",
+		"",
+		"> 引用内容",
+		"",
+		"后续段落",
 	}, "\n")
 
+	blankLines := []int{1, 3, 5, 7, 9, 11}
 	st := &editor.State{Buffer: editor.NewBuffer(md)}
-	st.Select(0, 0) // 光标位于第 0 行
 
-	dec := Compute(st, Options{
-		BaseFontSize:      15,
-		CompactBlankLines: true,
-	})
-
-	stylesByLine := map[int]editor.LineStyle{}
-	for _, ls := range dec.LineStyles {
-		stylesByLine[ls.Line] = ls
-	}
-
-	// 行 1（标题后空行）、行 3（列表项间空行）、行 7（有序列表项间空行）均应折叠为紧凑行距
-	if ls, ok := stylesByLine[1]; !ok || ls.Font.Size > 7 {
-		t.Fatalf("expected compact blank line after heading (line 1), got %+v", ls)
-	}
-	if ls, ok := stylesByLine[3]; !ok || ls.Font.Size > 4 {
-		t.Fatalf("expected tight blank line between list items (line 3), got %+v", ls)
-	}
-	if ls, ok := stylesByLine[7]; !ok || ls.Font.Size > 4 {
-		t.Fatalf("expected tight blank line between ordered list items (line 7), got %+v", ls)
-	}
-
-	// 当光标落到空行 3 上时，不再压缩该空行，保证输入体验自然
-	off3 := st.Buffer.Offset(editor.Pos{Line: 3, Col: 0})
-	st.Select(off3, off3)
-	decActive := Compute(st, Options{
-		BaseFontSize:      15,
-		CompactBlankLines: true,
-	})
-	for _, ls := range decActive.LineStyles {
-		if ls.Line == 3 {
-			t.Fatalf("expected active blank line 3 with caret not to be compacted, got %+v", ls)
+	// 即使显式传入 CompactBlankLines: true，且无论光标在首行还是空行内，普通文档空行都不得被注入缩小行高的 LineStyle
+	for _, caretOff := range []int{0, st.Buffer.Offset(editor.Pos{Line: 3, Col: 0}), st.Buffer.Offset(editor.Pos{Line: 11, Col: 0})} {
+		st.Select(caretOff, caretOff)
+		dec := Compute(st, Options{
+			BaseFontSize:      15,
+			CompactBlankLines: true,
+		})
+		for _, ls := range dec.LineStyles {
+			for _, bl := range blankLines {
+				if ls.Line == bl {
+					t.Fatalf("expected blank line %d not to receive shrunken LineStyle (caretOff=%d), got %+v", bl, caretOff, ls)
+				}
+			}
 		}
 	}
 
-	// 当开启左侧行号槽时，不得压缩空行高度（防止行号基线重叠与错位）
+	// CompactNote 模式下仍须将非光标所在的单空行折叠为 6px，以与批注阅读态保持高度对齐
 	st.Select(0, 0)
-	decWithLineNums := Compute(st, Options{
-		BaseFontSize:      15,
-		CompactBlankLines: true,
-		ShowLineNumbers:   true,
+	decNote := Compute(st, Options{
+		BaseFontSize:      13,
+		CompactBlankLines: false,
+		CompactNote:       true,
 	})
-	for _, ls := range decWithLineNums.LineStyles {
-		if ls.Line == 1 || ls.Line == 3 || ls.Line == 5 || ls.Line == 7 {
-			t.Fatalf("expected blank line %d not to be shrunk when ShowLineNumbers is true, got %+v", ls.Line, ls)
+	noteStyles := map[int]editor.LineStyle{}
+	for _, ls := range decNote.LineStyles {
+		noteStyles[ls.Line] = ls
+	}
+	for _, bl := range blankLines {
+		ls, ok := noteStyles[bl]
+		if !ok || ls.Font.Size != 6.0 || ls.LineHeight != 1.0 {
+			t.Fatalf("expected CompactNote blank line %d to keep 6px alignment (CompactBlankLines=false), got %+v (ok=%v)", bl, ls, ok)
 		}
 	}
 }

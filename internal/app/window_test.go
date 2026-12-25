@@ -3,6 +3,7 @@ package app
 import (
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2185,4 +2186,72 @@ func TestTyporaMinimalStatusBarAndDocEndStats(t *testing.T) {
 		t.Fatalf("expected settings button to open TabHealth when module degraded, open=%v tab=%v", ctrl.Settings.Open, ctrl.Settings.ActiveTab)
 	}
 	ctrl.Settings.Close()
+}
+
+func TestClickOutOfQuoteEditorOntoFollowingLineReleasesSuppressReveal(t *testing.T) {
+	src := "1. `invoke`\n> 参数\n\n`tail`\n"
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewWindowController(docstore.New(src, "quote-release.md"), store, safeguard.New())
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+
+	tab := ctrl.activeTab()
+	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil || tab.LiveUI == nil {
+		t.Fatalf("expected active editor tab with LiveUI")
+	}
+	buf := tab.Editor.Buffer
+	line2Off := buf.Offset(editor.Pos{Line: 2, Col: 0})
+	tailOpen := strings.Index(src, "`tail`")
+	tailClose := tailOpen + len("`tail`") - 1
+	tailInner := tailOpen + 2
+
+	// 1. 打开引用块原地编辑器后点击其下方空行：释放鼠标后不应遗留 pointerSelecting 或 SuppressReveal 缓存态
+	tab.LiveUI.OpenQuoteEditor(1, "参数", 0)
+	tester.Frame()
+
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0})
+	tab.Editor.Select(line2Off, line2Off)
+	tester.Frame()
+	if tab.LiveUI.QuoteLine != -1 {
+		t.Fatalf("expected QuoteEditor closed on PointerDown outside, got QuoteLine=%d", tab.LiveUI.QuoteLine)
+	}
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerUp, Button: 0})
+	tester.Frame()
+
+	if tab.pointerSelecting {
+		t.Fatalf("expected pointerSelecting cleared after PointerUp")
+	}
+	if tab.lastDecSuppressReveal {
+		t.Fatalf("expected lastDecSuppressReveal cleared after PointerUp")
+	}
+	listRect, ok0 := tab.Editor.Rect(0)
+	emptyRect, ok2 := tab.Editor.Rect(line2Off)
+	if !ok0 || !ok2 {
+		t.Fatalf("expected valid rects for line 0 (%v) and blank line 2 (%v)", ok0, ok2)
+	}
+	if math.Abs(float64(emptyRect.H-listRect.H)) > 1.0 {
+		t.Fatalf("expected blank line 2 height (%.2f) to match normal line 0 height (%.2f)", emptyRect.H, listRect.H)
+	}
+
+	// 2. 再次打开引用块编辑器并点击第 3 行行内代码 `tail`：松手后反引号必须正常展开（验证 revealReleased 修复缓存污染）
+	tab.LiveUI.OpenQuoteEditor(1, "参数", 0)
+	tester.Frame()
+
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0})
+	tab.Editor.Select(tailInner, tailInner)
+	tester.Frame()
+	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerUp, Button: 0})
+	tester.Frame()
+
+	if tab.lastDecSuppressReveal {
+		t.Fatalf("expected lastDecSuppressReveal cleared after PointerUp on inline code")
+	}
+	for _, r := range tab.Editor.Replacements() {
+		if (r.Start == tailOpen && r.End == tailOpen+1) || (r.Start == tailClose && r.End == tailClose+1) {
+			t.Fatalf("expected backticks around `tail` revealed after PointerUp, found hidden replacement %+v", r)
+		}
+	}
 }

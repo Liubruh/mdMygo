@@ -98,6 +98,7 @@ type EditorTab struct {
 	lastDecUIRev           uint64
 	lastDecEnabled         bool
 	lastDecCompactBlanks   bool
+	lastDecSuppressReveal  bool
 	lastDecShowLineNumbers bool
 	lastDecGlassEffect     bool
 	lastDecTopSpacer       float32
@@ -3180,6 +3181,7 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 			}
 			tab.lastDecEnabled = false
 			tab.lastDecComplex = false
+			tab.lastDecSuppressReveal = false
 			tab.lastDecTopSpacer = topSpacer
 			tab.lastDecVer = ver
 			tab.lastDecPath = docPath
@@ -3235,7 +3237,8 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 			bottomSpacer != tab.lastDecBottomSpacer ||
 			viewportW != tab.lastDecViewportW))
 	caretChanged := liveActive && caretKey != tab.lastDecCaretKey
-	needUpdate := nonCaretChange || (caretChanged && !tab.pointerSelecting)
+	revealReleased := liveActive && tab.lastDecSuppressReveal && !tab.pointerSelecting
+	needUpdate := nonCaretChange || ((caretChanged || revealReleased) && !tab.pointerSelecting)
 
 	if needUpdate {
 		if liveActive {
@@ -3318,6 +3321,7 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 		tab.lastDecEnabled = liveActive
 		tab.lastDecComplex = tab.complexMounted
 		tab.lastDecCompactBlanks = cfg.CompactBlankLines
+		tab.lastDecSuppressReveal = liveActive && tab.pointerSelecting
 		tab.lastDecShowLineNumbers = cfg.ShowLineNumbers
 		tab.lastDecGlassEffect = cfg.GlassEffect
 		tab.lastDecShowAnnotations = cfg.ShowAnnotations
@@ -3642,6 +3646,7 @@ func (w *WindowController) replaceTabContent(tab *EditorTab, text, fileNameOrPat
 	tab.complexMounted = !isLargeDocBuffer(tab.Editor.Buffer)
 	tab.phaseTwoPending = false
 	tab.lastDecComplex = false
+	tab.lastDecSuppressReveal = false
 	tab.lastDecVer = 0
 	tab.lastDecPath = ""
 	tab.Notes = nil

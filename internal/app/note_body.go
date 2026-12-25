@@ -464,18 +464,17 @@ func (w *WindowController) renderNoteBody(c *ui.Context, v noteBodyView, fs floa
 
 	applyNoteDec := func() {
 		dec := livepreview.Compute(ed, livepreview.Options{
-			FontFamily:        fontFamily,
-			BaseFontSize:      noteFS,
-			CompactBlankLines: true,
-			CompactNote:       true,
-			BaseDir:           v.BaseDir,
-			ThemeSpec:         v.Opts.ThemeSpec,
-			EditorTheme:       noteTheme,
-			UIState:           uiState,
-			OnModify:          v.Changed,
-			OnOpenLink:        v.Opts.OnOpenLink,
-			OnAssetLoaded:     v.Opts.OnAssetLoaded,
-			OnOpenLightbox:    w.openImageLightbox,
+			FontFamily:     fontFamily,
+			BaseFontSize:   noteFS,
+			CompactNote:    true,
+			BaseDir:        v.BaseDir,
+			ThemeSpec:      v.Opts.ThemeSpec,
+			EditorTheme:    noteTheme,
+			UIState:        uiState,
+			OnModify:       v.Changed,
+			OnOpenLink:     v.Opts.OnOpenLink,
+			OnAssetLoaded:  v.Opts.OnAssetLoaded,
+			OnOpenLightbox: w.openImageLightbox,
 		})
 		ed.SetReplacements(dec.Replacements)
 		ed.SetBlocks(dec.Blocks)

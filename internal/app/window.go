@@ -2920,16 +2920,6 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Run:      func() bool { w.OpenSettingsJSON(); return false },
 		},
 		{
-			ID: "compact-blanks", Category: i18n.T("配置", "Settings"), Title: i18n.T("紧凑空行排版（对齐 Typedown / Typora）", "Compact Blank Lines (Typora Style)"),
-			Desc:      i18n.T("折叠 Markdown 块间空分隔行间距，无损保留源文件空行", "Collapse single blank separator lines without editing .md source"),
-			Keywords:  "compact blank line spacing typedown typora 空行 间距 紧凑",
-			ValueText: onOff(cfg.CompactBlankLines),
-			Run: func() bool {
-				w.updateConfig(func(c *config.Config) { c.CompactBlankLines = !c.CompactBlankLines })
-				return false
-			},
-		},
-		{
 			ID: "reset-config", Category: i18n.T("配置", "Settings"), Title: i18n.T("恢复全部默认配置", "Reset All Settings to Defaults"),
 			Keywords: "reset default 重置 默认",
 			Run: func() bool {
