@@ -199,6 +199,14 @@ func (r *Registry) BuildMenu() *mygo.Menu {
 				},
 				mygo.Separator(),
 				{
+					Label:       i18n.T("AI 助手…", "AI Assistant…"),
+					Accelerator: "CmdOrCtrl+J",
+					Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+						dispatch(win, func(c *WindowController) { c.OpenAIInline("") })
+					},
+				},
+				mygo.Separator(),
+				{
 					Label:       i18n.T("为选区/段落添加高亮与批注", "Highlight & Annotate Selection"),
 					Accelerator: "CmdOrCtrl+Alt+M",
 					Click: func(_ *mygo.MenuItem, win *mygo.Window) {

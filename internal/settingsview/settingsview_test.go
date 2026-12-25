@@ -9,6 +9,7 @@ import (
 
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/fonts"
+	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
 	"github.com/Liubruh/mdMygo/internal/updater"
 
@@ -429,5 +430,138 @@ func TestSettingsModalAnimationsAndNavTransitions(t *testing.T) {
 	tester.Frame()
 	if st.Open {
 		t.Fatalf("expected settings modal closed")
+	}
+}
+
+func TestSettingsViewAITabPresetsModelChipsAndTestCallback(t *testing.T) {
+	prev := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prev))
+
+	st := New()
+	st.OpenTab(TabAI)
+	cfg := config.Default()
+	testCalled := 0
+	models := []string{"qwen2.5-7b-instruct", "deepseek-r1-distill"}
+
+	view := func(c *ui.Context) {
+		st.View(c, Props{
+			Config:             cfg,
+			SettingsPath:       "/tmp/settings.json",
+			AIStatusMessage:    "已连接，发现 2 个模型",
+			AIStatusOK:         true,
+			AIDiscoveredModels: models,
+			OnUpdateConfig: func(fn func(*config.Config)) {
+				fn(&cfg)
+				cfg.Normalize()
+			},
+			OnTestAIConnection: func() {
+				testCalled++
+			},
+		})
+	}
+
+	tester := ui.NewTester(view, 1100, 780)
+	tester.Frame()
+
+	if !tester.HasText("AI 助手与模型接口") || !tester.HasText("LM Studio (本地)") || !tester.HasText("自定义接口") || !tester.HasText("DeepSeek") {
+		t.Fatalf("expected AI tab controls to render, texts=%v", tester.Texts())
+	}
+
+	if err := tester.Click("DeepSeek"); err != nil {
+		t.Fatalf("click DeepSeek preset failed: %v", err)
+	}
+	tester.Frame()
+	if cfg.AI.Provider != config.AIProviderDeepSeek || cfg.AI.BaseURL != "https://api.deepseek.com/v1" || cfg.AI.Model != "deepseek-chat" {
+		t.Fatalf("unexpected DeepSeek preset config: %+v", cfg.AI)
+	}
+
+	if err := tester.Click("LM Studio (本地)"); err != nil {
+		t.Fatalf("click LM Studio preset failed: %v", err)
+	}
+	tester.Frame()
+	if cfg.AI.Provider != config.AIProviderLMStudio || cfg.AI.BaseURL != "http://127.0.0.1:1234/v1" {
+		t.Fatalf("unexpected LM Studio preset config: %+v", cfg.AI)
+	}
+
+	if err := tester.Click("自定义接口"); err != nil {
+		t.Fatalf("click Custom preset failed: %v", err)
+	}
+	tester.Frame()
+	if cfg.AI.Provider != config.AIProviderCustom || cfg.AI.BaseURL != "http://127.0.0.1:1234/v1" {
+		t.Fatalf("expected Custom preset to preserve BaseURL, got %+v", cfg.AI)
+	}
+
+	// Switching between different preset origins must clear APIKey to avoid cross-provider disclosure.
+	if err := tester.Click("OpenAI"); err != nil {
+		t.Fatalf("click OpenAI preset failed: %v", err)
+	}
+	tester.Frame()
+	cfg.AI.APIKey = "sk-openai-secret"
+	st.aiDraftAPIKey = "sk-openai-secret"
+	st.aiLastSeenAPIKey = "sk-openai-secret"
+	if err := tester.Click("DeepSeek"); err != nil {
+		t.Fatalf("click DeepSeek preset after OpenAI failed: %v", err)
+	}
+	tester.Frame()
+	if cfg.AI.APIKey != "" || st.aiDraftAPIKey != "" {
+		t.Fatalf("expected APIKey cleared on cross-origin preset switch, cfg=%q draft=%q", cfg.AI.APIKey, st.aiDraftAPIKey)
+	}
+
+	if err := tester.Click("测试连接并拉取模型"); err != nil {
+		t.Fatalf("click test connection failed: %v", err)
+	}
+	tester.Frame()
+	if testCalled != 1 {
+		t.Fatalf("expected OnTestAIConnection called once, got %d", testCalled)
+	}
+
+	if err := tester.Click("qwen2.5-7b-instruct"); err != nil {
+		t.Fatalf("click model chip failed: %v", err)
+	}
+	tester.Frame()
+	if cfg.AI.Model != "qwen2.5-7b-instruct" {
+		t.Fatalf("expected selected model chip to update cfg.AI.Model, got %q", cfg.AI.Model)
+	}
+
+	// Typing trailing space in SystemPrompt and clearing BaseURL must not snap back mid-edit.
+	// Use a taller tester so sv-ai-sysprompt is guaranteed visible without scrolling.
+	tallTester := ui.NewTester(view, 1100, 1200)
+	tallTester.Frame()
+	if info, ok := tallTester.Access("例如：保持学术严谨语气，保留英文专业缩写"); ok {
+		tallTester.ClickAt(info.Bounds.X+10, info.Bounds.Y+info.Bounds.H*0.5)
+	} else {
+		var inputs []ui.AccessInfo
+		for _, a := range tallTester.AccessAll() {
+			if a.Role == ui.RoleTextField {
+				inputs = append(inputs, a)
+			}
+		}
+		if len(inputs) == 0 {
+			t.Fatalf("expected AI text inputs in accessibility tree")
+		}
+		last := inputs[len(inputs)-1]
+		tallTester.ClickAt(last.Bounds.X+10, last.Bounds.Y+last.Bounds.H*0.5)
+	}
+	tallTester.Frame()
+	tallTester.Type("keep academic ")
+	tallTester.Frame()
+	if st.aiDraftSysPrompt != "keep academic " {
+		t.Fatalf("expected trailing space preserved in aiDraftSysPrompt, got %q (cfg=%q)", st.aiDraftSysPrompt, cfg.AI.SystemPrompt)
+	}
+	if cfg.AI.SystemPrompt != "keep academic" {
+		t.Fatalf("expected normalized config to trim trailing space, got %q", cfg.AI.SystemPrompt)
+	}
+
+	st.aiDraftBaseURL = ""
+	tmp := cfg
+	tmp.AI.Provider = config.AIProviderLMStudio
+	cfg = tmp
+	cfg.AI.BaseURL = ""
+	cfg.Normalize()
+	st.aiLastSeenBaseURL = cfg.AI.BaseURL
+	tallTester.Frame()
+	if st.aiDraftBaseURL != "" {
+		t.Fatalf("expected cleared aiDraftBaseURL not to snap back mid-edit, got %q", st.aiDraftBaseURL)
 	}
 }

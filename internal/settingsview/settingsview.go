@@ -8,6 +8,7 @@ package settingsview
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 
 	"github.com/Liubruh/mdMygo/internal/assets"
@@ -32,6 +33,7 @@ const (
 	TabAppearance Tab = iota
 	TabTypography
 	TabEditor
+	TabAI
 	TabPlugins
 	TabSystem
 	TabHealth
@@ -39,13 +41,23 @@ const (
 
 // State 保存可视化设置画面的打开状态与临时筛选词。
 type State struct {
-	Open          bool
-	ActiveTab     Tab
-	FontSearch    string
-	FallbackInput string       // 手动输入追加的回退字体族名称
-	FontTarget    int          // 0=正文字体, 1=UI界面字体
-	HoveredFont   string       // 字体列表中当前鼠标悬停的字体族（用于实时预览样例）
-	FontList      ui.ListState // 虚拟滚动字体列表状态（避免 500+ 字体一次性建节点掉帧）
+	Open              bool
+	ActiveTab         Tab
+	FontSearch        string
+	FallbackInput     string       // 手动输入追加的回退字体族名称
+	FontTarget        int          // 0=正文字体, 1=UI界面字体
+	HoveredFont       string       // 字体列表中当前鼠标悬停的字体族（用于实时预览样例）
+	FontList          ui.ListState // 虚拟滚动字体列表状态（避免 500+ 字体一次性建节点掉帧）
+	aiShowAPIKey      bool
+	aiDraftInit       bool
+	aiDraftBaseURL    string
+	aiDraftAPIKey     string
+	aiDraftModel      string
+	aiDraftSysPrompt  string
+	aiLastSeenBaseURL string
+	aiLastSeenAPIKey  string
+	aiLastSeenModel   string
+	aiLastSeenSys     string
 
 	lastTab Tab
 	tabDir  float32
@@ -85,6 +97,10 @@ type Props struct {
 	ContextMenuInstalled bool
 	Health               []safeguard.ModuleHealth
 	UpdateSnapshot       updater.Snapshot
+	AITesting            bool
+	AIStatusMessage      string
+	AIStatusOK           bool
+	AIDiscoveredModels   []string
 
 	OnUpdateConfig          func(func(*config.Config))
 	OnUpdateConfigLive      func(func(*config.Config)) // 高频变更（滑块拖动）：仅改内存，防抖落盘
@@ -112,6 +128,7 @@ type Props struct {
 	OnTogglePlugin          func(id string, enabled bool)
 	OnRunPluginCommand      func(pluginID, cmdID, title string)
 	OnSetPluginSetting      func(pluginID, key, value string)
+	OnTestAIConnection      func()
 	OnRequestUI             func()
 }
 
@@ -192,6 +209,7 @@ func (s *State) View(c *ui.Context, p Props) {
 					{TabAppearance, l.T("外观与主题", "Appearance")},
 					{TabTypography, l.T("字体与排版", "Typography")},
 					{TabEditor, l.T("编辑器与功能", "Editor & Features")},
+					{TabAI, l.T("AI 助手", "AI Assistant")},
 					{TabPlugins, l.T("插件扩展", "Plugins")},
 					{TabSystem, l.T("系统与文件", "System & Files")},
 					{TabHealth, l.T("模块健康", "Module Health")},
@@ -259,6 +277,8 @@ func (s *State) View(c *ui.Context, p Props) {
 								s.renderTypography(c, p, l, uiSize)
 							case TabEditor:
 								s.renderEditor(c, p, l, uiSize)
+							case TabAI:
+								s.renderAI(c, p, l, uiSize)
 							case TabPlugins:
 								s.renderPlugins(c, p, l, uiSize)
 							case TabSystem:
@@ -1059,6 +1079,247 @@ func (s *State) renderEditor(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 			updateCfg(p, func(x *config.Config) { x.PDFClickShowNote = v })
 		}
 	})
+}
+
+func (s *State) renderAI(c *ui.Context, p Props, l i18n.Lang, fs float32) {
+	t := c.Theme()
+	cfg := p.Config
+	sectionTitle(c, l.T("AI 助手与模型接口", "AI Assistant & Endpoints"), l.T("纯 Go 原生 SSE 流式请求，支持自定义 OpenAI 兼容接口与本地 LM Studio（免 Key）", "Pure-Go native SSE streaming supporting custom OpenAI-compatible endpoints and local LM Studio (no API key required)"), fs)
+
+	aiEnabled := cfg.AI.Enabled
+	settingRow(c, l.T("启用内联 AI 助手", "Enable Inline AI Assistant"), l.T("开启后在划选悬浮条显示 AI 星芒按钮，并启用 Ctrl+J / 斜杠命令 / 命令面板入口（默认关闭以保持主界面极简）", "Show the AI sparkle button in the selection bar and enable Ctrl+J / slash menu / Command Palette (off by default)"), fs, func() {
+		if ui.Switch(c.Key("sv-ai-enabled"), &aiEnabled).Changed() {
+			v := aiEnabled
+			updateCfg(p, func(x *config.Config) { x.AI.Enabled = v })
+		}
+	})
+
+	selectPreset := func(preset config.AIProviderPreset, defaultURL, defaultModel string) {
+		updateCfg(p, func(x *config.Config) {
+			prevURL := x.AI.BaseURL
+			x.AI.Provider = preset
+			if defaultURL != "" {
+				if !sameURLOrigin(prevURL, defaultURL) {
+					x.AI.APIKey = ""
+				}
+				x.AI.BaseURL = defaultURL
+			}
+			if defaultModel != "" && strings.TrimSpace(x.AI.Model) == "" {
+				x.AI.Model = defaultModel
+			}
+		})
+		s.aiDraftInit = false
+	}
+	settingRow(c, l.T("模型接口预设", "Provider Preset"), l.T("可一键填入本地 LM Studio、OpenAI 或 DeepSeek，也可选择自定义地址", "Quickly fill local LM Studio, OpenAI, or DeepSeek defaults, or choose a custom endpoint"), fs, func() {
+		segmentedButtons(c, "sv-ai-provider", fs-0.5, []segOption{
+			{
+				label:  l.T("LM Studio (本地)", "LM Studio"),
+				active: cfg.AI.Provider == config.AIProviderLMStudio,
+				onClick: func() {
+					selectPreset(config.AIProviderLMStudio, "http://127.0.0.1:1234/v1", "")
+				},
+			},
+			{
+				label:  l.T("自定义接口", "Custom"),
+				active: cfg.AI.Provider == config.AIProviderCustom,
+				onClick: func() {
+					selectPreset(config.AIProviderCustom, "", "")
+				},
+			},
+			{
+				label:  "OpenAI",
+				active: cfg.AI.Provider == config.AIProviderOpenAI,
+				onClick: func() {
+					selectPreset(config.AIProviderOpenAI, "https://api.openai.com/v1", "gpt-4o-mini")
+				},
+			},
+			{
+				label:  "DeepSeek",
+				active: cfg.AI.Provider == config.AIProviderDeepSeek,
+				onClick: func() {
+					selectPreset(config.AIProviderDeepSeek, "https://api.deepseek.com/v1", "deepseek-chat")
+				},
+			},
+		})
+	})
+
+	syncAIDraft := func(draft, lastSeen *string, cur string) {
+		if !s.aiDraftInit || cur != *lastSeen {
+			*draft = cur
+			*lastSeen = cur
+		}
+	}
+	syncAIDraft(&s.aiDraftBaseURL, &s.aiLastSeenBaseURL, cfg.AI.BaseURL)
+	syncAIDraft(&s.aiDraftAPIKey, &s.aiLastSeenAPIKey, cfg.AI.APIKey)
+	syncAIDraft(&s.aiDraftModel, &s.aiLastSeenModel, cfg.AI.Model)
+	syncAIDraft(&s.aiDraftSysPrompt, &s.aiLastSeenSys, cfg.AI.SystemPrompt)
+	s.aiDraftInit = true
+
+	ui.Column(c.Key("sv-ai-conn-card")).FillWidth().Padding(14).Gap(10).
+		Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
+		ui.Text(c, l.T("接口连接", "Endpoint Connection")).FontSize(fs + 0.5).Bold().TextColor(t.Text)
+
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Width(178).Shrink(0).Gap(1).Children(func() {
+				ui.Text(c, l.T("API 接口地址", "Base URL")).FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9))
+				ui.Text(c, l.T("自动补全 /v1 或剥离 /chat/completions", "Auto-normalizes /v1 & full paths")).FontSize(fs - 1.8).TextColor(t.TextMuted)
+			})
+			if ui.TextInput(c.Key("sv-ai-baseurl"), &s.aiDraftBaseURL).
+				Placeholder("http://127.0.0.1:1234/v1").FontSize(fs - 0.5).Radius(8).Grow(1).Changed() {
+				next := s.aiDraftBaseURL
+				tmp := cfg
+				tmp.AI.BaseURL = next
+				tmp.Normalize()
+				s.aiLastSeenBaseURL = tmp.AI.BaseURL
+				updateCfgLive(p, func(x *config.Config) { x.AI.BaseURL = next })
+			}
+		})
+
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Width(178).Shrink(0).Gap(1).Children(func() {
+				ui.Text(c, "API Key").FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9))
+				ui.Text(c, l.T("支持 ${ENV_VAR}；LM Studio 可留空", "Supports ${ENV_VAR}; optional locally")).FontSize(fs - 1.8).TextColor(t.TextMuted)
+			})
+			keyIn := ui.TextInput(c.Key("sv-ai-apikey"), &s.aiDraftAPIKey).
+				Placeholder(l.T("sk-... 或留空（本地 LM Studio）", "sk-... or empty (local LM Studio)")).
+				FontSize(fs - 0.5).Radius(8).Grow(1)
+			if !s.aiShowAPIKey {
+				keyIn.Password()
+			}
+			if keyIn.Changed() {
+				next := s.aiDraftAPIKey
+				s.aiLastSeenAPIKey = strings.TrimSpace(next)
+				updateCfgLive(p, func(x *config.Config) { x.AI.APIKey = next })
+			}
+			eyeIcon := icons.Eye
+			eyeTip := l.T("显示 API Key", "Show API Key")
+			if s.aiShowAPIKey {
+				eyeIcon = icons.EyeOff
+				eyeTip = l.T("隐藏 API Key", "Hide API Key")
+			}
+			eyeBtn := ui.Box(c.Key("sv-ai-key-eye")).Role(ui.RoleButton).KeepFocus().Shrink(0).
+				Label(eyeTip).Tooltip(eyeTip).Size(30, 30).Radius(8).Center().
+				Border(1, t.Border).Background(t.Background).Cursor(ui.CursorPointer)
+			if eyeBtn.Hovered() {
+				eyeBtn.Background(t.Border.Alpha(0.28))
+			}
+			eyeBtn.Children(func() {
+				ui.Icon(c, eyeIcon).FontSize(fs + 0.5).TextColor(t.TextMuted)
+			})
+			if eyeBtn.Clicked() {
+				s.aiShowAPIKey = !s.aiShowAPIKey
+			}
+		})
+
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Width(178).Shrink(0).Gap(1).Children(func() {
+				ui.Text(c, l.T("模型名称 (Model)", "Model")).FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9))
+				ui.Text(c, l.T("LM Studio 留空自动用首个模型", "Blank auto-picks loaded local model")).FontSize(fs - 1.8).TextColor(t.TextMuted)
+			})
+			if ui.TextInput(c.Key("sv-ai-model"), &s.aiDraftModel).
+				Placeholder(l.T("例如 gpt-4o-mini / deepseek-chat / 留空自动", "e.g. gpt-4o-mini / deepseek-chat / auto")).
+				FontSize(fs - 0.5).Radius(8).Grow(1).Changed() {
+				next := s.aiDraftModel
+				s.aiLastSeenModel = strings.TrimSpace(next)
+				updateCfgLive(p, func(x *config.Config) { x.AI.Model = next })
+			}
+		})
+
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
+			btnLabel := l.T("测试连接并拉取模型", "Test & Fetch Models")
+			if p.AITesting {
+				btnLabel = l.T("测试中…", "Testing…")
+			}
+			testBtn := ui.PrimaryButton(c.Key("sv-ai-test"), btnLabel).Shrink(0).FontSize(fs-0.5).Padding(5, 13).Radius(8)
+			if testBtn.Clicked() && !p.AITesting && p.OnTestAIConnection != nil {
+				p.OnTestAIConnection()
+			}
+			if strings.TrimSpace(p.AIStatusMessage) != "" {
+				statusCol := t.Danger
+				if p.AIStatusOK {
+					statusCol = t.Success
+				}
+				ui.Text(c, p.AIStatusMessage).FontSize(fs - 0.8).TextColor(statusCol).Grow(1).MinWidth(0)
+			}
+		})
+
+		if len(p.AIDiscoveredModels) > 0 {
+			ui.Column(c.Key("sv-ai-models-list")).FillWidth().Gap(6).Padding(6, 0, 0, 0).
+				BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.55)).Children(func() {
+				ui.Text(c, l.T("点击下方模型一键填入：", "Click a discovered model to select:")).FontSize(fs - 1.2).TextColor(t.TextMuted)
+				ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+					for i, mid := range p.AIDiscoveredModels {
+						modelID := mid
+						active := strings.TrimSpace(cfg.AI.Model) == modelID
+						chip := ui.Button(c.Key(fmt.Sprintf("sv-ai-mdl-chip-%d", i)), modelID).Shrink(0).
+							FontSize(fs-1.2).Padding(3, 10).Radius(999).Cursor(ui.CursorPointer)
+						if active {
+							chip.Background(t.Accent).TextColor(t.AccentText).Border(1, t.Accent)
+						} else {
+							chip.Background(t.Background).TextColor(t.Text).Border(1, t.Border)
+						}
+						if chip.Clicked() {
+							updateCfg(p, func(x *config.Config) { x.AI.Model = modelID })
+						}
+					}
+				})
+			})
+		}
+	})
+
+	ui.Column(c.Key("sv-ai-params-card")).FillWidth().Padding(14).Gap(10).
+		Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
+		ui.Text(c, l.T("生成参数", "Generation Parameters")).FontSize(fs + 0.5).Bold().TextColor(t.Text)
+
+		tempVal := float64(cfg.AI.Temperature)
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, l.T("采样温度", "Temperature")).FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9)).Width(178).Shrink(0)
+			if ui.Slider(c.Key("sv-ai-temp"), &tempVal, 0.0, 1.5).Grow(1).Changed() {
+				tv := float32(math.Round(tempVal*10) / 10)
+				updateCfgLive(p, func(x *config.Config) { x.AI.Temperature = tv })
+			}
+			ui.Text(c, fmt.Sprintf("%.1f", cfg.AI.Temperature)).FontSize(fs - 0.5).Bold().TextColor(t.Accent).Width(42).Shrink(0).TextAlign(ui.End)
+		})
+
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, l.T("请求超时时间", "Request Timeout")).FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9)).Width(178).Shrink(0)
+			segmentedButtons(c, "sv-ai-timeout", fs-0.5, []segOption{
+				{label: "60s", active: cfg.AI.TimeoutSeconds == 60, onClick: func() { updateCfg(p, func(x *config.Config) { x.AI.TimeoutSeconds = 60 }) }},
+				{label: "120s", active: cfg.AI.TimeoutSeconds == 120 || cfg.AI.TimeoutSeconds == 0, onClick: func() { updateCfg(p, func(x *config.Config) { x.AI.TimeoutSeconds = 120 }) }},
+				{label: "300s", active: cfg.AI.TimeoutSeconds == 300, onClick: func() { updateCfg(p, func(x *config.Config) { x.AI.TimeoutSeconds = 300 }) }},
+			})
+		})
+
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Width(178).Shrink(0).Gap(1).Children(func() {
+				ui.Text(c, l.T("全局附加指令（可选）", "Extra System Prompt")).FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9))
+				ui.Text(c, l.T("追加到每次翻译/制表/提炼请求末尾", "Appended to every inline AI task")).FontSize(fs - 1.8).TextColor(t.TextMuted)
+			})
+			if ui.TextInput(c.Key("sv-ai-sysprompt"), &s.aiDraftSysPrompt).
+				Placeholder(l.T("例如：保持学术严谨语气，保留英文专业缩写", "e.g. Keep academic tone and preserve acronyms")).
+				FontSize(fs - 0.5).Radius(8).Grow(1).Changed() {
+				next := s.aiDraftSysPrompt
+				s.aiLastSeenSys = strings.TrimSpace(next)
+				updateCfgLive(p, func(x *config.Config) { x.AI.SystemPrompt = next })
+			}
+		})
+	})
+
+	ui.Row(c.Key("sv-ai-shortcut-tip")).FillWidth().Padding(11, 14).Gap(8).AlignItems(ui.Center).
+		Radius(10).Background(t.Accent.Alpha(0.08)).Border(1, t.Accent.Alpha(0.22)).Children(func() {
+		ui.Icon(c, icons.Sparkles).FontSize(fs + 2).TextColor(t.Accent).Shrink(0)
+		ui.Text(c, l.T("快捷入口：划选文本点击悬浮条「AI」图标 · Ctrl+J 呼出内联浮窗 · 输入 /ai · Ctrl+Shift+P 搜索 AI 命令", "Shortcuts: Click AI in selection bar · Ctrl+J for inline popover · type /ai · Ctrl+Shift+P for AI commands")).
+			FontSize(fs - 0.8).TextColor(t.Text.Alpha(0.9)).Grow(1).MinWidth(0)
+	})
+}
+
+func sameURLOrigin(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	if errA != nil || errB != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
 }
 
 func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {

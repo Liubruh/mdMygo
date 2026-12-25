@@ -27,8 +27,8 @@ func TestStoreSaveReloadAndNormalize(t *testing.T) {
 	if err := s.Update(func(c *Config) {
 		c.Theme = ThemeDark
 		c.SidebarTab = SidebarSearch // legacy value normalizes to SidebarOutline
-		c.FontSize = 99   // clamp to 24
-		c.UIFontSize = 40 // clamp to 18
+		c.FontSize = 99              // clamp to 24
+		c.UIFontSize = 40            // clamp to 18
 		c.FontFamily = "LXGW WenKai"
 		c.UIFontFamily = "Segoe UI"
 	}); err != nil {
@@ -497,5 +497,89 @@ func TestLibraryConfigSetActiveNormalizeCloneAndPersist(t *testing.T) {
 	rc := reloaded.Get()
 	if rc.ActiveLibraryRoot() != filepath.Clean(lib1) || len(rc.Libraries) != 2 {
 		t.Fatalf("unexpected reloaded library config: %+v", rc)
+	}
+}
+
+func TestAIConfigDefaultsLegacyAndNormalize(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+
+	// 1. Default values (disabled by default, LM Studio endpoint ready once enabled)
+	s, err := LoadStore(path)
+	if err != nil {
+		t.Fatalf("LoadStore failed: %v", err)
+	}
+	def := s.Get().AI
+	if def.Enabled || def.Provider != AIProviderLMStudio || def.BaseURL != "http://127.0.0.1:1234/v1" || def.TimeoutSeconds != 120 {
+		t.Fatalf("unexpected default AI config: %+v", def)
+	}
+	if def.Temperature != 0.3 {
+		t.Fatalf("expected default Temperature 0.3, got %v", def.Temperature)
+	}
+
+	// 2. Legacy settings.json without "ai" safely inherits defaults (Enabled: false)
+	legacyPath := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"theme":"dark","fontSize":16}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacyStore, err := LoadStore(legacyPath)
+	if err != nil {
+		t.Fatalf("LoadStore legacy failed: %v", err)
+	}
+	legacyAI := legacyStore.Get().AI
+	if legacyAI.Enabled || legacyAI.Provider != AIProviderLMStudio || legacyAI.BaseURL != "http://127.0.0.1:1234/v1" {
+		t.Fatalf("expected legacy JSON to inherit AI defaults, got %+v", legacyAI)
+	}
+
+	// 3. Persist & reload custom OpenAI-compatible endpoint with explicit temperature 0
+	if err := s.Update(func(c *Config) {
+		c.AI = AIConfig{
+			Enabled:        true,
+			Provider:       AIProviderCustom,
+			BaseURL:        "  https://proxy.example.com/v1  ",
+			APIKey:         "  ${MY_API_KEY}  ",
+			Model:          "  gpt-4o-mini  ",
+			Temperature:    0.0,
+			TimeoutSeconds: 999,
+			SystemPrompt:   "  Be concise.  ",
+		}
+	}); err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	reloaded, err := LoadStore(path)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	got := reloaded.Get().AI
+	if !got.Enabled || got.Provider != AIProviderCustom || got.BaseURL != "https://proxy.example.com/v1" || got.APIKey != "${MY_API_KEY}" || got.Model != "gpt-4o-mini" {
+		t.Fatalf("unexpected persisted custom AI config: %+v", got)
+	}
+	if got.Temperature != 0.0 || got.TimeoutSeconds != 600 || got.SystemPrompt != "Be concise." {
+		t.Fatalf("unexpected normalized AI params: %+v", got)
+	}
+
+	// 4. Normalize fills provider default BaseURL, clamps negative temp & low timeout, infers custom provider
+	cfg := Default()
+	cfg.AI = AIConfig{
+		Provider:       "unknown",
+		BaseURL:        "http://my-host:8000/v1",
+		Temperature:    -0.5,
+		TimeoutSeconds: 3,
+	}
+	cfg.Normalize()
+	if cfg.AI.Provider != AIProviderCustom || cfg.AI.Temperature != 0.3 || cfg.AI.TimeoutSeconds != 10 {
+		t.Fatalf("unexpected normalized unknown-with-url AI config: %+v", cfg.AI)
+	}
+
+	cfgDS := Default()
+	cfgDS.AI = AIConfig{
+		Provider:       AIProviderDeepSeek,
+		BaseURL:        "",
+		Temperature:    5.0,
+		TimeoutSeconds: 0,
+	}
+	cfgDS.Normalize()
+	if cfgDS.AI.BaseURL != "https://api.deepseek.com/v1" || cfgDS.AI.Temperature != 1.5 || cfgDS.AI.TimeoutSeconds != 120 {
+		t.Fatalf("unexpected normalized DeepSeek AI config: %+v", cfgDS.AI)
 	}
 }

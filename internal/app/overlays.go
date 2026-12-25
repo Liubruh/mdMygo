@@ -1093,6 +1093,7 @@ func getBuiltinSlashCommands() []slashCommand {
 		{id: "italic", group: slashGroupInline, icon: icons.TextItalic, kbd: "*", title: i18n.T("斜体文本", "Italic"), desc: i18n.T("*斜体*", "*italic*"), keywords: "italic em xt 斜体", inline: true, run: func(w *WindowController) { w.wrapSelection("*", "*", i18n.T("斜体文本", "italic text")) }},
 		{id: "link", group: slashGroupInline, icon: icons.Link, kbd: "[]()", title: i18n.T("超链接", "Link"), desc: i18n.T("[文本](https://)", "[text](https://)"), keywords: "link url lj 链接 超链接", inline: true, run: func(w *WindowController) { w.wrapSelection("[", "](https://)", i18n.T("链接文本", "link text")) }},
 		{id: "image", group: slashGroupInline, icon: icons.Image, kbd: "![]", title: i18n.T("图片", "Image"), desc: i18n.T("插入本地图片", "Insert local image"), keywords: "image img pic photo tp 图片 插图", inline: true, run: func(w *WindowController) { w.InsertLocalImageDialog() }},
+		{id: "ai", group: slashGroupInline, icon: icons.Sparkles, kbd: "Ctrl+J", title: i18n.T("AI 助手", "AI Assistant"), desc: i18n.T("翻译 / 转表格 / 提炼要点 (Ctrl+J)", "Translate / Table / Key Points (Ctrl+J)"), keywords: "ai agent llm translate table summary 翻译 表格 要点 助手", inline: true, run: func(w *WindowController) { w.OpenAIInline("") }},
 		// 块级组件与格式转换
 		{id: "paragraph", group: slashGroupHeading, icon: icons.Paragraph, kbd: "P", title: i18n.T("普通段落", "Paragraph"), desc: i18n.T("清除格式恢复正文", "Plain body text"), keywords: "paragraph text p dl 段落 正文", run: func(w *WindowController) { w.ConvertCurrentLineToParagraph() }},
 		{id: "h1", group: slashGroupHeading, glyph: "H1", kbd: "#", title: i18n.T("一级标题", "Heading 1"), desc: i18n.T("# 标题", "# Heading"), keywords: "h1 heading title bt 标题 一级", run: func(w *WindowController) { w.SetCurrentLineHeading(1) }},
@@ -1908,6 +1909,7 @@ func (w *WindowController) workspaceRootDir() string {
 func (w *WindowController) OpenWorkspaceSearch() {
 	w.Palette.Close()
 	w.Settings.Close()
+	w.CloseAIInline()
 	w.WorkspaceSearchOpen = true
 	w.wsSearchFocusNeeded = true
 	if w.Editor != nil && w.Editor.Buffer != nil {

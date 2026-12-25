@@ -27,6 +27,9 @@ func TestNewCommandPaletteIconsParseCleanly(t *testing.T) {
 		{"QuietDoc", QuietDoc},
 		{"QuietPDF", QuietPDF},
 		{"MoreHorizontal", MoreHorizontal},
+		{"Sparkles", Sparkles},
+		{"Translate", Translate},
+		{"Stop", Stop},
 	}
 	for _, tc := range cases {
 		if tc.svg == nil {

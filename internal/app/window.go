@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Liubruh/mdMygo/internal/ai"
 	"github.com/Liubruh/mdMygo/internal/annotations"
 	"github.com/Liubruh/mdMygo/internal/annotstore"
 	"github.com/Liubruh/mdMygo/internal/config"
@@ -73,6 +75,10 @@ type WindowController struct {
 	Settings *settingsview.State
 	LiveUI   *livepreview.InteractiveState
 	Plugins  *plugins.Manager
+
+	// 原生内联 AI 助手浮窗与流式状态（OpenAI 兼容 / 本地 LM Studio）
+	AI           aiInlineState
+	aiHTTPClient *http.Client
 
 	// 多标签页与水平/垂直分屏状态
 	Panes           [2]*EditorPane
@@ -321,7 +327,7 @@ func NewWindowController(host DocumentHost, store *config.Store, guard *safeguar
 	}
 	for _, mod := range []string{
 		"sidebar", "outline", "livepreview", "findbar", "statusbar",
-		"palette", "settings", "stats", "export", "fonts", "integration", "docstore", "themes", "plugins", "updater", "pdf",
+		"palette", "settings", "stats", "export", "fonts", "integration", "docstore", "themes", "plugins", "updater", "pdf", "ai",
 	} {
 		guard.Register(mod)
 	}
@@ -465,6 +471,8 @@ func (w *WindowController) DetachWindow() {
 		w.updateInitTimer.Stop()
 		w.updateInitTimer = nil
 	}
+	w.CancelAIRun()
+	w.cancelAITest()
 	w.CancelUpdateDownload()
 	// 退出前把滑块拖动等防抖中尚未落盘的配置立即写盘，并释放所有已打开的 PDF 引擎句柄与渲染协程
 	w.flushConfigSave()
@@ -1359,6 +1367,19 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 		}
 	}
 
+	// Ctrl+J 呼出 / 关闭内联 AI 助手浮窗（仅 Markdown 标签）
+	if !isPDFTab && (c.Shortcut(ui.Cmd, ui.KeyJ) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyJ))) {
+		if w.AI.open && w.AI.target.tab == activeTab {
+			w.CloseAIInline()
+		} else {
+			w.OpenAIInline("")
+		}
+		return
+	}
+	if w.AI.open && w.AI.target.tab == activeTab {
+		return
+	}
+
 	// Ctrl+P 快速跳转工作区文档
 	if c.Shortcut(ui.Cmd, ui.KeyP) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyP)) {
 		w.OpenQuickOpenPalette()
@@ -1468,6 +1489,7 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 		return
 	}
 	inNonDocInput := w.EditingAnnotationID != "" ||
+		(w.AI.open && w.AI.target.tab == activeTab) ||
 		w.rightDrawerHasFocus ||
 		w.sidebarHasFocus ||
 		w.Palette.Open ||
@@ -2183,6 +2205,7 @@ func (w *WindowController) renderSettingsView(c *ui.Context, cfg config.Config) 
 		plugList = w.Plugins.List()
 		plugDir = w.Plugins.PrimaryDir()
 	}
+	aiConn := w.AI.connSnapshot()
 	w.Settings.View(c, settingsview.Props{
 		Config:               cfg,
 		SettingsPath:         w.settingsPath(),
@@ -2192,6 +2215,11 @@ func (w *WindowController) renderSettingsView(c *ui.Context, cfg config.Config) 
 		ContextMenuInstalled: w.ctxMenuInstalled,
 		Health:               w.Guard.Snapshot(),
 		UpdateSnapshot:       w.UpdateSnapshot(),
+		AITesting:            aiConn.Testing,
+		AIStatusMessage:      aiConn.Message,
+		AIStatusOK:           aiConn.OK,
+		AIDiscoveredModels:   aiConn.Models,
+		OnTestAIConnection:   w.TestAIConnectionAsync,
 		OnRequestUI:          w.requestUI,
 		OnUpdateConfig:       w.updateConfig,
 		OnUpdateConfigLive:   w.updateConfigLive,
@@ -2313,6 +2341,36 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Desc:     i18n.T("管理、配置、安装或重新扫描社区插件", "Manage, configure, install, or rescan community plugins"),
 			Keywords: "plugins extension zotero translate 插件 扩展 翻译 文献",
 			Run:      func() bool { w.Settings.OpenTab(settingsview.TabPlugins); return false },
+		},
+		{
+			ID: "ai-inline-open", Category: i18n.T("AI 助手", "AI"), Title: i18n.T("打开 AI 助手浮窗（翻译 / 转表格 / 提炼要点）", "Open Inline AI Popover (Translate / Table / Key Points)"), Shortcut: "Ctrl+J",
+			Desc:     i18n.T("针对选中文本或当前段落呼出内联 AI 浮窗（OpenAI 兼容 / LM Studio）", "Invoke inline AI on selection or paragraph (OpenAI-compatible / LM Studio)"),
+			Keywords: "ai agent llm lmstudio openai 翻译 表格 要点 助手",
+			Run:      func() bool { w.OpenAIInline(""); return false },
+		},
+		{
+			ID: "ai-translate-auto", Category: i18n.T("AI 助手", "AI"), Title: i18n.T("AI：翻译选中内容（中 ↔ 英）", "AI: Translate Selection (ZH ↔ EN)"),
+			Desc:     i18n.T("自动识别中英文方向并互译，保护代码块与 LaTeX 公式", "Auto-detect Chinese/English direction while preserving code and math"),
+			Keywords: "ai translate chinese english 翻译 中译英 英译中",
+			Run:      func() bool { w.OpenAIInline(ai.TaskTranslateAuto); return false },
+		},
+		{
+			ID: "ai-to-table", Category: i18n.T("AI 助手", "AI"), Title: i18n.T("AI：将选中内容整理为表格", "AI: Convert Selection to Table"),
+			Desc:     i18n.T("将杂乱文字或列表整理为标准 GFM 可交互表格", "Turn text or lists into an interactive GFM table"),
+			Keywords: "ai table convert 整理 表格 转换",
+			Run:      func() bool { w.OpenAIInline(ai.TaskToTable); return false },
+		},
+		{
+			ID: "ai-extract-key", Category: i18n.T("AI 助手", "AI"), Title: i18n.T("AI：提取选中内容的关键要点", "AI: Extract Key Points from Selection"),
+			Desc:     i18n.T("从长文本中提炼核心结论与结构化要点", "Summarize long text into core takeaway and key bullet points"),
+			Keywords: "ai summary extract key points 提取 要点 总结 提炼",
+			Run:      func() bool { w.OpenAIInline(ai.TaskExtractKey); return false },
+		},
+		{
+			ID: "ai-open-settings", Category: i18n.T("AI 助手", "AI"), Title: i18n.T("打开 AI 模型与接口设置（OpenAI 兼容 / LM Studio）", "Open AI Endpoint & Model Settings"),
+			Desc:     i18n.T("配置自定义 OpenAI 兼容接口地址、API Key 与本地 LM Studio 模型", "Configure custom OpenAI-compatible base URL, API key, and local LM Studio"),
+			Keywords: "ai settings api key lmstudio openai deepseek 设置 接口 模型",
+			Run:      func() bool { w.Settings.OpenTab(settingsview.TabAI); return false },
 		},
 		{
 			ID: "workspace-manager", Category: i18n.T("文档库", "Library"), Title: i18n.T("切换 / 管理文档库…", "Switch / Manage Library…"),
@@ -3104,6 +3162,11 @@ var paletteIDIcons = map[string]*ui.SVG{
 	"pdf-toggle-spread":          icons.PDFLayoutSpread,
 	"pdf-insert-note-page":       icons.FilePlus,
 	"pdf-rotate-page":            icons.PDFRotate,
+	"ai-inline-open":             icons.Sparkles,
+	"ai-translate-auto":          icons.Translate,
+	"ai-to-table":                icons.Table,
+	"ai-extract-key":             icons.FileText,
+	"ai-open-settings":           icons.Settings,
 }
 
 func resolvePaletteItemIcon(id, category string) *ui.SVG {
@@ -3144,6 +3207,8 @@ func resolvePaletteItemIcon(id, category string) *ui.SVG {
 		return icons.ShieldCheck
 	case i18n.T("阅读架", "Shelf"):
 		return icons.Star
+	case i18n.T("AI 助手", "AI"):
+		return icons.Sparkles
 	default:
 		return icons.Command
 	}

@@ -1170,7 +1170,7 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 	if !cfg.ShowAnnotations || tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
 		return
 	}
-	if w.Palette.Open || w.Settings.Open || w.Finding || w.WorkspaceSearchOpen || w.QuickFinderOpen || w.BlockPickerOpen {
+	if w.Palette.Open || w.Settings.Open || w.Finding || w.WorkspaceSearchOpen || w.QuickFinderOpen || w.BlockPickerOpen || (w.AI.open && w.AI.target.tab == tab) {
 		return
 	}
 	sels := tab.Editor.Selections()
@@ -1185,7 +1185,6 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 	if !ok || cr.H <= 0 {
 		return
 	}
-	estW := annotbar.EstimateWidth(len(annotbar.AllStyles), 2)
 	const barH = float32(32)
 	if minTop < 10 {
 		minTop = 10
@@ -1194,12 +1193,6 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 	py := cr.Y - barH - 8
 	if py < minTop {
 		py = cr.Y + cr.H + 8
-	}
-	if viewW > 0 && px+estW > viewW-10 {
-		px = max(10, viewW-estW-10)
-	}
-	if viewH > 0 && py+barH > viewH-8 {
-		py = max(minTop, viewH-barH-8)
 	}
 
 	t := c.Theme()
@@ -1215,6 +1208,56 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 		copyIcon = icons.Check
 		okCol := t.Success
 		copyCol = &okCol
+	}
+
+	extraActions := []annotbar.Action{
+		{
+			Key:   "sel-add-comment",
+			Icon:  icons.Comment,
+			Label: i18n.T("高亮并添加批注 (Ctrl+Alt+M)", "Highlight & Annotate (Ctrl+Alt+M)"),
+			OnClick: func() {
+				w.AnnotateSelectionWithStyle(activeCol, annotations.StyleHighlight, true)
+				endOff := sels[0].End()
+				tab.Editor.Select(endOff, endOff)
+				c.AnimationFrame()
+			},
+		},
+		{
+			Key:   "sel-copy-quote",
+			Icon:  copyIcon,
+			Label: i18n.T("复制摘录", "Copy Quote"),
+			Color: copyCol,
+			OnClick: func() {
+				clipText := selText
+				if !tab.IsPDF && w.currentConfig().EnableLivePreview {
+					if md := livepreview.CopyMarkdownForSelections(tab.Editor.Buffer, tab.Editor.Selections()); md != "" {
+						clipText = md
+					}
+				}
+				c.WriteClipboard(clipText)
+				w.SelBarCopiedUntil = c.Now().Add(900 * time.Millisecond)
+				c.AnimationFrame()
+			},
+		},
+	}
+	if cfg.AI.Enabled {
+		extraActions = append(extraActions, annotbar.Action{
+			Key:    "sel-ai-assist",
+			Icon:   icons.Sparkles,
+			Label:  i18n.T("AI 助手：翻译 / 转表格 / 提炼要点 (Ctrl+J)", "AI Assistant: Translate / Table / Key Points (Ctrl+J)"),
+			Accent: true,
+			OnClick: func() {
+				w.OpenAIInline("")
+				c.AnimationFrame()
+			},
+		})
+	}
+	estW := annotbar.EstimateWidth(len(annotbar.AllStyles), len(extraActions))
+	if viewW > 0 && px+estW > viewW-10 {
+		px = max(10, viewW-estW-10)
+	}
+	if viewH > 0 && py+barH > viewH-8 {
+		py = max(minTop, viewH-barH-8)
 	}
 	maxBarW := float32(0)
 	if viewW > 24 {
@@ -1247,36 +1290,7 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 		ActiveColor:   activeCol,
 		OnSelectColor: w.setAnnotationColorPreference,
 		StyleActions:  styleActions,
-		ExtraActions: []annotbar.Action{
-			{
-				Key:   "sel-add-comment",
-				Icon:  icons.Comment,
-				Label: i18n.T("高亮并添加批注 (Ctrl+Alt+M)", "Highlight & Annotate (Ctrl+Alt+M)"),
-				OnClick: func() {
-					w.AnnotateSelectionWithStyle(activeCol, annotations.StyleHighlight, true)
-					endOff := sels[0].End()
-					tab.Editor.Select(endOff, endOff)
-					c.AnimationFrame()
-				},
-			},
-			{
-				Key:   "sel-copy-quote",
-				Icon:  copyIcon,
-				Label: i18n.T("复制摘录", "Copy Quote"),
-				Color: copyCol,
-				OnClick: func() {
-					clipText := selText
-					if !tab.IsPDF && w.currentConfig().EnableLivePreview {
-						if md := livepreview.CopyMarkdownForSelections(tab.Editor.Buffer, tab.Editor.Selections()); md != "" {
-							clipText = md
-						}
-					}
-					c.WriteClipboard(clipText)
-					w.SelBarCopiedUntil = c.Now().Add(900 * time.Millisecond)
-					c.AnimationFrame()
-				},
-			},
-		},
+		ExtraActions:  extraActions,
 	})
 }
 

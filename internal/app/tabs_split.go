@@ -199,6 +199,9 @@ func (w *WindowController) syncActivePointers() {
 		if w.mdNotePopAnnID != "" && w.mdNotePopTabID == prev.ID {
 			w.closeMarkdownNotePopover()
 		}
+		if w.AI.open && w.AI.target.tab != tab {
+			w.CloseAIInline()
+		}
 	}
 	w.lastActiveTab = tab
 	changed := w.Editor != tab.Editor || w.Host != tab.Host || prev != tab
@@ -1164,6 +1167,9 @@ func (w *WindowController) CloseTab(paneIdx, tabIdx int) {
 		}
 		if w.mdNotePopAnnID != "" && w.mdNotePopTabID == closing.ID {
 			w.closeMarkdownNotePopover()
+		}
+		if w.AI.open && w.AI.target.tab == closing {
+			w.CloseAIInline()
 		}
 	}
 	w.closeTabPDFIfUnused(closing)
@@ -2668,6 +2674,9 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 						w.renderSlashMenuForTab(c, cfg, tab, edBounds.W, edBounds.H)
 						w.renderWikiLinkMenuForTab(c, cfg, tab, edBounds.W, edBounds.H)
 						w.renderSelectionAnnotationBarForTab(c, cfg, tab, edBounds.W, edBounds.H, floatMinTop)
+						w.Guard.RenderUI(c, "ai", func() {
+							w.renderAIInlinePopoverForTab(c, cfg, tab, edBounds.W, edBounds.H, floatMinTop)
+						})
 						w.renderMarginAnnotationPillsForTab(c, cfg, tab, horizPad, edBounds.H)
 						w.renderMarkdownNotePopoverForTab(c, cfg, tab, edBounds.W, edBounds.H, floatMinTop)
 						w.renderFootnotePopupForTab(c, cfg, tab)
@@ -3716,6 +3725,9 @@ func (w *WindowController) replaceTabContent(tab *EditorTab, text, fileNameOrPat
 	tab.lastDecSuppressReveal = false
 	tab.lastDecVer = 0
 	tab.lastDecPath = ""
+	if w.AI.open && w.AI.target.tab == tab {
+		w.CloseAIInline()
+	}
 	tab.Notes = nil
 	tab.NotesLoadedPath = ""
 	tab.NotesLoading = false

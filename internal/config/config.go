@@ -163,6 +163,31 @@ type Config struct {
 	AutoCheckUpdates bool   `json:"autoCheckUpdates"`         // 启动时自动检查 GitHub Releases 更新
 	IgnoredVersion   string `json:"ignoredVersion,omitempty"` // 用户选择跳过提醒的版本号
 	UpdateProxy      string `json:"updateProxy,omitempty"`    // 可选 GitHub 下载加速代理前缀（如 https://gh-proxy.com/）
+
+	// 原生 AI 助手配置（OpenAI 兼容接口 / LM Studio 本地服务）
+	AI AIConfig `json:"ai"`
+}
+
+// AIProviderPreset 表示 AI 模型接口预设类型。
+type AIProviderPreset string
+
+const (
+	AIProviderLMStudio AIProviderPreset = "lmstudio" // 本地 LM Studio 服务（OpenAI 兼容，默认 127.0.0.1:1234/v1）
+	AIProviderCustom   AIProviderPreset = "custom"   // 自定义 OpenAI 兼容接口地址
+	AIProviderOpenAI   AIProviderPreset = "openai"   // OpenAI 官方接口
+	AIProviderDeepSeek AIProviderPreset = "deepseek" // DeepSeek 官方接口
+)
+
+// AIConfig 保存原生 AI 助手的模型接口与生成参数。
+type AIConfig struct {
+	Enabled        bool             `json:"enabled"`                  // 是否启用内联 AI 助手（默认关闭，保持主界面极简）
+	Provider       AIProviderPreset `json:"provider,omitempty"`       // 接口预设（lmstudio / custom / openai / deepseek）
+	BaseURL        string           `json:"baseUrl,omitempty"`        // OpenAI 兼容 Base URL（如 http://127.0.0.1:1234/v1）
+	APIKey         string           `json:"apiKey,omitempty"`         // API Key（LM Studio 可留空；支持 ${ENV_VAR}）
+	Model          string           `json:"model,omitempty"`          // 模型名称（LM Studio 留空时自动选择首个已加载模型）
+	Temperature    float32          `json:"temperature"`              // 采样温度（0.0 ~ 1.5；不加 omitempty 以保留显式 0.0）
+	TimeoutSeconds int              `json:"timeoutSeconds,omitempty"` // 请求超时秒数（10 ~ 600）
+	SystemPrompt   string           `json:"systemPrompt,omitempty"`   // 全局附加指令（可选）
 }
 
 // Default 返回 Typora 极简纸感默认配置。
@@ -210,6 +235,14 @@ func Default() Config {
 		EnableOutline:        true,
 		EnableStats:          true,
 		AutoCheckUpdates:     true,
+		AI: AIConfig{
+			Enabled:        false,
+			Provider:       AIProviderLMStudio,
+			BaseURL:        "http://127.0.0.1:1234/v1",
+			Model:          "",
+			Temperature:    0.3,
+			TimeoutSeconds: 120,
+		},
 	}
 }
 
@@ -368,6 +401,56 @@ func (c *Config) Normalize() {
 		c.PDFDefaultLayout = strings.ToLower(strings.TrimSpace(c.PDFDefaultLayout))
 	default:
 		c.PDFDefaultLayout = "single"
+	}
+	c.normalizeAI()
+}
+
+func (c *Config) normalizeAI() {
+	c.AI.BaseURL = strings.TrimSpace(c.AI.BaseURL)
+	c.AI.APIKey = strings.TrimSpace(c.AI.APIKey)
+	c.AI.Model = strings.TrimSpace(c.AI.Model)
+	c.AI.SystemPrompt = strings.TrimSpace(c.AI.SystemPrompt)
+
+	switch strings.ToLower(strings.TrimSpace(string(c.AI.Provider))) {
+	case string(AIProviderLMStudio):
+		c.AI.Provider = AIProviderLMStudio
+	case string(AIProviderCustom):
+		c.AI.Provider = AIProviderCustom
+	case string(AIProviderOpenAI):
+		c.AI.Provider = AIProviderOpenAI
+	case string(AIProviderDeepSeek):
+		c.AI.Provider = AIProviderDeepSeek
+	default:
+		if c.AI.BaseURL != "" {
+			c.AI.Provider = AIProviderCustom
+		} else {
+			c.AI.Provider = AIProviderLMStudio
+		}
+	}
+
+	if c.AI.BaseURL == "" {
+		switch c.AI.Provider {
+		case AIProviderLMStudio:
+			c.AI.BaseURL = "http://127.0.0.1:1234/v1"
+		case AIProviderOpenAI:
+			c.AI.BaseURL = "https://api.openai.com/v1"
+		case AIProviderDeepSeek:
+			c.AI.BaseURL = "https://api.deepseek.com/v1"
+		}
+	}
+
+	if c.AI.Temperature < 0 {
+		c.AI.Temperature = 0.3
+	} else if c.AI.Temperature > 1.5 {
+		c.AI.Temperature = 1.5
+	}
+
+	if c.AI.TimeoutSeconds <= 0 {
+		c.AI.TimeoutSeconds = 120
+	} else if c.AI.TimeoutSeconds < 10 {
+		c.AI.TimeoutSeconds = 10
+	} else if c.AI.TimeoutSeconds > 600 {
+		c.AI.TimeoutSeconds = 600
 	}
 }
 
