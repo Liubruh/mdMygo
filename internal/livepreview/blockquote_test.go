@@ -817,8 +817,8 @@ func TestBlockquoteInlineCodeSizeAndPillParityOnClick(t *testing.T) {
 	for _, sp := range spans {
 		if sp.Text == "Ctrl + Shift + P" {
 			foundCodeSpan = true
-			if sp.Size != 15 || sp.Font != "Consolas" || sp.Radius != 4 {
-				t.Fatalf("expected inline code span to match sub-editor font/size with radius=4, got Size=%v Font=%q Radius=%v", sp.Size, sp.Font, sp.Radius)
+			if sp.Size != 15 || sp.Font != "Consolas" || sp.Radius != 4 || sp.PaddingX != 0 || sp.PaddingY != 0 {
+				t.Fatalf("expected inline code span to match sub-editor font/size/advance with radius=4, got Size=%v Font=%q Radius=%v PaddingX=%v PaddingY=%v", sp.Size, sp.Font, sp.Radius, sp.PaddingX, sp.PaddingY)
 			}
 		}
 	}
@@ -888,6 +888,31 @@ func TestBlockquoteInlineCodeSizeAndPillParityOnClick(t *testing.T) {
 	r1, ok1 := uiState.QuoteEditor.Rect(bg0.End)
 	if !ok0 || !ok1 || r1.X <= r0.X || r0.H <= 0 {
 		t.Fatalf("expected valid QuoteEditor rects for first code pill, ok0=%v ok1=%v r0=%+v r1=%+v", ok0, ok1, r0, r1)
+	}
+
+	startRect, okS := uiState.QuoteEditor.Rect(0)
+	endRect, okE := uiState.QuoteEditor.Rect(uiState.QuoteEditor.Buffer.Len())
+	if !okS || !okE {
+		t.Fatalf("expected valid QuoteEditor start/end rects, okS=%v okE=%v", okS, okE)
+	}
+	editW := endRect.X - startRect.X
+
+	var readRunW float32
+	measureTester := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).AlignItems(ui.Start).Children(func() {
+			rt := ui.RichText(c, spans...).Font("Consolas").FontSize(15).FixedLineHeight(25)
+			if r := rt.LayoutBounds(); r.W > 0 {
+				readRunW = r.W
+			}
+		})
+	}, 1200, 120)
+	measureTester.Frame()
+	measureTester.Frame()
+	if readRunW <= 0 {
+		t.Fatalf("expected positive measured readRunW, got %v", readRunW)
+	}
+	if math.Abs(float64(editW-readRunW)) > 2.5 {
+		t.Fatalf("expected blockquote text width to remain stable on entering edit mode (no shrinking): readRunW=%.2f editW=%.2f (diff=%.2f)", readRunW, editW, editW-readRunW)
 	}
 }
 
@@ -1323,4 +1348,116 @@ func TestBlockquoteFollowingBlankLineNoOverlapAndFullHeight(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBlockquoteSpanAtSkipsCodeFenceAndDetectsMarkdownAlertHTML(t *testing.T) {
+	md := strings.Join([]string{
+		"前导",
+		"> 普通第一行",
+		">> 嵌套第二行",
+		"",
+		"```md",
+		"> 代码块内不是引用",
+		"```",
+		"",
+		"> [!TIP]",
+		"> 提示第一行",
+		"> 提示第二行",
+		"",
+		`<blockquote cite="src">`,
+		"  <p>HTML 引用</p>",
+		"</blockquote>",
+		"",
+		"```md",
+		"> 未闭合代码块内不是引用",
+	}, "\n")
+	buf := editor.NewBuffer(md)
+
+	if _, _, _, _, _, ok := BlockquoteSpanAt(buf, 0); ok {
+		t.Fatalf("expected plain line 0 not to be blockquote")
+	}
+	if first, last, isAlert, body, count, ok := BlockquoteSpanAt(buf, 2); !ok || first != 1 || last != 2 || isAlert || count != 2 || body != "普通第一行\n> 嵌套第二行" {
+		t.Fatalf("unexpected plain/nested blockquote result: first=%d last=%d alert=%v count=%d body=%q ok=%v", first, last, isAlert, count, body, ok)
+	}
+	if _, _, _, _, _, ok := BlockquoteSpanAt(buf, 5); ok {
+		t.Fatalf("expected quote-like line inside fenced code block not to match BlockquoteSpanAt")
+	}
+	if first, last, isAlert, body, count, ok := BlockquoteSpanAt(buf, 10); !ok || first != 8 || last != 10 || !isAlert || count != 2 || body != "提示第一行\n提示第二行" {
+		t.Fatalf("unexpected GitHub Alert result: first=%d last=%d alert=%v count=%d body=%q ok=%v", first, last, isAlert, count, body, ok)
+	}
+	if first, last, isAlert, body, count, ok := BlockquoteSpanAt(buf, 13); !ok || first != 12 || last != 14 || isAlert || count != 1 || body != "HTML 引用" {
+		t.Fatalf("unexpected HTML blockquote result: first=%d last=%d alert=%v count=%d body=%q ok=%v", first, last, isAlert, count, body, ok)
+	}
+	if _, _, _, _, _, ok := BlockquoteSpanAt(buf, 17); ok {
+		t.Fatalf("expected quote-like line inside unclosed fenced code block not to match BlockquoteSpanAt")
+	}
+}
+
+func TestBlockquoteExitFlushesUnsyncedEditsBeforeClosing(t *testing.T) {
+	t.Run("quote", func(t *testing.T) {
+		st := &editor.State{Buffer: editor.NewBuffer("前\n> 初始\n后\n")}
+		uiState := NewInteractiveState()
+		uiState.OpenQuoteEditor(1, "初始", 0)
+		dec := Compute(st, Options{BaseFontSize: 15, UIState: uiState})
+		st.SetReplacements(dec.Replacements)
+		st.SetBlocks(dec.Blocks)
+		st.SetLineStyles(dec.LineStyles)
+
+		tester := ui.NewTester(func(c *ui.Context) {
+			editor.View(c.Key("bq-flush-q"), st).Fill()
+		}, 600, 240)
+		tester.Frame()
+		tester.Frame()
+
+		ed := uiState.QuoteEditor
+		if ed == nil || ed.OnInput == nil {
+			t.Fatalf("expected active QuoteEditor with OnInput")
+		}
+		// Simulate typing + KeyDown arriving before the next render frame.
+		end := ed.Buffer.Len()
+		ed.Buffer.Edit(editor.Edit{Start: end, End: end, Text: "!"})
+		ed.Select(end+1, end+1)
+		if !ed.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyDown}) {
+			t.Fatalf("expected boundary KeyDown to exit QuoteEditor")
+		}
+		if uiState.QuoteLine != -1 {
+			t.Fatalf("expected QuoteEditor closed, got QuoteLine=%d", uiState.QuoteLine)
+		}
+		if got := st.Buffer.String(); !strings.Contains(got, "> 初始!") {
+			t.Fatalf("expected unsynced quote edit flushed before closing, got %q", got)
+		}
+	})
+
+	t.Run("alert", func(t *testing.T) {
+		st := &editor.State{Buffer: editor.NewBuffer("前\n> [!TIP]\n> 提示\n后\n")}
+		uiState := NewInteractiveState()
+		uiState.OpenAlertEditor(1, "提示", 0)
+		dec := Compute(st, Options{BaseFontSize: 15, UIState: uiState})
+		st.SetReplacements(dec.Replacements)
+		st.SetBlocks(dec.Blocks)
+		st.SetLineStyles(dec.LineStyles)
+
+		tester := ui.NewTester(func(c *ui.Context) {
+			editor.View(c.Key("bq-flush-a"), st).Fill()
+		}, 600, 240)
+		tester.Frame()
+		tester.Frame()
+
+		ed := uiState.AlertEditor
+		if ed == nil || ed.OnInput == nil {
+			t.Fatalf("expected active AlertEditor with OnInput")
+		}
+		end := ed.Buffer.Len()
+		ed.Buffer.Edit(editor.Edit{Start: end, End: end, Text: "?"})
+		ed.Select(end+1, end+1)
+		if !ed.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyDown}) {
+			t.Fatalf("expected boundary KeyDown to exit AlertEditor")
+		}
+		if uiState.AlertLine != -1 {
+			t.Fatalf("expected AlertEditor closed, got AlertLine=%d", uiState.AlertLine)
+		}
+		if got := st.Buffer.String(); !strings.Contains(got, "> 提示?") {
+			t.Fatalf("expected unsynced alert edit flushed before closing, got %q", got)
+		}
+	})
 }

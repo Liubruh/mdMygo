@@ -603,12 +603,14 @@ func buildInlineRichSpans(src string, opts inlineRichOpts) ([]ui.Span, string) {
 			codeFont := MonoFont
 			codeSize := max(float32(11), opts.FontSize*0.90)
 			padX := float32(4)
+			padY := float32(1)
 			if opts.MatchEditorInlineCode {
 				if opts.FontFamily != "" {
 					codeFont = opts.FontFamily
 				}
 				codeSize = max(float32(11), opts.FontSize)
-				padX = 2
+				padX = 0
+				padY = 0
 			}
 			emitWithFindHighlights(ui.Span{
 				Text:          seg.text,
@@ -622,7 +624,7 @@ func buildInlineRichSpans(src string, opts inlineRichOpts) ([]ui.Span, string) {
 				Background:    codeBg,
 				Radius:        4,
 				PaddingX:      padX,
-				PaddingY:      1,
+				PaddingY:      padY,
 			}, seg.rawStart, seg.rawEnd, exact)
 		case mdSpanMath:
 			col := opts.TextColor

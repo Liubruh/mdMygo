@@ -2255,3 +2255,152 @@ func TestClickOutOfQuoteEditorOntoFollowingLineReleasesSuppressReveal(t *testing
 		}
 	}
 }
+
+func TestBlockquoteVerticalArrowEnterAtTailAndExit(t *testing.T) {
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 多行引用块：上方 ↓ 进入首行尾部，再按 2 次 ↓ 退出至下方正文；下方 ↑ 进入末行尾部，再按 2 次 ↑ 退出至上方正文
+	src := "上方正文\n> 参数 `invoke` 说明\n> 第二行引用\n下方正文\n"
+	ctrl := NewWindowController(docstore.New(src, "bq-nav.md"), store, safeguard.New())
+	tester := ui.NewTester(ctrl.View, 1140, 760)
+	tester.Frame()
+	tab := ctrl.activeTab()
+	buf := tab.Editor.Buffer
+
+	tab.Editor.Select(0, 0)
+	tester.Frame()
+	tester.Key(0, ui.KeyDown)
+	tester.Frame()
+	tester.Frame()
+
+	if tab.LiveUI.QuoteLine != 1 || tab.LiveUI.QuoteEditor == nil {
+		t.Fatalf("expected KeyDown from line above to enter QuoteEditor at line 1, got QuoteLine=%d ed=%v", tab.LiveUI.QuoteLine, tab.LiveUI.QuoteEditor != nil)
+	}
+	wantLine0 := "参数 `invoke` 说明"
+	if pos := tab.LiveUI.QuoteEditor.CursorPos(); pos.Line != 0 || pos.Col != len(wantLine0) {
+		t.Fatalf("expected caret at tail of quote line 0 (0,%d), got (%d,%d)", len(wantLine0), pos.Line, pos.Col)
+	}
+
+	tester.Key(0, ui.KeyDown)
+	tester.Frame()
+	tester.Key(0, ui.KeyDown)
+	tester.Frame()
+	tester.Frame()
+	if tab.LiveUI.QuoteLine != -1 {
+		t.Fatalf("expected KeyDown from last quote line to exit QuoteEditor, got QuoteLine=%d", tab.LiveUI.QuoteLine)
+	}
+	if gotLine := tab.Editor.CursorPos().Line; gotLine != 3 {
+		t.Fatalf("expected main editor caret on line 3 after exiting downward, got line %d", gotLine)
+	}
+
+	line3Off := buf.Offset(editor.Pos{Line: 3, Col: 0})
+	tab.Editor.Select(line3Off, line3Off)
+	tester.Frame()
+	tester.Key(0, ui.KeyUp)
+	tester.Frame()
+	tester.Frame()
+	if tab.LiveUI.QuoteLine != 1 || tab.LiveUI.QuoteEditor == nil {
+		t.Fatalf("expected KeyUp from line below to enter QuoteEditor at line 1, got QuoteLine=%d ed=%v", tab.LiveUI.QuoteLine, tab.LiveUI.QuoteEditor != nil)
+	}
+	wantLine1 := "第二行引用"
+	if pos := tab.LiveUI.QuoteEditor.CursorPos(); pos.Line != 1 || pos.Col != len(wantLine1) {
+		t.Fatalf("expected caret at tail of quote line 1 (1,%d), got (%d,%d)", len(wantLine1), pos.Line, pos.Col)
+	}
+
+	tester.Key(0, ui.KeyUp)
+	tester.Frame()
+	tester.Key(0, ui.KeyUp)
+	tester.Frame()
+	tester.Frame()
+	if tab.LiveUI.QuoteLine != -1 {
+		t.Fatalf("expected KeyUp from first quote line to exit QuoteEditor, got QuoteLine=%d", tab.LiveUI.QuoteLine)
+	}
+	wantAbove := "上方正文"
+	if pos := tab.Editor.CursorPos(); pos.Line != 0 || pos.Col != len(wantAbove) {
+		t.Fatalf("expected main editor caret at end of line 0 (0,%d) after exiting upward, got (%d,%d)", len(wantAbove), pos.Line, pos.Col)
+	}
+
+	// 2. 单行引用块：上方 ↓ 与下方 ↑ 均直接落在单行引用尾部
+	singleSrc := "上方\n> 单行引用\n下方\n"
+	ctrl2 := NewWindowController(docstore.New(singleSrc, "bq-single.md"), store, safeguard.New())
+	tester2 := ui.NewTester(ctrl2.View, 1140, 760)
+	tester2.Frame()
+	tab2 := ctrl2.activeTab()
+	wantSingle := "单行引用"
+
+	tab2.Editor.Select(0, 0)
+	tester2.Frame()
+	tester2.Key(0, ui.KeyDown)
+	tester2.Frame()
+	tester2.Frame()
+	if tab2.LiveUI.QuoteLine != 1 || tab2.LiveUI.QuoteEditor == nil {
+		t.Fatalf("expected KeyDown on single-line quote to open QuoteEditor, got QuoteLine=%d", tab2.LiveUI.QuoteLine)
+	}
+	if pos := tab2.LiveUI.QuoteEditor.CursorPos(); pos.Line != 0 || pos.Col != len(wantSingle) {
+		t.Fatalf("expected KeyDown caret at tail of single-line quote (0,%d), got (%d,%d)", len(wantSingle), pos.Line, pos.Col)
+	}
+
+	tester2.Key(0, ui.KeyDown)
+	tester2.Frame()
+	tester2.Frame()
+	if tab2.LiveUI.QuoteLine != -1 || tab2.Editor.CursorPos().Line != 2 {
+		t.Fatalf("expected KeyDown from single-line quote to exit to line 2, QuoteLine=%d line=%d", tab2.LiveUI.QuoteLine, tab2.Editor.CursorPos().Line)
+	}
+
+	tester2.Key(0, ui.KeyUp)
+	tester2.Frame()
+	tester2.Frame()
+	if tab2.LiveUI.QuoteLine != 1 || tab2.LiveUI.QuoteEditor == nil {
+		t.Fatalf("expected KeyUp on single-line quote to open QuoteEditor, got QuoteLine=%d", tab2.LiveUI.QuoteLine)
+	}
+	if pos := tab2.LiveUI.QuoteEditor.CursorPos(); pos.Line != 0 || pos.Col != len(wantSingle) {
+		t.Fatalf("expected KeyUp caret at tail of single-line quote (0,%d), got (%d,%d)", len(wantSingle), pos.Line, pos.Col)
+	}
+
+	// 3. GitHub Alert：上方 ↓ 与下方 ↑ 均可进入并在首/末行平滑退出
+	alertSrc := "前置\n> [!TIP]\n> 提示内容\n后置\n"
+	ctrl3 := NewWindowController(docstore.New(alertSrc, "bq-alert.md"), store, safeguard.New())
+	tester3 := ui.NewTester(ctrl3.View, 1140, 760)
+	tester3.Frame()
+	tab3 := ctrl3.activeTab()
+	wantAlert := "提示内容"
+
+	tab3.Editor.Select(0, 0)
+	tester3.Frame()
+	tester3.Key(0, ui.KeyDown)
+	tester3.Frame()
+	tester3.Frame()
+	if tab3.LiveUI.AlertLine != 1 || tab3.LiveUI.AlertEditor == nil {
+		t.Fatalf("expected KeyDown on GitHub Alert to open AlertEditor, got AlertLine=%d", tab3.LiveUI.AlertLine)
+	}
+	if pos := tab3.LiveUI.AlertEditor.CursorPos(); pos.Line != 0 || pos.Col != len(wantAlert) {
+		t.Fatalf("expected KeyDown caret at tail of Alert body (0,%d), got (%d,%d)", len(wantAlert), pos.Line, pos.Col)
+	}
+
+	tester3.Key(0, ui.KeyDown)
+	tester3.Frame()
+	tester3.Frame()
+	if tab3.LiveUI.AlertLine != -1 || tab3.Editor.CursorPos().Line != 3 {
+		t.Fatalf("expected KeyDown from Alert to exit to line 3, AlertLine=%d line=%d", tab3.LiveUI.AlertLine, tab3.Editor.CursorPos().Line)
+	}
+
+	tester3.Key(0, ui.KeyUp)
+	tester3.Frame()
+	tester3.Frame()
+	if tab3.LiveUI.AlertLine != 1 || tab3.LiveUI.AlertEditor == nil {
+		t.Fatalf("expected KeyUp on GitHub Alert to open AlertEditor, got AlertLine=%d", tab3.LiveUI.AlertLine)
+	}
+	if pos := tab3.LiveUI.AlertEditor.CursorPos(); pos.Line != 0 || pos.Col != len(wantAlert) {
+		t.Fatalf("expected KeyUp caret at tail of Alert body (0,%d), got (%d,%d)", len(wantAlert), pos.Line, pos.Col)
+	}
+
+	tester3.Key(0, ui.KeyUp)
+	tester3.Frame()
+	tester3.Frame()
+	if tab3.LiveUI.AlertLine != -1 || tab3.Editor.CursorPos().Line != 0 {
+		t.Fatalf("expected KeyUp from Alert to exit to line 0, AlertLine=%d line=%d", tab3.LiveUI.AlertLine, tab3.Editor.CursorPos().Line)
+	}
+}

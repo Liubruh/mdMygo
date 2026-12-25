@@ -497,9 +497,12 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 			}
 		}
 	}
-	// 1.8 即时渲染模式下，按 ↑ / ↓ 经过块级数学公式（$$...$$）或分隔线（--- / <hr />）时直接跳过，绝不退回 Markdown 源码
+	// 1.8 即时渲染模式下，按 ↑ / ↓ 经过块级数学公式（$$...$$）或分隔线（--- / <hr />）时直接跳过，进入引用块时原地聚焦尾部，绝不退回 Markdown 源码
 	if w.currentConfig().EnableLivePreview && ev.Kind == ui.InputKeyDown && ev.Mods == 0 && (ev.Key == ui.KeyDown || ev.Key == ui.KeyUp) {
 		if w.handleDisplayMathVerticalSkip(tab, ev.Key == ui.KeyDown) {
+			return true
+		}
+		if w.handleBlockquoteVerticalEnter(tab, ev.Key == ui.KeyDown) {
 			return true
 		}
 	}
@@ -624,6 +627,70 @@ func (w *WindowController) handleDisplayMathVerticalSkip(tab *EditorTab, down bo
 		w.syncTabBufferToHost(tab)
 	}
 	return handled
+}
+
+func (w *WindowController) handleBlockquoteVerticalEnter(tab *EditorTab, down bool) bool {
+	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil || tab.LiveUI == nil {
+		return false
+	}
+	sels := tab.Editor.Selections()
+	if len(sels) != 1 || sels[0].Start() != sels[0].End() {
+		return false
+	}
+	b := tab.Editor.Buffer
+	head := sels[0].Head
+	curLine := b.Pos(head).Line
+	lineRaw := strings.TrimRight(b.Line(curLine), "\r")
+	lineStart := b.Offset(editor.Pos{Line: curLine, Col: 0})
+	lineEnd := lineStart + len(lineRaw)
+
+	if down {
+		if rCur, ok1 := tab.Editor.Rect(head); ok1 {
+			if rEnd, ok2 := tab.Editor.Rect(lineEnd); ok2 && rCur.Y+rCur.H*0.5 < rEnd.Y {
+				return false
+			}
+		}
+	} else {
+		if rCur, ok1 := tab.Editor.Rect(head); ok1 {
+			if rStart, ok2 := tab.Editor.Rect(lineStart); ok2 && rCur.Y > rStart.Y+2 {
+				return false
+			}
+		}
+	}
+	if _, _, _, _, _, inBQ := livepreview.BlockquoteSpanAt(b, curLine); inBQ {
+		return false
+	}
+	targetLine := curLine - 1
+	if down {
+		targetLine = curLine + 1
+	}
+	if targetLine < 0 || targetLine >= b.LineCount() {
+		return false
+	}
+	first, last, isAlert, bodyText, bodyLineCount, ok := livepreview.BlockquoteSpanAt(b, targetLine)
+	if !ok {
+		return false
+	}
+	targetBodyLine := max(0, bodyLineCount-1)
+	if down {
+		targetBodyLine = 0
+	}
+	if viewH := tab.Editor.ViewportHeight(); viewH > 40 {
+		scrollY := tab.Editor.ScrollY()
+		top := tab.Editor.LineTop(first)
+		bot := tab.Editor.LineTop(min(b.LineCount(), last+1))
+		if top < scrollY {
+			tab.Editor.SetScrollY(max(0, top-16))
+		} else if bot > scrollY+viewH {
+			tab.Editor.SetScrollY(max(0, bot-viewH+16))
+		}
+	}
+	if isAlert {
+		tab.LiveUI.OpenAlertEditor(first, bodyText, targetBodyLine)
+	} else {
+		tab.LiveUI.OpenQuoteEditor(first, bodyText, targetBodyLine)
+	}
+	return true
 }
 
 func (w *WindowController) handleMarkdownListEnter(tab *EditorTab) bool {

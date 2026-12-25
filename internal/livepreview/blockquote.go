@@ -111,6 +111,199 @@ func blockquoteRange(b *editor.Buffer, first int) (items []quoteLineItem, last i
 	return items, last, len(items) > 0
 }
 
+func formatQuoteBodyLines(items []quoteLineItem, isMDQuote bool) string {
+	bodyLines := make([]string, 0, len(items))
+	for _, it := range items {
+		if isMDQuote && it.depth > 1 {
+			prefix := strings.Repeat(">", it.depth-1)
+			if it.text != "" {
+				prefix += " "
+			}
+			bodyLines = append(bodyLines, prefix+it.text)
+		} else {
+			bodyLines = append(bodyLines, it.text)
+		}
+	}
+	return strings.Join(bodyLines, "\n")
+}
+
+// BlockquoteSpanAt 报告缓冲区第 targetLine 行是否位于顶层 Markdown 引用块、GitHub Alert 或 HTML <blockquote> 内。
+func BlockquoteSpanAt(b *editor.Buffer, targetLine int) (first, last int, isAlert bool, bodyText string, bodyLineCount int, ok bool) {
+	if b == nil || targetLine < 0 || targetLine >= b.LineCount() {
+		return 0, 0, false, "", 0, false
+	}
+	for i := 0; i <= targetLine && i < b.LineCount(); i++ {
+		if i == 0 {
+			if _, fmLast, hasFM := ParseFrontmatter(b); hasFM {
+				if targetLine <= fmLast {
+					return 0, 0, false, "", 0, false
+				}
+				i = fmLast
+				continue
+			}
+		}
+		raw := b.Line(i)
+		trimmed := strings.TrimSpace(strings.TrimRight(raw, "\r"))
+		if _, _, _, isFence := FencePrefix(trimmed); isFence {
+			_, endLine, _ := fencedCodeEnd(b, i)
+			if targetLine <= endLine {
+				return 0, 0, false, "", 0, false
+			}
+			i = endLine
+			continue
+		}
+		if cLast, hasComment := detectHTMLCommentRange(b, i); hasComment {
+			if targetLine <= cLast {
+				return 0, 0, false, "", 0, false
+			}
+			i = cLast
+			continue
+		}
+		if _, mEnd, hasMath := displayMathRange(b, i); hasMath {
+			if targetLine <= mEnd {
+				return 0, 0, false, "", 0, false
+			}
+			i = mEnd
+			continue
+		}
+		if _, detLast, hasDet := detectHTMLDetailsRange(b, i); hasDet {
+			if targetLine <= detLast {
+				return 0, 0, false, "", 0, false
+			}
+			i = detLast
+			continue
+		}
+		if _, _, preLast, hasPre := detectHTMLPreRange(b, i); hasPre {
+			if targetLine <= preLast {
+				return 0, 0, false, "", 0, false
+			}
+			i = preLast
+			continue
+		}
+		if _, tblLast, hasTbl := detectHTMLTableRange(b, i); hasTbl {
+			if targetLine <= tblLast {
+				return 0, 0, false, "", 0, false
+			}
+			i = tblLast
+			continue
+		}
+		if bqItems, bqLast, hasHTMLBQ := detectHTMLBlockquoteRange(b, i); hasHTMLBQ {
+			if targetLine <= bqLast {
+				return i, bqLast, false, formatQuoteBodyLines(bqItems, false), max(1, len(bqItems)), true
+			}
+			i = bqLast
+			continue
+		}
+		if _, _, lstLast, hasList := detectHTMLListRange(b, i); hasList {
+			if targetLine <= lstLast {
+				return 0, 0, false, "", 0, false
+			}
+			i = lstLast
+			continue
+		}
+		if strings.HasPrefix(trimmed, "|") && i+1 < b.LineCount() && isTableDelimiter(b.Line(i+1)) {
+			tLast := i + 1
+			for tLast+1 < b.LineCount() && strings.HasPrefix(strings.TrimSpace(b.Line(tLast+1)), "|") {
+				tLast++
+			}
+			if targetLine <= tLast {
+				return 0, 0, false, "", 0, false
+			}
+			i = tLast
+			continue
+		}
+		if items, qLast, hasBQ := blockquoteRange(b, i); hasBQ {
+			if targetLine <= qLast {
+				if alert, hasAlert := detectGitHubAlert(items); hasAlert {
+					return i, qLast, true, formatQuoteBodyLines(alert.bodyItems, false), max(1, len(alert.bodyItems)), true
+				}
+				return i, qLast, false, formatQuoteBodyLines(items, true), max(1, len(items)), true
+			}
+			i = qLast
+			continue
+		}
+	}
+	return 0, 0, false, "", 0, false
+}
+
+func exitBlockquoteEditor(st *editor.State, openLine int, down bool, isAlert bool, uiState *InteractiveState, onModify func(), flush func()) {
+	if flush != nil {
+		flush()
+	}
+	if st == nil || st.Buffer == nil {
+		return
+	}
+	buf := st.Buffer
+	last := openLine
+	if _, qLast, ok := blockquoteRange(buf, openLine); ok {
+		last = qLast
+	} else if _, qLast, ok := detectHTMLBlockquoteRange(buf, openLine); ok {
+		last = qLast
+	}
+	if down {
+		nextLine := last + 1
+		var targetOff int
+		if nextLine >= buf.LineCount() {
+			buf.Edit(editor.Edit{Start: buf.Len(), End: buf.Len(), Text: "\n"})
+			if onModify != nil {
+				onModify()
+			}
+			targetOff = buf.Len()
+		} else {
+			targetOff = buf.Offset(editor.Pos{Line: nextLine, Col: 0})
+		}
+		st.Select(targetOff, targetOff)
+	} else if openLine > 0 {
+		prevLine := openLine - 1
+		prevRaw := strings.TrimRight(buf.Line(prevLine), "\r")
+		targetOff := buf.Offset(editor.Pos{Line: prevLine, Col: len(prevRaw)})
+		st.Select(targetOff, targetOff)
+	}
+	if uiState != nil {
+		if isAlert {
+			uiState.CloseAlertEditor()
+		} else {
+			uiState.CloseQuoteEditor()
+		}
+		uiState.NeedMainEditorFocus = true
+	}
+}
+
+func handleBlockquoteSubEditorVerticalExit(ev ui.InputEvent, ed, st *editor.State, openLine int, isAlert bool, uiState *InteractiveState, onModify func(), flush func()) bool {
+	if ev.Kind != ui.InputKeyDown || ev.Mods != 0 {
+		return false
+	}
+	if ev.Key == ui.KeyDown {
+		sels := ed.Selections()
+		if len(sels) == 1 && sels[0].Start() == sels[0].End() {
+			pos := ed.CursorPos()
+			if pos.Line >= ed.Buffer.LineCount()-1 {
+				rCur, ok1 := ed.Rect(sels[0].Head)
+				rEnd, ok2 := ed.Rect(ed.Buffer.Len())
+				if !ok1 || !ok2 || rCur.Y+rCur.H*0.5 >= rEnd.Y {
+					exitBlockquoteEditor(st, openLine, true, isAlert, uiState, onModify, flush)
+					return true
+				}
+			}
+		}
+	}
+	if ev.Key == ui.KeyUp && openLine > 0 {
+		sels := ed.Selections()
+		if len(sels) == 1 && sels[0].Start() == sels[0].End() {
+			pos := ed.CursorPos()
+			if pos.Line == 0 {
+				rCur, ok1 := ed.Rect(sels[0].Head)
+				rStart, ok2 := ed.Rect(0)
+				if !ok1 || !ok2 || rCur.Y <= rStart.Y+2 {
+					exitBlockquoteEditor(st, openLine, false, isAlert, uiState, onModify, flush)
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // blockquoteBlock 将连续引用行渲染为自适应换行的完整竖线引用块：
 //   - 左侧竖线通过 AlignItems(ui.Stretch) 自动随折行行数完整延伸到最后一行；
 //   - 引用文本使用比正文更柔和的淡雅色，并完整渲染行内粗体/代码/公式/链接；
@@ -274,19 +467,7 @@ func blockquoteBlock(
 					isHTMLQuote = true
 				}
 			}
-			bodyLines := make([]string, 0, len(liveItems))
-			for _, it := range liveItems {
-				if isMDQuote && it.depth > 1 {
-					prefix := strings.Repeat(">", it.depth-1)
-					if it.text != "" {
-						prefix += " "
-					}
-					bodyLines = append(bodyLines, prefix+it.text)
-				} else {
-					bodyLines = append(bodyLines, it.text)
-				}
-			}
-			liveBodyText := strings.Join(bodyLines, "\n")
+			liveBodyText := formatQuoteBodyLines(liveItems, isMDQuote)
 
 			// 仅改写外层标记之后的内容区间，保持 blk.Line 块锚点绝对稳定，绝不卸载内嵌编辑器或退回源码
 			syncQuoteBody := func(newBody string) {
@@ -359,6 +540,15 @@ func blockquoteBlock(
 			if uiState != nil {
 				press = &uiState.quotePress
 			}
+			flushQuote := func() {
+				if uiState == nil || uiState.QuoteEditor == nil || uiState.QuoteEditor.Buffer == nil {
+					return
+				}
+				if curVer := uiState.QuoteEditor.Buffer.Version(); curVer != uiState.QuoteEditorSyncVer {
+					uiState.QuoteEditorSyncVer = curVer
+					syncQuoteBody(uiState.QuoteEditor.Buffer.String())
+				}
+			}
 			editingNow := uiState != nil && uiState.QuoteLine == blk.Line && uiState.QuoteEditor != nil
 
 			e.Padding(5, 0).Children(func() {
@@ -369,6 +559,7 @@ func blockquoteBlock(
 				}
 				if editingNow {
 					if outer.PressedOutside() {
+						flushQuote()
 						uiState.CloseQuoteEditor()
 						editingNow = false
 						c.AnimationFrame()
@@ -427,8 +618,13 @@ func blockquoteBlock(
 									return false
 								}
 								if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
+									flushQuote()
 									uiState.CloseQuoteEditor()
 									uiState.NeedMainEditorFocus = true
+									c.AnimationFrame()
+									return true
+								}
+								if handleBlockquoteSubEditorVerticalExit(ev, ed, st, blk.Line, false, uiState, onModify, flushQuote) {
 									c.AnimationFrame()
 									return true
 								}
@@ -443,12 +639,10 @@ func blockquoteBlock(
 								if uiState.QuoteNeedFocus {
 									edEl.Focus()
 									uiState.QuoteNeedFocus = false
+									c.AnimationFrame()
 								}
 							})
-							if curVer := ed.Buffer.Version(); curVer != uiState.QuoteEditorSyncVer {
-								uiState.QuoteEditorSyncVer = curVer
-								syncQuoteBody(ed.Buffer.String())
-							}
+							flushQuote()
 						})
 					} else {
 						bodyCol := ui.Column(c.Key(fmt.Sprintf("bq-body-%d", blk.Line))).Grow(1).Padding(0, 4, 0, 8).Gap(0)
@@ -639,6 +833,15 @@ func githubAlertBlock(
 			editingNow := uiState != nil && uiState.AlertLine == blk.Line && uiState.AlertEditor != nil
 
 			e.Padding(6, 0).Children(func() {
+				flushAlert := func() {
+					if uiState == nil || uiState.AlertEditor == nil || uiState.AlertEditor.Buffer == nil {
+						return
+					}
+					if curVer := uiState.AlertEditor.Buffer.Version(); curVer != uiState.AlertEditorSyncVer {
+						uiState.AlertEditorSyncVer = curVer
+						syncAlertBody(uiState.AlertEditor.Buffer.String())
+					}
+				}
 				card := ui.Row(c.Key(fmt.Sprintf("alert-card-%d", blk.Line))).FillWidth().
 					AlignItems(ui.Stretch).Radius(10).Background(cardBg).Border(1, borderCol).Clip().
 					Transition(uianim.ColorFade())
@@ -649,6 +852,7 @@ func githubAlertBlock(
 					}
 					card.Border(1, alert.accent.Alpha(editBorderAlpha))
 					if card.PressedOutside() {
+						flushAlert()
 						uiState.CloseAlertEditor()
 						editingNow = false
 						c.AnimationFrame()
@@ -724,8 +928,13 @@ func githubAlertBlock(
 									return false
 								}
 								if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
+									flushAlert()
 									uiState.CloseAlertEditor()
 									uiState.NeedMainEditorFocus = true
+									c.AnimationFrame()
+									return true
+								}
+								if handleBlockquoteSubEditorVerticalExit(ev, ed, st, blk.Line, true, uiState, onModify, flushAlert) {
 									c.AnimationFrame()
 									return true
 								}
@@ -741,13 +950,11 @@ func githubAlertBlock(
 									if uiState.AlertNeedFocus {
 										edEl.Focus()
 										uiState.AlertNeedFocus = false
+										c.AnimationFrame()
 									}
 								})
 							})
-							if curVer := ed.Buffer.Version(); curVer != uiState.AlertEditorSyncVer {
-								uiState.AlertEditorSyncVer = curVer
-								syncAlertBody(ed.Buffer.String())
-							}
+							flushAlert()
 						} else {
 							// 渲染态：支持原生鼠标拖拽划选复制 + 轻点行内原地编辑（永不因划选误触发跳转，也不退回 [!TIP] 源码）
 							if len(liveItems) > 0 {
@@ -847,15 +1054,16 @@ func AttachSubEditorCodePills(wrap ui.Element, ed *editor.State, bgs []editor.Te
 			if x1 <= x0 || rowH <= 0 || col.A <= 0 {
 				return
 			}
-			pillH := min(rowH, max(fontSize*1.28, fontSize+3))
+			pillH := min(rowH, fontSize*1.32)
+			pillPadX := min(fontSize*0.22, float32(4))
 			insetY := float32(0)
 			if rowH > pillH {
 				insetY = (rowH - pillH) * 0.5
 			}
 			p.Fill(ui.Rect{
-				X: bounds.X + x0 - 1.5,
+				X: bounds.X + x0 - pillPadX,
 				Y: bounds.Y + rowY + insetY,
-				W: (x1 - x0) + 3,
+				W: (x1 - x0) + 2*pillPadX,
 				H: pillH,
 			}, col, 4)
 		}
