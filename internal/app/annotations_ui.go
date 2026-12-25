@@ -1372,18 +1372,25 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 	filtered := tab.Notes
 
 	iconBtn := func(key, tip string, ic *ui.SVG, sz, icSz float32, danger bool) ui.Element {
-		btn := ui.Button(c.Key(key), "").KeepFocus().Label(tip).Tooltip(tip).
-			Size(sz, sz).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
-			Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+		rad := float32(6)
+		if sz >= 28 {
+			rad = 8
+		}
+		btn := ui.Box(c.Key(key)).Role(ui.RoleButton).KeepFocus().Shrink(0).
+			Label(tip).Tooltip(tip).Size(sz, sz).Radius(rad).Center().Cursor(ui.CursorPointer).
+			Background(ui.Transparent)
+		icCol := t.TextMuted
 		if btn.Hovered() {
 			if danger {
-				btn.Background(dangerSoft).TextColor(t.Danger)
+				btn.Background(dangerSoft)
+				icCol = t.Danger
 			} else {
-				btn.Background(hoverBg).TextColor(t.Text)
+				btn.Background(hoverBg)
+				icCol = t.Text
 			}
 		}
 		btn.Children(func() {
-			ui.Icon(c, ic).FontSize(icSz)
+			ui.Icon(c, ic).FontSize(icSz).TextColor(icCol)
 		})
 		return btn
 	}
@@ -1410,7 +1417,7 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 				func(next string) { w.RightDrawerTab = next },
 			)
 			ui.Spacer(c)
-			if iconBtn("ann-hdr-close", i18n.T("收起批注栏", "Close Panel"), icons.BenchoX, 24, 13.5, false).Shrink(0).Clicked() {
+			if iconBtn("ann-hdr-close", i18n.T("收起批注栏", "Close Panel"), icons.BenchoX, 32, 16.5, false).Clicked() {
 				w.commitActiveAnnotationEdit()
 				w.AnnotationPanelOpen = false
 			}
@@ -1480,10 +1487,10 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 
 								ui.Column(c).Grow(1).MinWidth(0).Padding(12, 14, 6, 13.5).Gap(7).Children(func() {
 									// 顶部元信息行：可点击色点（弹出 5 色微浮层） + 位置 + 悬停显现精简操作
-									ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(7).Height(20).Children(func() {
+									ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(7).Height(24).Children(func() {
 										dotBtn := ui.Button(c.Key("ann-dot-"+n.ID), "").KeepFocus().
 											Label(i18n.T("切换高亮颜色", "Change highlight color")).Tooltip(i18n.T("切换颜色", "Change color")).
-											Size(16, 16).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
+											Size(20, 20).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
 											Border(0, ui.Transparent).Background(ui.Transparent)
 										dotBtn.Children(func() {
 											sz := float32(8.5)
@@ -1590,11 +1597,11 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 										ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 											if rowHovered || isActive || isEditingNote {
 												if n.Kind == annotations.TargetMath || n.Kind == annotations.TargetCode {
-													if iconBtn("ann-more-"+n.ID, i18n.T("为同一公式/代码块追评", "Add another note for this block"), icons.BenchoPlus, 22, 13, false).Clicked() {
+													if iconBtn("ann-more-"+n.ID, i18n.T("为同一公式/代码块追评", "Add another note for this block"), icons.BenchoPlus, 24, 14.5, false).Clicked() {
 														w.AnnotateBlock(tab, n.Kind, n.Line, n.Quote)
 													}
 												}
-												if iconBtn("ann-del-"+n.ID, i18n.T("删除此条高亮与批注", "Delete highlight & annotation"), icons.BenchoTrash, 22, 13, true).Clicked() {
+												if iconBtn("ann-del-"+n.ID, i18n.T("删除此条高亮与批注", "Delete highlight & annotation"), icons.BenchoTrash, 24, 14.5, true).Clicked() {
 													w.DeleteAnnotation(n.ID)
 													return
 												}

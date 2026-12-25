@@ -1961,6 +1961,8 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 	if fs < 10.5 {
 		fs = 10.5
 	}
+	iconSz := max(float32(17), fs+5)
+	textSz := max(float32(12.5), fs+1)
 
 	availW := centerAreaW - 24
 	if !cfg.GlassEffect || centerAreaW <= 0 {
@@ -1978,7 +1980,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 
 	ghostIconBtn := func(key, tip string, svg *ui.SVG, active bool, activeCol, activeBg ui.Color) ui.Element {
 		btn := ui.Box(c.Key(key)).Role(ui.RoleButton).KeepFocus().Shrink(0).
-			Size(26, 26).Radius(7).Center().Cursor(ui.CursorPointer).
+			Size(34, 34).Radius(9).Center().Cursor(ui.CursorPointer).
 			Label(tip).Tooltip(tip).Background(ui.Transparent)
 		icCol := t.TextMuted.Alpha(0.68)
 		if active {
@@ -1991,7 +1993,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			icCol = t.Text
 		}
 		btn.Children(func() {
-			ui.Icon(c, svg).FontSize(fs + 1.5).TextColor(icCol)
+			ui.Icon(c, svg).FontSize(iconSz).TextColor(icCol)
 		})
 		return btn
 	}
@@ -2030,7 +2032,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 		if isPDF {
 			pgLabel := fmt.Sprintf("%d/%d", activeTab.PDF.ActivePageIdx+1, max(1, activeTab.PDF.PageCount()))
 			pgBtn := ui.Row(c.Key("sb-pdf-page")).Role(ui.RoleButton).KeepFocus().Shrink(0).
-				Height(24).Padding(0, 6).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+				Height(30).Padding(0, 8).Radius(7).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 				Label(pgLabel).Tooltip(i18n.T("点击跳转至下一页", "Click for next page"))
 			pgCol := t.TextMuted.Alpha(0.72)
 			if pgBtn.Hovered() {
@@ -2038,7 +2040,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 				pgCol = t.Text
 			}
 			pgBtn.Children(func() {
-				ui.Text(c, pgLabel).FontSize(fs - 0.3).TextColor(pgCol).SingleLine()
+				ui.Text(c, pgLabel).FontSize(textSz).TextColor(pgCol).SingleLine()
 			})
 			if pgBtn.Clicked() && activeTab.PDF.PageCount() > 0 {
 				activeTab.PDF.JumpToPage((activeTab.PDF.ActivePageIdx + 1) % activeTab.PDF.PageCount())
@@ -2046,7 +2048,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 
 			if !ultraNarrow {
 				ui.Text(c, fmt.Sprintf("%d%%", int(activeTab.PDF.Zoom*100+0.5))).
-					FontSize(fs-0.3).TextColor(t.TextMuted.Alpha(0.70)).Padding(0, 3).SingleLine()
+					FontSize(textSz).TextColor(t.TextMuted.Alpha(0.70)).Padding(0, 3).SingleLine()
 			}
 			noteCount = pdfMeaningfulNoteCount(activeTab.PDF.Annot.Items)
 		} else if activeTab != nil {
@@ -2069,7 +2071,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 
 		annTip := i18n.T("打开 / 收起批注栏", "Toggle Annotations Panel")
 		annBtn := ui.Row(c.Key("sb-ann-panel")).Role(ui.RoleButton).KeepFocus().Shrink(0).
-			Height(26).MinWidth(26).Padding(0, 6).Gap(3).Radius(7).
+			Height(34).MinWidth(34).Padding(0, 8).Gap(4).Radius(9).
 			Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 			Label(annTip).Tooltip(annTip).Background(ui.Transparent)
 		annCol := t.TextMuted.Alpha(0.72)
@@ -2081,9 +2083,9 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 			annCol = t.Text
 		}
 		annBtn.Children(func() {
-			ui.Icon(c, icons.Comment).FontSize(fs + 1).TextColor(annCol)
+			ui.Icon(c, icons.Comment).FontSize(iconSz).TextColor(annCol)
 			if noteCount > 0 {
-				ui.Text(c, fmt.Sprintf("%d", noteCount)).FontSize(fs - 0.5).TextColor(annCol).SingleLine()
+				ui.Text(c, fmt.Sprintf("%d", noteCount)).FontSize(max(float32(12), fs+0.5)).TextColor(annCol).SingleLine()
 			}
 		})
 		if annBtn.Clicked() {
@@ -2092,16 +2094,16 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 	}
 
 	if cfg.GlassEffect {
-		ui.Row(c.Key("bottom-statusbar")).Absolute().Left(10).Right(10).Bottom(8).
+		ui.Row(c.Key("bottom-statusbar")).Absolute().Left(12).Right(12).Bottom(10).
 			AlignItems(ui.Center).PassThrough().Children(func() {
-			ui.Row(c.Key("sb-glass-left")).Height(28).Gap(2).AlignItems(ui.Center).Shrink(0).Children(renderLeftControls)
+			ui.Row(c.Key("sb-glass-left")).Height(36).Gap(4).AlignItems(ui.Center).Shrink(0).Children(renderLeftControls)
 			ui.Spacer(c).MinWidth(8).PassThrough()
-			ui.Row(c.Key("sb-glass-right")).Height(28).Gap(3).AlignItems(ui.Center).Shrink(0).Children(renderRightControls)
+			ui.Row(c.Key("sb-glass-right")).Height(36).Gap(4).AlignItems(ui.Center).Shrink(0).Children(renderRightControls)
 		})
 		return
 	}
 
-	barH := float32(26)
+	barH := float32(38)
 	barBg := t.Surface
 	if immersivePaper {
 		barBg = t.Background

@@ -56,12 +56,12 @@ func RenderCompactTabTrack(c *ui.Context, keyPrefix string, matchKey any, glass 
 		pillTrackBg = liquidglass.FillSubtle(t.Dark)
 	}
 
-	ui.Box(c.Key(keyPrefix+"-seg-track")).Height(26).Shrink(0).Radius(8).
+	ui.Box(c.Key(keyPrefix+"-seg-track")).Height(34).Shrink(0).Radius(10).
 		Background(pillTrackBg).Border(1, line).Children(func() {
-		ui.Row(c.Key(keyPrefix + "-seg-tabs")).Padding(2).Gap(2).AlignItems(ui.Center).ZIndex(1).Children(func() {
+		ui.Row(c.Key(keyPrefix + "-seg-tabs")).Padding(3).Gap(3).AlignItems(ui.Center).ZIndex(1).Children(func() {
 			for _, tb := range tabs {
 				item := tb
-				tab := ui.Row(c.Key(keyPrefix+"-main-tab-"+item.ID)).Height(20).MinWidth(32).Padding(0, 7).Gap(3).Radius(6).
+				tab := ui.Row(c.Key(keyPrefix+"-main-tab-"+item.ID)).Height(26).MinWidth(44).Padding(0, 10).Gap(4).Radius(7).
 					Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 					KeepFocus().Shrink(0).
 					Role(ui.RoleTab).Label(item.Label).Tooltip(item.Tooltip).
@@ -74,9 +74,9 @@ func RenderCompactTabTrack(c *ui.Context, keyPrefix string, matchKey any, glass 
 						pill := ui.Box(c.Key(keyPrefix + "-tab-bar-" + item.ID)).Absolute().Fill().ZIndex(-1).PassThrough().
 							Transition(uianim.SlidingPill(matchKey))
 						if glass {
-							liquidglass.ApplyActivePill(pill, t.Dark, 6)
+							liquidglass.ApplyActivePill(pill, t.Dark, 7)
 						} else {
-							pill.Radius(6).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
+							pill.Radius(7).Background(t.Background).Border(1, t.Border.Alpha(0.85)).
 								Shadow(0, 1, 3, 0, activePillShadow)
 						}
 					}
@@ -86,7 +86,7 @@ func RenderCompactTabTrack(c *ui.Context, keyPrefix string, matchKey any, glass 
 					} else if tab.Hovered() {
 						icCol = t.Text
 					}
-					ui.Icon(c, item.Icon).FontSize(13.5).TextColor(icCol)
+					ui.Icon(c, item.Icon).FontSize(16.5).TextColor(icCol)
 					if item.Count > 0 {
 						cntBg := t.Border.Alpha(0.45)
 						cntCol := t.TextMuted
@@ -94,8 +94,8 @@ func RenderCompactTabTrack(c *ui.Context, keyPrefix string, matchKey any, glass 
 							cntBg = t.Accent.Alpha(0.14)
 							cntCol = t.Accent
 						}
-						ui.Text(c, fmt.Sprintf("%d", item.Count)).FontSize(10).Bold().TextColor(cntCol).
-							Padding(0, 4).Radius(999).Background(cntBg)
+						ui.Text(c, fmt.Sprintf("%d", item.Count)).FontSize(11).Bold().TextColor(cntCol).
+							Padding(1, 5).Radius(999).Background(cntBg)
 					}
 				})
 				if tab.Clicked() && item.OnClick != nil {
@@ -617,7 +617,7 @@ func (s *State) View(c *ui.Context, p Props) {
 					hoverBg = ui.RGBA(255, 255, 255, 0.06)
 				}
 				setBtn := ui.Box(c.Key("sb-settings-btn")).Role(ui.RoleButton).KeepFocus().Shrink(0).
-					Size(26, 26).Radius(7).Center().Cursor(ui.CursorPointer).
+					Size(32, 32).Radius(8).Center().Cursor(ui.CursorPointer).
 					Label(tip).Tooltip(tip).Background(ui.Transparent)
 				icCol := t.TextMuted.Alpha(0.82)
 				if p.SettingsOpen {
@@ -628,13 +628,13 @@ func (s *State) View(c *ui.Context, p Props) {
 					icCol = t.Text
 				}
 				setBtn.Children(func() {
-					ui.Icon(c, icons.Settings).FontSize(13.5).TextColor(icCol)
+					ui.Icon(c, icons.Settings).FontSize(16.5).TextColor(icCol)
 					if p.SettingsBadgeKind != "" {
 						badgeCol := t.Accent
 						if p.SettingsBadgeKind == "danger" {
 							badgeCol = t.Danger
 						}
-						ui.Box(c.Key("sb-settings-badge")).Absolute().Top(4).Right(4).Size(5, 5).Radius(999).Background(badgeCol).PassThrough()
+						ui.Box(c.Key("sb-settings-badge")).Absolute().Top(5).Right(5).Size(6, 6).Radius(999).Background(badgeCol).PassThrough()
 					}
 				})
 				if setBtn.Clicked() {

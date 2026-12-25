@@ -320,11 +320,11 @@ func TestBoardUITreeViewAndMinimalHeader(t *testing.T) {
 	if !okO || !okF {
 		t.Fatalf("expected compact 大纲 and 文件 RoleTabs")
 	}
-	if outlineTab.Bounds.H <= 0 || outlineTab.Bounds.H > 24 || outlineTab.Bounds.W >= 80 {
-		t.Fatalf("expected compact 大纲 tab bounds (H<=24, W<80), got %+v", outlineTab.Bounds)
+	if outlineTab.Bounds.H < 24 || outlineTab.Bounds.H > 32 || outlineTab.Bounds.W < 40 || outlineTab.Bounds.W >= 80 {
+		t.Fatalf("expected enlarged compact 大纲 tab bounds (24<=H<=32, 40<=W<80), got %+v", outlineTab.Bounds)
 	}
-	if filesTab.Bounds.H <= 0 || filesTab.Bounds.H > 24 || filesTab.Bounds.W >= 80 {
-		t.Fatalf("expected compact 文件 tab bounds (H<=24, W<80), got %+v", filesTab.Bounds)
+	if filesTab.Bounds.H < 24 || filesTab.Bounds.H > 32 || filesTab.Bounds.W < 40 || filesTab.Bounds.W >= 80 {
+		t.Fatalf("expected enlarged compact 文件 tab bounds (24<=H<=32, 40<=W<80), got %+v", filesTab.Bounds)
 	}
 
 	// Clean Quiet parent header at rest: shows parent folder name, no Reading Shelf or permanent 5-icon toolbar.
@@ -797,8 +797,8 @@ func TestSidebarHeaderSettingsButtonAndBadges(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected sidebar header settings button, texts=%v", tester.Texts())
 	}
-	if btn.Bounds.H <= 0 || btn.Bounds.W <= 0 || btn.Bounds.X+btn.Bounds.W > sbW {
-		t.Fatalf("settings button out of sidebar bounds: %+v (sbW=%v)", btn.Bounds, sbW)
+	if btn.Bounds.H < 30 || btn.Bounds.W < 30 || btn.Bounds.X+btn.Bounds.W > sbW {
+		t.Fatalf("settings button out of expected bounds (>=30px, <=sbW): %+v (sbW=%v)", btn.Bounds, sbW)
 	}
 	tester.ClickAt(btn.Bounds.X+btn.Bounds.W*0.5, btn.Bounds.Y+btn.Bounds.H*0.5)
 	tester.Frame()

@@ -711,14 +711,16 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 				func(next string) { w.RightDrawerTab = next },
 			)
 			ui.Spacer(c)
-			closeBtn := ui.Button(c.Key("pdf-ann-close"), "").KeepFocus().Shrink(0).
+			closeBtn := ui.Box(c.Key("pdf-ann-close")).Role(ui.RoleButton).KeepFocus().Shrink(0).
 				Label(i18n.T("收起批注栏", "Close Panel")).Tooltip(i18n.T("收起批注栏", "Close Panel")).
-				Size(24, 24).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
-				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
+				Size(32, 32).Radius(8).Center().Cursor(ui.CursorPointer).
+				Background(ui.Transparent)
+			closeCol := t.TextMuted
 			if closeBtn.Hovered() {
-				closeBtn.Background(hoverBg).TextColor(t.Text)
+				closeBtn.Background(hoverBg)
+				closeCol = t.Text
 			}
-			closeBtn.Children(func() { ui.Icon(c, icons.BenchoX).FontSize(13.5) })
+			closeBtn.Children(func() { ui.Icon(c, icons.BenchoX).FontSize(16.5).TextColor(closeCol) })
 			if closeBtn.Clicked() {
 				w.commitPDFNoteEdit(tab)
 				w.AnnotationPanelOpen = false
@@ -797,10 +799,10 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 								ui.Box(c).Width(2.5).Background(barCol).Shrink(0)
 
 								ui.Column(c).Grow(1).MinWidth(0).Padding(11, 13, 5, 12).Gap(5).Children(func() {
-									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Height(20).Children(func() {
+									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Height(24).Children(func() {
 										dotBtn := ui.Button(c.Key("pdf-dot-"+it.ID), "").KeepFocus().
 											Label(i18n.T("切换批注颜色", "Cycle Annotation Color")).Tooltip(i18n.T("点击切换高亮颜色", "Click to cycle color")).
-											Size(16, 16).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
+											Size(20, 20).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
 											Border(0, ui.Transparent).Background(ui.Transparent)
 										dotBtn.Children(func() { ui.Box(c).Size(8.5, 8.5).Radius(999).Background(accent) })
 										if dotBtn.Clicked() {
@@ -830,12 +832,12 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 											if cardHovered || active || editing {
 												qBtn := ui.Button(c.Key("pdf-card-q-"+it.ID), "").KeepFocus().
 													Label(i18n.T("引用到笔记", "Quote to Notes")).Tooltip(i18n.T("引用到笔记", "Quote to Notes")).
-													Size(22, 22).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
+													Size(24, 24).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
 													Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
 												if qBtn.Hovered() {
 													qBtn.Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
 												}
-												qBtn.Children(func() { ui.Icon(c, icons.QuoteToNote).FontSize(13) })
+												qBtn.Children(func() { ui.Icon(c, icons.QuoteToNote).FontSize(14.5) })
 												if qBtn.Clicked() {
 													w.commitPDFNoteEdit(tab)
 													ts.CommitPopoverNoteEdit()
@@ -851,12 +853,12 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 
 												dBtn := ui.Button(c.Key("pdf-card-d-"+it.ID), "").KeepFocus().
 													Label(i18n.T("删除", "Delete")).Tooltip(i18n.T("删除批注", "Delete")).
-													Size(22, 22).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
+													Size(24, 24).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
 													Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
 												if dBtn.Hovered() {
 													dBtn.Background(t.Danger.Alpha(0.14)).TextColor(t.Danger)
 												}
-												dBtn.Children(func() { ui.Icon(c, icons.BenchoTrash).FontSize(13) })
+												dBtn.Children(func() { ui.Icon(c, icons.BenchoTrash).FontSize(14.5) })
 												if dBtn.Clicked() {
 													if w.pdfEditingAnnID == it.ID {
 														w.pdfDrawerNoteRT.Clear()

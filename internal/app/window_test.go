@@ -2099,8 +2099,8 @@ func TestTyporaMinimalStatusBarAndDocEndStats(t *testing.T) {
 		t.Fatalf("expected minimal corner controls (side=%v src=%v ann=%v)", okS, okC, okA)
 	}
 	leftSpan := max(sideBtn.Bounds.X+sideBtn.Bounds.W, srcBtn.Bounds.X+srcBtn.Bounds.W) - min(sideBtn.Bounds.X, srcBtn.Bounds.X)
-	if leftSpan <= 0 || leftSpan >= 90 || sideBtn.Bounds.H <= 0 || annBtn.Bounds.W <= 0 || annBtn.Bounds.W >= 90 || annBtn.Bounds.H <= 0 {
-		t.Fatalf("unexpected corner button bounds: side=%+v src=%+v ann=%+v", sideBtn.Bounds, srcBtn.Bounds, annBtn.Bounds)
+	if sideBtn.Bounds.W < 32 || sideBtn.Bounds.H < 32 || srcBtn.Bounds.W < 32 || srcBtn.Bounds.H < 32 || annBtn.Bounds.W < 32 || annBtn.Bounds.W >= 90 || annBtn.Bounds.H < 32 || leftSpan <= 64 || leftSpan >= 90 {
+		t.Fatalf("unexpected corner button bounds: side=%+v src=%+v ann=%+v leftSpan=%v", sideBtn.Bounds, srcBtn.Bounds, annBtn.Bounds, leftSpan)
 	}
 
 	if _, okHide := tester.AccessByRole(ui.RoleButton, "当前已隐藏批注 — 点击恢复显示 (Ctrl+Alt+H)"); okHide {

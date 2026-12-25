@@ -803,7 +803,7 @@ func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) 
 
 	statsBottom := float32(14)
 	if cfg.GlassEffect {
-		statsBottom = 44
+		statsBottom = 54
 	}
 	statsPop := ui.Column(c.Key("stats-popover")).Absolute().Bottom(statsBottom).Right(16).Width(232).
 		Padding(12, 14).Gap(7).Transition(uianim.PopoverRise())

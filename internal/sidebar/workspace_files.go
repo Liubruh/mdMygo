@@ -515,7 +515,7 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 
 			ui.Box(c).FillWidth().Shrink(0).Padding(8, 8, 4, 8).Children(func() {
 				projHdr := ui.Row(c.Key("sb-lib-hdr")).FillWidth().Shrink(0).MinHeight(32).
-					Padding(4, 6, 4, 8).Gap(4).Radius(9).AlignItems(ui.Center).Transition(uianim.ColorFade())
+					Padding(2, 6, 2, 8).Gap(4).Radius(9).AlignItems(ui.Center).Transition(uianim.ColorFade())
 				overHdrDF, isOverHdrDF := ui.DragOver[DraggedFile](projHdr)
 				validHdrMove := p.OnMovePath != nil && isOverHdrDF && canDropPathInto(overHdrDF.Path, libRoot)
 				hdrHovered := projHdr.Hovered()
@@ -559,7 +559,7 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 						ui.Text(c, i18n.T("移至根目录", "Move to Root")).FontSize(fs - 1.5).Bold().TextColor(t.Accent).
 							SingleLine().Ellipsis("…").Shrink(0)
 					} else if showHdrActions {
-						moreBtn := quietHoverIconBtn(c, "sb-lib-more", i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, 24, 14, s.openMenuID == menuMoreID)
+						moreBtn := quietHoverIconBtn(c, "sb-lib-more", i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, 28, 15.5, s.openMenuID == menuMoreID)
 						if moreBtn.Clicked() {
 							s.toggleMenu(menuMoreID)
 							c.AnimationFrame()
@@ -575,7 +575,7 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 							})
 						}
 
-						newBtn := quietHoverIconBtn(c, "sb-lib-new", i18n.T("新建", "New"), icons.Plus, 24, 14, s.openMenuID == menuNewID)
+						newBtn := quietHoverIconBtn(c, "sb-lib-new", i18n.T("新建", "New"), icons.Plus, 28, 15.5, s.openMenuID == menuNewID)
 						if newBtn.Clicked() {
 							s.toggleMenu(menuNewID)
 							c.AnimationFrame()
@@ -617,7 +617,7 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 		}
 		ui.Box(c).FillWidth().Shrink(0).Padding(8, 8, 4, 8).Children(func() {
 			projHdr := ui.Row(c.Key("sb-projects-hdr")).FillWidth().Shrink(0).MinHeight(32).
-				Padding(4, 6, 4, 8).Gap(4).Radius(9).AlignItems(ui.Center).Transition(uianim.ColorFade())
+				Padding(2, 6, 2, 8).Gap(4).Radius(9).AlignItems(ui.Center).Transition(uianim.ColorFade())
 			showHdrActions := projHdr.Hovered() || hdrMenuOpen
 			if showHdrActions {
 				projHdr.Background(rowHoverBg)
@@ -646,7 +646,7 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 					})
 				}
 				if showHdrActions {
-					moreBtn := quietHoverIconBtn(c, "sb-ws-more", i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, 24, 14, s.openMenuID == menuMoreID)
+					moreBtn := quietHoverIconBtn(c, "sb-ws-more", i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, 28, 15.5, s.openMenuID == menuMoreID)
 					if moreBtn.Clicked() {
 						s.toggleMenu(menuMoreID)
 						c.AnimationFrame()
@@ -1672,7 +1672,7 @@ func (s *State) renderTreeChildren(
 
 			var rowClicked, actionClicked bool
 			wrap.Children(func() {
-				row := ui.Row(c.Key("ft-dir-"+path)).FillWidth().MinHeight(30).Padding(4, 6, 4, startPad).
+				row := ui.Row(c.Key("ft-dir-"+path)).FillWidth().MinHeight(30).Padding(2, 6, 2, startPad).
 					Gap(7).Radius(9).AlignItems(ui.Center).Cursor(ui.CursorPointer).Transition(uianim.ColorFade())
 				row.Drag(DraggedFile{Path: path, IsDir: true})
 				overDF, isOverDF := ui.DragOver[DraggedFile](row)
@@ -1721,7 +1721,7 @@ func (s *State) renderTreeChildren(
 					})
 					ui.Text(c, entry.Name).FontSize(fs + 0.5).TextColor(t.Text.Alpha(0.90)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 					if showDirActions {
-						moreBtn := quietHoverIconBtn(c, "dir-more-"+path, i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, 22, 13, s.openMenuID == dirMoreID)
+						moreBtn := quietHoverIconBtn(c, "dir-more-"+path, i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, 26, 14.5, s.openMenuID == dirMoreID)
 						if moreBtn.Clicked() {
 							actionClicked = true
 							s.toggleMenu(dirMoreID)
@@ -1738,7 +1738,7 @@ func (s *State) renderTreeChildren(
 							})
 						}
 
-						newBtn := quietHoverIconBtn(c, "dir-new-"+path, i18n.T("新建", "New"), icons.Plus, 22, 13, s.openMenuID == dirNewID)
+						newBtn := quietHoverIconBtn(c, "dir-new-"+path, i18n.T("新建", "New"), icons.Plus, 26, 14.5, s.openMenuID == dirNewID)
 						if newBtn.Clicked() {
 							actionClicked = true
 							s.toggleMenu(dirNewID)
@@ -1837,7 +1837,7 @@ func (s *State) renderTreeChildren(
 
 		var rowClicked, actionClicked bool
 		wrap.Children(func() {
-			row := ui.Row(c.Key("ft-"+path)).FillWidth().MinHeight(30).Padding(4, 6, 4, startPad).
+			row := ui.Row(c.Key("ft-"+path)).FillWidth().MinHeight(30).Padding(2, 6, 2, startPad).
 				Gap(7).Radius(9).AlignItems(ui.Center).Cursor(ui.CursorPointer).Tooltip(path).Transition(uianim.ColorFade())
 			row.Drag(DraggedFile{Path: path})
 			if supported && row.Dragging() {
@@ -1884,7 +1884,7 @@ func (s *State) renderTreeChildren(
 				}
 
 				if showFileActions {
-					moreBtn := quietHoverIconBtn(c, "file-more-"+path, i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, 22, 13, fileMenuOpen)
+					moreBtn := quietHoverIconBtn(c, "file-more-"+path, i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, 26, 14.5, fileMenuOpen)
 					if moreBtn.Clicked() {
 						actionClicked = true
 						s.toggleMenu(fileMoreID)

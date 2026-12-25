@@ -46,8 +46,8 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 				{"toc", i18n.T("目录大纲", "Outline"), icons.BenchoBookmark},
 				{"thumbs", i18n.T("页面缩略图", "Thumbnails"), icons.BenchoGrid},
 			}
-			ui.Box(c.Key("pdf-sb-sub")).FillWidth().Radius(8).Background(trackBg).Border(1, trackBorder).Children(func() {
-				ui.Row(c.Key("pdf-sb-sub-pill-layer")).Absolute().Fill().Padding(2).Gap(2).ZIndex(-1).PassThrough().Children(func() {
+			ui.Box(c.Key("pdf-sb-sub")).FillWidth().Radius(9).Background(trackBg).Border(1, trackBorder).Children(func() {
+				ui.Row(c.Key("pdf-sb-sub-pill-layer")).Absolute().Fill().Padding(3).Gap(3).ZIndex(-1).PassThrough().Children(func() {
 					for _, sub := range subs {
 						ui.Box(c.Key("pdf-sub-pill-slot-" + sub.id)).Grow(1).FillHeight().PassThrough().Children(func() {
 							if s.pdfOutlineSub == sub.id {
@@ -63,11 +63,11 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 						})
 					}
 				})
-				ui.Row(c.Key("pdf-sb-sub-tabs")).FillWidth().Padding(2).Gap(2).ZIndex(1).Children(func() {
+				ui.Row(c.Key("pdf-sb-sub-tabs")).FillWidth().Padding(3).Gap(3).ZIndex(1).Children(func() {
 					for _, sub := range subs {
 						it := sub
 						active := s.pdfOutlineSub == it.id
-						tab := ui.Row(c.Key("pdf-sb-sub-"+it.id)).Grow(1).Basis(0).MinWidth(0).Padding(5, 4).Radius(6).
+						tab := ui.Row(c.Key("pdf-sb-sub-"+it.id)).Grow(1).Basis(0).MinWidth(0).Height(28).Padding(0, 6).Radius(6).
 							Justify(ui.Center).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 							Role(ui.RoleTab).Label(it.lbl).Tooltip(it.lbl).
 							Background(ui.Transparent).Transition(uianim.ColorFade())
@@ -81,7 +81,7 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 							} else if tab.Hovered() {
 								icCol = t.Text
 							}
-							ui.Icon(c, it.ic).FontSize(fs + 2.5).TextColor(icCol)
+							ui.Icon(c, it.ic).FontSize(max(float32(16), fs+4)).TextColor(icCol)
 						})
 						if tab.Clicked() {
 							s.pdfOutlineSub = it.id

@@ -418,13 +418,17 @@ func TestRightDrawersIconFirstTabsAndFilters(t *testing.T) {
 
 	tester := ui.NewTester(ctrl.View, 1240, 760)
 	tester.Frame()
+	tester.Advance(350 * time.Millisecond)
 	tester.Frame()
 
 	for _, label := range []string{"批注", "反向链接"} {
 		info, ok := tester.AccessByRole(ui.RoleTab, label)
-		if !ok || info.Description == "" || info.Bounds.W <= 0 || info.Bounds.H <= 0 || info.Bounds.W > 70 || info.Bounds.H > 26 {
-			t.Fatalf("expected compact MD drawer RoleTab %q (0<w<=70, 0<h<=26) with tooltip, ok=%v info=%+v", label, ok, info)
+		if !ok || info.Description == "" || info.Bounds.W < 40 || info.Bounds.W > 96 || info.Bounds.H < 24 || info.Bounds.H > 32 {
+			t.Fatalf("expected compact MD drawer RoleTab %q (40<=w<=96, 24<=h<=32) with tooltip, ok=%v info=%+v", label, ok, info)
 		}
+	}
+	if closeInfo, ok := tester.AccessByRole(ui.RoleButton, "收起批注栏"); !ok || closeInfo.Bounds.W < 30 || closeInfo.Bounds.H < 30 {
+		t.Fatalf("expected enlarged MD drawer close button (>=30px), ok=%v info=%+v", ok, closeInfo)
 	}
 	for _, removed := range []string{"一键导出全部批注为 Markdown 读书笔记", "新建批注 (Ctrl+Alt+M)", "一键隐藏全部高亮与批注 (Ctrl+Alt+H)"} {
 		if _, ok := tester.Access(removed); ok {
@@ -462,13 +466,17 @@ func TestRightDrawersIconFirstTabsAndFilters(t *testing.T) {
 	_ = pdfTab.PDF.AddInk(uid0, pdfannot.PenFountain, "#E5484D", 3.0, 0.9, []pdfannot.InkPoint{{X: 0.4, Y: 0.4, W: 3}, {X: 0.5, Y: 0.45, W: 3}})
 
 	tester.Frame()
+	tester.Advance(350 * time.Millisecond)
 	tester.Frame()
 
 	for _, label := range []string{"批注", "反向链接"} {
 		info, ok := tester.AccessByRole(ui.RoleTab, label)
-		if !ok || info.Description == "" || info.Bounds.W <= 0 || info.Bounds.H <= 0 || info.Bounds.W > 70 || info.Bounds.H > 26 {
-			t.Fatalf("expected compact PDF drawer RoleTab %q (0<w<=70, 0<h<=26) with tooltip, ok=%v info=%+v", label, ok, info)
+		if !ok || info.Description == "" || info.Bounds.W < 40 || info.Bounds.W > 96 || info.Bounds.H < 24 || info.Bounds.H > 32 {
+			t.Fatalf("expected compact PDF drawer RoleTab %q (40<=w<=96, 24<=h<=32) with tooltip, ok=%v info=%+v", label, ok, info)
 		}
+	}
+	if closeInfo, ok := tester.AccessByRole(ui.RoleButton, "收起批注栏"); !ok || closeInfo.Bounds.W < 30 || closeInfo.Bounds.H < 30 {
+		t.Fatalf("expected enlarged PDF drawer close button (>=30px), ok=%v info=%+v", ok, closeInfo)
 	}
 	wantDesc := fmt.Sprintf("批注 (%d)", beforeCount+2)
 	if notesTab, ok := tester.AccessByRole(ui.RoleTab, "批注"); !ok || notesTab.Description != wantDesc {
