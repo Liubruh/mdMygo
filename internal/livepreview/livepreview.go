@@ -1726,6 +1726,98 @@ func HorizontalRuleAt(b *editor.Buffer, targetLine int) bool {
 	return false
 }
 
+// ReplacedBlockSpanAt reports whether line sits inside an always-visual replaced block matching Compute's precedence.
+func ReplacedBlockSpanAt(b *editor.Buffer, line int) (first, last int, ok bool) {
+	if b == nil || line < 0 || line >= b.LineCount() {
+		return 0, 0, false
+	}
+	for i := 0; i < b.LineCount() && i <= line; i++ {
+		if i == 0 {
+			if _, fmLast, okFM := ParseFrontmatter(b); okFM {
+				i = fmLast
+				continue
+			}
+		}
+		raw := b.Line(i)
+		trimmed := strings.TrimSpace(strings.TrimRight(raw, "\r"))
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			_, fLast, closed := fencedCodeEnd(b, i)
+			if closed && line <= fLast {
+				return i, fLast, true
+			}
+			i = fLast
+			continue
+		}
+		if cLast, okC := detectHTMLCommentRange(b, i); okC {
+			i = cLast
+			continue
+		}
+		if _, mLast, okM := displayMathRange(b, i); okM {
+			if line <= mLast {
+				return i, mLast, true
+			}
+			i = mLast
+			continue
+		}
+		if _, dLast, okD := detectHTMLDetailsRange(b, i); okD {
+			if line <= dLast {
+				return i, dLast, true
+			}
+			i = dLast
+			continue
+		}
+		if _, tblLast, okT := detectHTMLTableRange(b, i); okT {
+			i = tblLast
+			continue
+		}
+		if _, _, preLast, okP := detectHTMLPreRange(b, i); okP {
+			i = preLast
+			continue
+		}
+		if _, bqLast, okHBQ := detectHTMLBlockquoteRange(b, i); okHBQ {
+			if line <= bqLast {
+				return i, bqLast, true
+			}
+			i = bqLast
+			continue
+		}
+		if _, _, lstLast, okL := detectHTMLListRange(b, i); okL {
+			i = lstLast
+			continue
+		}
+		if strings.HasPrefix(trimmed, "|") && i+1 < b.LineCount() && isTableDelimiter(b.Line(i+1)) {
+			tLast := i + 1
+			for tLast+1 < b.LineCount() && strings.HasPrefix(strings.TrimSpace(b.Line(tLast+1)), "|") {
+				tLast++
+			}
+			if line <= tLast {
+				return i, tLast, true
+			}
+			i = tLast
+			continue
+		}
+		if _, bqLast, okBQ := blockquoteRange(b, i); okBQ {
+			if line <= bqLast {
+				return i, bqLast, true
+			}
+			i = bqLast
+			continue
+		}
+		if _, _, badgeLast, okB := detectBadgeRowRange(b, i, ui.Start, false); okB {
+			i = badgeLast
+			continue
+		}
+		if _, imgLast, okI := detectImageRangeWithContext(b, i, false, ui.Start, false); okI {
+			i = imgLast
+			continue
+		}
+		if (reHR.MatchString(raw) || isHTMLHRLine(trimmed)) && i == line {
+			return i, i, true
+		}
+	}
+	return 0, 0, false
+}
+
 // DeleteHorizontalRuleLine 删除指定行上的分隔线（--- / *** / ___ / <hr />），
 // 并保持紧邻文档结构与光标位置干净可用。
 func DeleteHorizontalRuleLine(st *editor.State, line int, onModify func()) bool {
