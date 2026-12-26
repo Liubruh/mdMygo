@@ -295,6 +295,12 @@ func (w *WindowController) ImportPathsToLibrary(paths []string, targetDir string
 				i18n.Tf("已导入 %d 篇文档（同步 %d 份批注）", "Imported %d docs (%d annotations)", res.ImportedCount, res.AnnotationsCopied),
 				"success",
 			)
+		} else if res.ImportedFolderCount > 0 {
+			folderMsg := i18n.Tf("已导入 %d 个文件夹", "Imported %d folders", res.ImportedFolderCount)
+			if res.ImportedFolderCount == 1 {
+				folderMsg = i18n.T("已导入 1 个文件夹", "Imported 1 folder")
+			}
+			w.notify(i18n.T("已复制导入文档库", "Copied to Library"), folderMsg, "success")
 		} else if len(res.Errors) > 0 {
 			w.notify(i18n.T("导入部分失败", "Import Completed with Errors"), res.Errors[0], "warning")
 		} else {
@@ -1300,7 +1306,7 @@ func (w *WindowController) refreshShelfMetaAsync(force bool) {
 
 // OpenWorkspacePalette 打开多项目工作区管理与切换面板。
 func (w *WindowController) OpenWorkspacePalette() {
-	w.QuickFinderOpen = false
+	w.CloseQuickFinder()
 	w.Settings.Close()
 	w.Palette.OpenStep(w.workspaceManagerStep())
 }
@@ -1430,6 +1436,9 @@ func (w *WindowController) OpenQuickOpenPalette() {
 // CloseQuickFinder 关闭跨项目快速查找浮层。
 func (w *WindowController) CloseQuickFinder() {
 	w.QuickFinderOpen = false
+	w.qfGen++
+	w.qfLoading = false
+	w.qfDocs = nil
 }
 
 func (w *WindowController) loadQuickFinderDocsAsync() {
@@ -1506,7 +1515,7 @@ func (w *WindowController) loadQuickFinderDocsAsync() {
 	go func() {
 		entries := collect()
 		w.runOnUI(func() {
-			if w.qfGen != gen {
+			if w.qfGen != gen || !w.QuickFinderOpen {
 				return
 			}
 			w.qfDocs = entries
@@ -1733,7 +1742,7 @@ func (w *WindowController) renderQuickFinderOverlay(c *ui.Context, cfg config.Co
 		{Keys: []palette.KeyCap{{Text: "Tab"}}, Label: "README"},
 	}
 
-	palette.RenderShell(c, palette.ShellOptions{
+	if dismissed := palette.RenderShell(c, palette.ShellOptions{
 		Key:           "qf-dialog",
 		Open:          &w.QuickFinderOpen,
 		GlassEffect:   cfg.GlassEffect,
@@ -1976,7 +1985,9 @@ func (w *WindowController) renderQuickFinderOverlay(c *ui.Context, cfg config.Co
 				}
 			})
 		},
-	})
+	}); dismissed {
+		w.CloseQuickFinder()
+	}
 }
 
 func removeAtProjectToken(q string) string {

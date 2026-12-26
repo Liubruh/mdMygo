@@ -284,9 +284,14 @@ type WindowController struct {
 	extPollBusy atomic.Bool
 
 	// Hot Exit / 未保存草稿崩溃恢复备份目录与状态（单测可重定向至 t.TempDir()）。
-	BackupDir       string
-	draftBackupBusy atomic.Bool
-	lastDraftSig    string
+	BackupDir          string
+	draftBackupBusy    atomic.Bool
+	lastDraftSig       string
+	sessionBackupBusy  atomic.Bool
+	sessionSaveGen     atomic.Uint64
+	sessionWriteMu     sync.Mutex
+	lastSessionSig     string
+	lastMemReclaimUnix atomic.Int64
 
 	// 设置滑块拖动期间仅更新内存，防抖后统一落盘。
 	cfgSaveMu    sync.Mutex
@@ -441,6 +446,9 @@ func (w *WindowController) AttachWindow(win *mygo.Window) {
 	w.closed = false
 	w.winMu.Unlock()
 	w.syncWindowTitle()
+	themes.SetIconImageLoadedCallback(func() {
+		w.runOnUI(func() {})
+	})
 	if w.Store != nil {
 		w.Store.OnChange(func(next config.Config) {
 			annotstore.SetLibraryRoot(next.ActiveLibraryRoot())
@@ -459,6 +467,7 @@ func (w *WindowController) AttachWindow(win *mygo.Window) {
 
 // DetachWindow 在原生窗口关闭时解除绑定，防止后台回调操作已销毁窗口。
 func (w *WindowController) DetachWindow() {
+	themes.SetIconImageLoadedCallback(nil)
 	w.winMu.Lock()
 	w.closed = true
 	w.Win = nil
@@ -1647,6 +1656,10 @@ func isInsideUnclosedMathBefore(b *editor.Buffer, lineIdx int) bool {
 }
 
 func (w *WindowController) wrapSelection(prefix, suffix, placeholder string) {
+	if w.Editor == nil || w.Editor.Buffer == nil {
+		return
+	}
+	w.escapeReplacedBlockForEdit(w.activeTab(), "")
 	sels := w.Editor.Selections()
 	if len(sels) == 0 {
 		return
@@ -1664,33 +1677,7 @@ func (w *WindowController) wrapSelection(prefix, suffix, placeholder string) {
 }
 
 func (w *WindowController) insertBlockSnippet(snippet string, selectInsideOffset int) {
-	b := w.Editor.Buffer
-	pos := w.Editor.CursorPos()
-	lineText := b.Line(pos.Line)
-	insertAt := b.Offset(editor.Pos{Line: pos.Line, Col: len(lineText)})
-
-	prefix := "\n\n"
-	if strings.TrimSpace(lineText) == "" {
-		insertAt = b.Offset(editor.Pos{Line: pos.Line, Col: 0})
-		if pos.Line == 0 && b.Len() == 0 {
-			prefix = ""
-		} else {
-			prefix = "\n"
-		}
-	}
-	suffix := "\n\n"
-	full := prefix + snippet + suffix
-	b.Edit(editor.Edit{Start: insertAt, End: insertAt, Text: full})
-
-	caretPos := insertAt + len(full) - 1
-	if selectInsideOffset >= 0 {
-		caretPos = insertAt + len(prefix) + selectInsideOffset
-	}
-	if caretPos > b.Len() {
-		caretPos = b.Len()
-	}
-	w.Editor.Select(caretPos, caretPos)
-	w.syncBufferToHost()
+	w.insertBlockSnippetCore(w.activeTab(), snippet, selectInsideOffset, false)
 }
 
 func (w *WindowController) refreshDerivedData(cfg config.Config) {

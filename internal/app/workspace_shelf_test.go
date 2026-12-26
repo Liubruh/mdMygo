@@ -11,6 +11,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/annotstore"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
+	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
 
@@ -705,5 +706,62 @@ func TestRenameFolderAndMoveSharedSplitPaneTabs(t *testing.T) {
 	movedDoc := filepath.Join(targetDir, "paper.md")
 	if !sameFilePathClean(pane0Tab.NotesLoadedPath, movedDoc) || !sameFilePathClean(pane1Tab.NotesLoadedPath, movedDoc) {
 		t.Fatalf("expected both pane tabs updated to %q, got p0=%q p1=%q", movedDoc, pane0Tab.NotesLoadedPath, pane1Tab.NotesLoadedPath)
+	}
+}
+
+func TestImportEmptyFolderToLibraryShowsSuccessAndAppearsInSidebar(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	libDir := filepath.Join(t.TempDir(), "Library")
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	emptyDir := filepath.Join(t.TempDir(), "MyEmptyFolder")
+	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Update(func(c *config.Config) {
+		c.SetActiveLibrary(libDir)
+		c.ShowSidebar = true
+		c.SidebarTab = config.SidebarFiles
+	})
+
+	ctrl := NewWindowController(docstore.New("", "Untitled.md"), store, safeguard.New())
+	ctrl.BackupDir = t.TempDir()
+
+	ctrl.ImportPathsToLibrary([]string{emptyDir}, "", false)
+
+	dst := filepath.Join(libDir, "MyEmptyFolder")
+	if info, err := os.Stat(dst); err != nil || !info.IsDir() {
+		t.Fatalf("expected imported empty folder at %q, err=%v", dst, err)
+	}
+	if ctrl.pendingNotice == nil {
+		t.Fatalf("expected success notice after importing empty folder")
+	}
+	if ctrl.pendingNotice.kind != "success" || ctrl.pendingNotice.title != "已复制导入文档库" || ctrl.pendingNotice.desc != "已导入 1 个文件夹" {
+		t.Fatalf("unexpected notice: %+v", ctrl.pendingNotice)
+	}
+
+	tester := ui.NewTester(ctrl.View, 1200, 760)
+	tester.Frame()
+	if !tester.HasText("MyEmptyFolder") {
+		t.Fatalf("expected MyEmptyFolder visible in sidebar tree, texts=%v", tester.Texts())
+	}
+
+	// Re-importing a folder already inside the library shows the existing info notice.
+	ctrl.pendingNotice = nil
+	ctrl.ImportPathsToLibrary([]string{dst}, "", false)
+	if ctrl.pendingNotice == nil {
+		t.Fatalf("expected info notice when importing folder already inside library")
+	}
+	if ctrl.pendingNotice.kind != "info" || ctrl.pendingNotice.desc != "所选内容已在文档库中或不受支持" {
+		t.Fatalf("unexpected notice for in-library folder: %+v", ctrl.pendingNotice)
 	}
 }

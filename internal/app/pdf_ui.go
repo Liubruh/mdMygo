@@ -155,6 +155,7 @@ func (w *WindowController) flushAllPDFOnClose() {
 }
 
 func (w *WindowController) newPDFTab(absPath string) (*EditorTab, error) {
+	SyncMemoryLimit(true)
 	cfg := w.currentConfig()
 	layout := pdfview.LayoutSingle
 	if cfg.PDFDefaultLayout == string(pdfview.LayoutSpread) {
@@ -377,6 +378,8 @@ func (w *WindowController) closeTabPDFIfUnused(closing *EditorTab) {
 	}
 	delete(w.pdfPopNoteRTs, closing.PDF)
 	closing.PDF.Close()
+	closing.PDF = nil
+	w.scheduleMemoryReclaimWithPDF(false, w.hasAnyOpenPDFTab())
 }
 
 func (w *WindowController) pdfPopRT(ts *pdfview.TabState) *noteEditRuntime {

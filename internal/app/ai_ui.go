@@ -314,7 +314,7 @@ func (w *WindowController) OpenAIInline(autoTask ai.TaskKind) {
 
 	w.Palette.Close()
 	w.WorkspaceSearchOpen = false
-	w.QuickFinderOpen = false
+	w.CloseQuickFinder()
 	w.closeFindOverlay()
 	w.closeMarkdownNotePopover()
 	w.BlockPickerOpen = false

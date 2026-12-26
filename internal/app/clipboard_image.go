@@ -180,9 +180,14 @@ func (w *WindowController) saveImageBytesForPath(docPath string, data []byte, pr
 }
 
 func (w *WindowController) insertBlockSnippetIntoTab(tab *EditorTab, snippet string, selectInsideOffset int) {
+	w.insertBlockSnippetCore(tab, snippet, selectInsideOffset, true)
+}
+
+func (w *WindowController) insertBlockSnippetCore(tab *EditorTab, snippet string, selectInsideOffset int, autoSave bool) {
 	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
 		return
 	}
+	w.escapeReplacedBlockForEdit(tab, "")
 	b := tab.Editor.Buffer
 	pos := tab.Editor.CursorPos()
 	lineText := b.Line(pos.Line)
@@ -210,7 +215,9 @@ func (w *WindowController) insertBlockSnippetIntoTab(tab *EditorTab, snippet str
 	}
 	tab.Editor.Select(caretPos, caretPos)
 	w.syncTabBufferToHost(tab)
-	w.autoSaveTabIfNeeded(tab)
+	if autoSave {
+		w.autoSaveTabIfNeeded(tab)
+	}
 }
 
 func (w *WindowController) insertPastedImageIntoTab(tab *EditorTab, data []byte) bool {

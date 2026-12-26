@@ -24,6 +24,7 @@ import (
 )
 
 func main() {
+	app.ConfigureRuntimeMemory()
 	mygo.App.SetName("mdMygo")
 
 	// 若由应用内自更新重启拉起，先等待旧进程释放单实例锁与可执行文件句柄
@@ -79,7 +80,12 @@ func main() {
 	// 5. 初始化单窗口文档管理器：
 	//    - 若右键打开了具体非 PDF 文件，立即直接加载该文件内容（彻底修复误打开欢迎页的问题）
 	//    - 若目标为 PDF 文件，绝不把二进制 PDF 文本读入 Markdown 编辑器，而是走独立原生 GPU PDF 标签页管线
-	docMgr := docstore.New(app.WelcomeMarkdown, "Untitled.md")
+	//    - 仅在首次启动（无会话记录且无最近文件）时展示演示欢迎文档，避免老用户每次闪烁演示页
+	initialContent := app.WelcomeMarkdown
+	if targetFile == "" && targetDir == "" && (docstore.HasSession(docstore.DefaultBackupDir()) || len(cfg.RecentFiles) > 0) {
+		initialContent = ""
+	}
+	docMgr := docstore.New(initialContent, "Untitled.md")
 	initialPDF := ""
 	if targetFile != "" {
 		if workspace.IsPDFFile(targetFile) {
@@ -135,28 +141,29 @@ func main() {
 		ctrl.AttachWindow(win)
 		registry.Register(win, ctrl)
 
-		// 若命令行或右键启动目标为 PDF，在窗口就绪后异步打开原生 PDF 标签页（零首屏阻塞），并恢复草稿
+		// 若命令行或右键启动目标为 PDF，在窗口就绪后异步打开原生 PDF 标签页（零首屏阻塞），并异步恢复会话与草稿
 		win.Update(func() {
 			if initialPDF != "" {
 				if err := ctrl.OpenFileInPlace(initialPDF); err != nil {
 					log.Printf("warning: failed to open initial pdf %q: %v", initialPDF, err)
 				}
 			}
-			ctrl.RestoreDraftBackups()
+			ctrl.RestoreStartupAsync(targetFile == "" && targetDir == "" && initialPDF == "")
 		})
 
 		docMgr.SetOnChange(func() {
 			win.Update(func() {})
 		})
 		win.OnClose(func(_ *mygo.CloseEvent) {
-			// 关闭窗口前静默保存全部已打开标签页中绑定磁盘路径的修改，并将未命名草稿同步持久化以供下次无感恢复
+			// 关闭窗口前静默保存全部已打开标签页中绑定磁盘路径的修改，并同步持久化会话与未命名草稿以供下次无感恢复
 			ctrl.SaveAllModified()
+			ctrl.SaveSessionSync()
 			ctrl.FlushDraftBackupsSync()
 			ctrl.DetachWindow()
 			registry.Unregister(win)
 		})
 
-		// 后台轮询所有已打开文件是否被外部程序修改，并每 10 秒异步做一次未保存草稿快照（Hot Exit 崩溃恢复）
+		// 后台轮询所有已打开文件是否被外部程序修改，并每 10 秒异步做一次会话与未保存草稿快照（Hot Exit 崩溃恢复）
 		go func() {
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
@@ -169,7 +176,11 @@ func main() {
 					ctrl.PollExternalChangesAsync()
 					tickCount++
 					if tickCount%5 == 0 {
+						ctrl.SaveSessionAsync()
 						ctrl.SaveDraftBackupsAsync()
+					}
+					if tickCount == 10 {
+						ctrl.ScheduleMemoryReclaimAsync(false)
 					}
 				}
 			}

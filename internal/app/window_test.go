@@ -15,6 +15,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/docstore"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
+	"github.com/Liubruh/mdMygo/internal/livepreview"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/pdfview"
 	"github.com/Liubruh/mdMygo/internal/plugins"
@@ -2403,4 +2404,588 @@ func TestBlockquoteVerticalArrowEnterAtTailAndExit(t *testing.T) {
 	if tab3.LiveUI.AlertLine != -1 || tab3.Editor.CursorPos().Line != 0 {
 		t.Fatalf("expected KeyUp from Alert to exit to line 0, AlertLine=%d line=%d", tab3.LiveUI.AlertLine, tab3.Editor.CursorPos().Line)
 	}
+}
+
+func TestSessionSaveAndRestoreTabsSplitAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	f1 := filepath.Join(dir, "one.md")
+	f2 := filepath.Join(dir, "two.md")
+	f3 := filepath.Join(dir, "split.md")
+	longBody := "# Long\n\n" + strings.Repeat("paragraph line for scrolling test.\n\n", 45)
+	for p, body := range map[string]string{
+		f1: longBody,
+		f2: "# Two\n\nHello two.\n",
+		f3: "# Split\n\nRight pane.\n",
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Update(func(c *config.Config) {
+		c.LastWorkspace = dir
+	})
+
+	// 1. Multi-tab + horizontal split session round-trip (with non-zero ScrollY on f1).
+	ctrl1 := NewWindowController(docstore.New(WelcomeMarkdown, "Untitled.md"), store, safeguard.New())
+	ctrl1.BackupDir = backupDir
+	if err := ctrl1.OpenFileInPlace(f1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl1.OpenFileInNewTab(f2); err != nil {
+		t.Fatal(err)
+	}
+	ctrl1.Panes[0].Tabs[0].Editor.SetScrollY(240)
+	ctrl1.SplitMode = SplitHorizontal
+	ctrl1.SplitRatio = 60
+	ctrl1.Panes[1] = &EditorPane{ID: 1}
+	if err := ctrl1.openFileWithMode(1, f3, false); err != nil {
+		t.Fatal(err)
+	}
+	ctrl1.ActivePane = 1
+	ctrl1.Panes[0].ActiveIdx = 0
+	ctrl1.syncActivePointers()
+	ctrl1.SaveSessionSync()
+
+	ctrl2 := NewWindowController(docstore.New(WelcomeMarkdown, "Untitled.md"), store, safeguard.New())
+	ctrl2.BackupDir = backupDir
+	restored := ctrl2.RestoreSession()
+	if restored != 3 {
+		t.Fatalf("expected 3 restored tabs, got %d", restored)
+	}
+	if ctrl2.SplitMode != SplitHorizontal || ctrl2.SplitRatio != 60 || ctrl2.ActivePane != 1 {
+		t.Fatalf("unexpected restored split state: mode=%v ratio=%v active=%d", ctrl2.SplitMode, ctrl2.SplitRatio, ctrl2.ActivePane)
+	}
+	if len(ctrl2.Panes[0].Tabs) != 2 || ctrl2.Panes[0].ActiveIdx != 0 {
+		t.Fatalf("unexpected pane 0 tabs=%d active=%d", len(ctrl2.Panes[0].Tabs), ctrl2.Panes[0].ActiveIdx)
+	}
+	if got := ctrl2.Panes[0].Tabs[0].Host.State().Path; !sameFilePathClean(got, f1) {
+		t.Fatalf("expected pane0[0]=%s, got %s", f1, got)
+	}
+	tester2 := ui.NewTester(ctrl2.View, 1200, 760)
+	tester2.Frame()
+	tester2.Frame()
+	tester2.Frame()
+	if ctrl2.Panes[0].Tabs[0].Editor.ScrollY() < 180 {
+		t.Fatalf("expected ScrollY preserved after rendered frames (not wiped by revealFit), got %v", ctrl2.Panes[0].Tabs[0].Editor.ScrollY())
+	}
+	if len(ctrl2.Panes[1].Tabs) != 1 || !sameFilePathClean(ctrl2.Panes[1].Tabs[0].Host.State().Path, f3) {
+		t.Fatalf("unexpected pane 1 tabs=%v", ctrl2.Panes[1].Tabs)
+	}
+
+	// 2. Crash recovery drafts apply onto restored tab without duplicating it.
+	if err := docstore.SaveDrafts(backupDir, []docstore.DraftSnapshot{{
+		ID: "file-1", OrigPath: f2, Name: "two.md", Content: "# Two\n\nRecovered draft.\n",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := ctrl2.RestoreDraftBackups(); n != 1 {
+		t.Fatalf("expected 1 draft restored, got %d", n)
+	}
+	if len(ctrl2.Panes[0].Tabs) != 2 {
+		t.Fatalf("expected draft recovery not to duplicate tab f2, got %d tabs", len(ctrl2.Panes[0].Tabs))
+	}
+	if got := ctrl2.Panes[0].Tabs[1].Editor.Buffer.String(); !strings.Contains(got, "Recovered draft.") {
+		t.Fatalf("expected recovered draft content on f2, got %q", got)
+	}
+
+	// 3. When session.json exists but all saved files are missing/empty, clear WelcomeMarkdown to blank.
+	missingBackup := filepath.Join(t.TempDir(), "empty-session")
+	if err := docstore.SaveSession(missingBackup, docstore.SessionSnapshot{
+		Version: 1,
+		Panes:   []docstore.SessionPane{{Tabs: []docstore.SessionTab{{Path: filepath.Join(dir, "gone.md")}}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl3 := NewWindowController(docstore.New(WelcomeMarkdown, "Untitled.md"), store, safeguard.New())
+	ctrl3.BackupDir = missingBackup
+	if got := ctrl3.RestoreSession(); got != 0 {
+		t.Fatalf("expected 0 restored tabs for missing file, got %d", got)
+	}
+	if ctrl3.Host.Content() != "" || ctrl3.activeTab().Editor.Buffer.String() != "" {
+		t.Fatalf("expected WelcomeMarkdown cleared to blank for returning user, got %q", ctrl3.activeTab().Editor.Buffer.String())
+	}
+
+	// 4. Upgrade fallback: no session.json yet, falls back to first existing RecentFiles entry.
+	noSessBackup := filepath.Join(t.TempDir(), "no-session")
+	store4, err := config.LoadStore(filepath.Join(t.TempDir(), "settings4.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store4.Update(func(c *config.Config) {
+		c.RecentFiles = []string{filepath.Join(dir, "deleted.md"), f2}
+	})
+	ctrl4 := NewWindowController(docstore.New(WelcomeMarkdown, "Untitled.md"), store4, safeguard.New())
+	ctrl4.BackupDir = noSessBackup
+	if got := ctrl4.RestoreSession(); got != 1 {
+		t.Fatalf("expected upgrade fallback to open 1 recent file, got %d", got)
+	}
+	if !sameFilePathClean(ctrl4.Host.State().Path, f2) {
+		t.Fatalf("expected fallback to open %s, got %s", f2, ctrl4.Host.State().Path)
+	}
+
+	// 5. Empty dead split pane guard: when pane 1 fails open, revert to single pane.
+	badPlan := sessionRestorePlan{
+		exists:     true,
+		splitMode:  SplitHorizontal,
+		splitRatio: 55,
+		isSplit:    true,
+		p0Tabs:     []docstore.SessionTab{{Path: f1}},
+		p1Tabs:     []docstore.SessionTab{{Path: dir}}, // dir fails OpenFile
+		preloaded:  map[string]*preloadedSessionDoc{},
+	}
+	ctrl5 := NewWindowController(docstore.New(WelcomeMarkdown, "Untitled.md"), store, safeguard.New())
+	ctrl5.BackupDir = filepath.Join(t.TempDir(), "dead-split")
+	ctrl5.applySessionPlan(badPlan)
+	if ctrl5.SplitMode != SplitNone || ctrl5.Panes[1] != nil || ctrl5.ActivePane != 0 {
+		t.Fatalf("expected dead split pane reset to single pane, got mode=%v pane1=%v active=%d", ctrl5.SplitMode, ctrl5.Panes[1], ctrl5.ActivePane)
+	}
+
+	// 6. Async preloaded path: matching disk draft must not blank out preloaded session tab,
+	//    and dirty draft for pane-0 tab must not overwrite pane-1 active tab when ActivePane==1.
+	asyncBackup := filepath.Join(t.TempDir(), "async-session")
+	if err := docstore.SaveSession(asyncBackup, docstore.SessionSnapshot{
+		Version:    1,
+		SplitMode:  int(SplitHorizontal),
+		SplitRatio: 55,
+		ActivePane: 1,
+		Panes: []docstore.SessionPane{
+			{ActiveIdx: 0, Tabs: []docstore.SessionTab{{Path: f1}, {Path: f2}}},
+			{ActiveIdx: 0, Tabs: []docstore.SessionTab{{Path: f3}}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := docstore.SaveDrafts(asyncBackup, []docstore.DraftSnapshot{
+		{ID: "d-match", OrigPath: f1, Name: "one.md", Content: longBody},
+		{ID: "d-dirty", OrigPath: f2, Name: "two.md", Content: "# Two\n\nAsync recovered draft.\n"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plan6 := prepareSessionRestorePlan(asyncBackup, nil, true)
+	ctrl6 := NewWindowController(docstore.New(WelcomeMarkdown, "Untitled.md"), store, safeguard.New())
+	ctrl6.BackupDir = asyncBackup
+	ctrl6.applySessionPlan(plan6)
+	ctrl6.applyDraftSnapshots(asyncBackup, plan6.drafts, plan6.preloaded, plan6.skipDraftPaths)
+	if ctrl6.Panes[0].Tabs[0].Host == nil || ctrl6.Panes[0].Tabs[0].Editor.Buffer.String() != longBody {
+		t.Fatalf("expected f1 content & Host preserved despite matching disk draft")
+	}
+	if got := ctrl6.Panes[0].Tabs[1].Editor.Buffer.String(); !strings.Contains(got, "Async recovered draft.") {
+		t.Fatalf("expected dirty draft applied to f2 in pane 0, got %q", got)
+	}
+	if got := ctrl6.Panes[1].Tabs[0].Editor.Buffer.String(); got != "# Split\n\nRight pane.\n" {
+		t.Fatalf("expected pane 1 tab f3 untouched, got %q", got)
+	}
+}
+
+func TestAdaptiveBottomSpacerOverscrollOnMultiPageDoc(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Update(func(c *config.Config) {
+		c.ShowSidebar = false
+		c.GlassEffect = false
+		c.TypewriterMode = false
+		c.EnableStats = true
+	})
+
+	// 1. Short doc: stays at base spacer 72px, no spurious scrollbar.
+	shortCtrl := NewWindowController(docstore.New("# Short\n\nOne line.\n", "short.md"), store, safeguard.New())
+	shortTester := ui.NewTester(shortCtrl.View, 1200, 760)
+	shortTester.Frame()
+	shortTester.Frame()
+	shortTab := shortCtrl.activeTab()
+	if shortTab.lastAppliedBottomSpacer != 72 {
+		t.Fatalf("expected short doc bottom spacer 72, got %v", shortTab.lastAppliedBottomSpacer)
+	}
+	if shortTab.Editor.LineTop(shortTab.Editor.Buffer.LineCount()) > shortTab.Editor.ViewportHeight() {
+		t.Fatalf("expected short doc to fit within viewport without spurious scrollbar")
+	}
+
+	// 2. Long doc (>1 page): expands bottom spacer to [200, 420] so last line has breathing room.
+	var sb strings.Builder
+	sb.WriteString("# Long Document\n\n")
+	for i := 1; i <= 85; i++ {
+		sb.WriteString("Line ")
+		sb.WriteString(strings.Repeat("content ", 3))
+		sb.WriteByte('\n')
+	}
+	sb.WriteString("FINAL_SENTINEL_LINE")
+	longCtrl := NewWindowController(docstore.New(sb.String(), "long.md"), store, safeguard.New())
+	longTester := ui.NewTester(longCtrl.View, 1200, 760)
+	longTester.Frame()
+	longTester.Frame()
+	longTester.Frame()
+	longTab := longCtrl.activeTab()
+	if longTab.lastAppliedBottomSpacer < 200 || longTab.lastAppliedBottomSpacer > 420 {
+		t.Fatalf("expected long doc overscroll bottom spacer in [200, 420], got %v", longTab.lastAppliedBottomSpacer)
+	}
+	// Scroll to the very bottom and confirm trailing blank area sits below the last line.
+	lastLine := longTab.Editor.Buffer.LineCount() - 1
+	totalH := longTab.Editor.LineTop(longTab.Editor.Buffer.LineCount())
+	viewH := longTab.Editor.ViewportHeight()
+	longTab.Editor.SetScrollY(max(0, totalH-viewH))
+	longTester.Frame()
+	lastLineTopY := longTab.Editor.LineTop(lastLine) - longTab.Editor.ScrollY()
+	if gap := viewH - lastLineTopY; gap < 200 {
+		t.Fatalf("expected generous blank area below last line (gap>=200), got gap=%v (viewH=%v lastLineTopY=%v totalH=%v scrollY=%v spacer=%v)",
+			gap, viewH, lastLineTopY, totalH, longTab.Editor.ScrollY(), longTab.lastAppliedBottomSpacer)
+	}
+	if statsEl, ok := longTester.AccessByRole(ui.RoleButton, "点击查看详细字数与段落统计"); !ok || statsEl.Bounds.H <= 0 {
+		t.Fatalf("expected doc-end-stats visible right below last line, ok=%v info=%+v", ok, statsEl)
+	} else if belowStats := float32(viewH) - (statsEl.Bounds.Y + statsEl.Bounds.H); belowStats < 120 {
+		t.Fatalf("expected blank breathing room below doc-end-stats (belowStats>=120), got %v (stats=%+v viewH=%v)", belowStats, statsEl.Bounds, viewH)
+	}
+
+	// 3. Source mode on long doc retains bottom overscroll space.
+	longCtrl.ToggleSourceMode()
+	longTester.Frame()
+	longTester.Frame()
+	if longTab.lastAppliedBottomSpacer < 200 || longTab.lastAppliedBottomSpacer > 420 {
+		t.Fatalf("expected source mode long doc overscroll bottom spacer in [200, 420], got %v", longTab.lastAppliedBottomSpacer)
+	}
+}
+
+func TestTypeHeadingBelowTrailingTablePreservesTable(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastRow := `| Jensen 不等式 | 数学化简工具 | 多分支混合时，log 里套加法不好算，用它把 NLL 放缩成"各分支 NLL 的加权和"来近似优化 |`
+	src := "上文说明\n\n" +
+		"| 概念 | 扮演的角色 | 一句话大白话 |\n" +
+		"| --- | --- | --- |\n" +
+		"| MLE | 统计思想 / 大目标 | 让真实结果出现的概率越大越好 |\n" +
+		"| NLL | 具体的损失函数 | 给 MLE 取对数、加负号 |\n" +
+		lastRow
+	ctrl := NewWindowController(docstore.New(src, "trailing-table.md"), store, safeguard.New())
+	tester := ui.NewTester(ctrl.View, 1200, 760)
+	for range 4 {
+		tester.Frame()
+	}
+	tab := ctrl.activeTab()
+	lastLine := tab.Editor.Buffer.LineCount() - 1
+
+	// Click directly on the phantom empty row below the rendered trailing table (above doc-end-stats block).
+	lastOff := tab.Editor.Buffer.Offset(editor.Pos{Line: lastLine, Col: 0})
+	statsEl, hasStats := tester.AccessByRole(ui.RoleButton, "点击查看详细字数与段落统计")
+	if !hasStats {
+		t.Fatalf("expected doc-end-stats button below trailing table")
+	}
+	phantomTop := tab.Editor.LineTop(lastLine) - tab.Editor.ScrollY()
+	// Verify the editor's own caret rect for Pos{Line: lastLine, Col: 0} matches the phantom row above doc-end-stats.
+	clickX := statsEl.Bounds.X - 240
+	if clickX < 300 {
+		clickX = statsEl.Bounds.X + 20
+	}
+	// doc-end-stats sits inside its own editor.Block with 18px top padding; click just above that block on the phantom line.
+	clickY := statsEl.Bounds.Y - 28
+	if rLast, ok := tab.Editor.Rect(lastOff); ok {
+		clickY = rLast.Y + rLast.H*0.5
+		if clickX < 200 {
+			clickX = rLast.X + 40
+		}
+	}
+	tester.ClickAt(clickX, clickY)
+	tester.Frame()
+	if gotPos := tab.Editor.CursorPos(); gotPos.Line != lastLine || gotPos.Col != 0 {
+		t.Fatalf("expected click on phantom EOF row to place caret at (%d,0), got %+v (click=%v,%v stats=%+v phantomTop=%v)",
+			lastLine, gotPos, clickX, clickY, statsEl.Bounds, phantomTop)
+	}
+
+	// Mere click must never dirty a clean document.
+	if tab.Host.State().Edited {
+		t.Fatalf("expected document to stay clean after mere click below trailing table")
+	}
+
+	tester.Type("## 二级标题")
+	tester.Frame()
+	tester.Frame()
+
+	got := tab.Editor.Buffer.String()
+	if strings.Contains(got, "##|") || strings.Contains(got, "## "+lastRow) {
+		t.Fatalf("expected typing ## below trailing table not to corrupt last row, got:\n%s", got)
+	}
+	wantSuffix := lastRow + "\n## 二级标题"
+	if !strings.HasSuffix(got, wantSuffix) {
+		t.Fatalf("expected buffer to end with %q, got:\n%s", wantSuffix, got)
+	}
+	if _, _, ok := livepreview.ReplacedBlockSpanAt(tab.Editor.Buffer, lastLine); !ok {
+		t.Fatalf("expected table to remain intact as a replaced block after typing heading below")
+	}
+}
+
+func TestReplacedBlockBoundaryEditingAndGuards(t *testing.T) {
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Enter below trailing table / fenced code / blockquote creates a clean trailing line.
+	for name, src := range map[string]string{
+		"table":      "| A | B |\n| - | - |\n| 1 | 2 |",
+		"code":       "```go\nfmt.Println(1)\n```",
+		"blockquote": "> quote line 1\n> quote line 2",
+	} {
+		t.Run("enter_eof_"+name, func(t *testing.T) {
+			ctrl := NewWindowController(docstore.New(src, name+".md"), store, safeguard.New())
+			tester := ui.NewTester(ctrl.View, 1140, 760)
+			tester.Frame()
+			tab := ctrl.activeTab()
+			last := tab.Editor.Buffer.LineCount() - 1
+			off := tab.Editor.Buffer.Offset(editor.Pos{Line: last, Col: 0})
+			tab.Editor.Select(off, off)
+			tester.Frame()
+			tester.Key(0, ui.KeyEnter)
+			tester.Frame()
+			want := src + "\n"
+			if got := tab.Editor.Buffer.String(); got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+
+	// 2. Block picker / SetCurrentLineBlockType("h2", false) on EOF phantom line creates H2 below table.
+	t.Run("block_picker_h2_below_table", func(t *testing.T) {
+		src := "| A | B |\n| - | - |\n| 1 | 2 |"
+		ctrl := NewWindowController(docstore.New(src, "bp-table.md"), store, safeguard.New())
+		tester := ui.NewTester(ctrl.View, 1140, 760)
+		tester.Frame()
+		tab := ctrl.activeTab()
+		last := tab.Editor.Buffer.LineCount() - 1
+		off := tab.Editor.Buffer.Offset(editor.Pos{Line: last, Col: 0})
+		tab.Editor.Select(off, off)
+		ctrl.SetCurrentLineBlockType("h2", false)
+		tester.Frame()
+		want := src + "\n## "
+		if got := tab.Editor.Buffer.String(); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	// 3. Backspace on EOF phantom line and at Col 0 of non-empty line below table never merges rows.
+	t.Run("backspace_safety", func(t *testing.T) {
+		eofSrc := "| A | B |\n| - | - |\n| 1 | 2 |"
+		ctrl := NewWindowController(docstore.New(eofSrc, "bs-eof.md"), store, safeguard.New())
+		tester := ui.NewTester(ctrl.View, 1140, 760)
+		tester.Frame()
+		tab := ctrl.activeTab()
+		off := tab.Editor.Buffer.Offset(editor.Pos{Line: 2, Col: 0})
+		tab.Editor.Select(off, off)
+		tester.Key(0, ui.KeyBackspace)
+		tester.Frame()
+		if got := tab.Editor.Buffer.String(); got != eofSrc {
+			t.Fatalf("expected EOF backspace inside table to be no-op, got %q", got)
+		}
+
+		belowSrc := "| A | B |\n| - | - |\n| 1 | 2 |\nnext paragraph"
+		ctrl2 := NewWindowController(docstore.New(belowSrc, "bs-below.md"), store, safeguard.New())
+		tester2 := ui.NewTester(ctrl2.View, 1140, 760)
+		tester2.Frame()
+		tab2 := ctrl2.activeTab()
+		nextOff := tab2.Editor.Buffer.Offset(editor.Pos{Line: 3, Col: 0})
+		tab2.Editor.Select(nextOff, nextOff)
+		tester2.Key(0, ui.KeyBackspace)
+		tester2.Frame()
+		if got := tab2.Editor.Buffer.String(); got != belowSrc {
+			t.Fatalf("expected backspace at col 0 of non-empty line below table to be no-op, got %q", got)
+		}
+	})
+
+	// 4. Typing at LineStart(first) of a non-EOF table inserts a new line above without breaking header.
+	t.Run("type_above_non_eof_table", func(t *testing.T) {
+		src := "| A | B |\n| - | - |\n| 1 | 2 |\nafter"
+		ctrl := NewWindowController(docstore.New(src, "above-table.md"), store, safeguard.New())
+		tester := ui.NewTester(ctrl.View, 1140, 760)
+		tester.Frame()
+		tab := ctrl.activeTab()
+		tab.Editor.Select(0, 0)
+		tester.Type("## 标题")
+		tester.Frame()
+		want := "## 标题\n" + src
+		if got := tab.Editor.Buffer.String(); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	// 5. ObserveInput(InputCompose) escapes trailing table before IME composition commits.
+	t.Run("ime_escape_below_table", func(t *testing.T) {
+		prevLang := i18n.Current()
+		i18n.Set(string(i18n.ZH))
+		defer i18n.Set(string(prevLang))
+
+		src := "| A | B |\n| - | - |\n| 1 | 2 |"
+		ctrl := NewWindowController(docstore.New(src, "ime-table.md"), store, safeguard.New())
+		tester := ui.NewTester(ctrl.View, 1140, 760)
+		for range 3 {
+			tester.Frame()
+		}
+		tab := ctrl.activeTab()
+		off := tab.Editor.Buffer.Offset(editor.Pos{Line: 2, Col: 0})
+		clickX := float32(600)
+		if statsEl, ok := tester.AccessByRole(ui.RoleButton, "点击查看详细字数与段落统计"); ok && statsEl.Bounds.X > 320 {
+			clickX = statsEl.Bounds.X - 200
+		}
+		rLast, ok := tab.Editor.Rect(off)
+		if !ok {
+			t.Fatalf("expected rect for phantom EOF line below trailing table")
+		}
+		tester.ClickAt(clickX, rLast.Y+rLast.H*0.5)
+		tester.Frame()
+		if gotPos := tab.Editor.CursorPos(); gotPos.Line != 2 || gotPos.Col != 0 {
+			t.Fatalf("expected caret at (2,0) after click, got %+v", gotPos)
+		}
+		tester.Compose("zhongwen", 8)
+		tester.Frame()
+		if got := tab.Editor.Buffer.String(); got != src+"\nzhongwen" {
+			t.Fatalf("after Compose expected %q, got %q", src+"\nzhongwen", got)
+		}
+		tester.Compose("", 0)
+		tester.Type("中文")
+		tester.Frame()
+		want := src + "\n中文"
+		if got := tab.Editor.Buffer.String(); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	// 6. Modified editing keys never corrupt EOF trailing table rows.
+	t.Run("modified_keys_eof_table", func(t *testing.T) {
+		src := "| A | B |\n| - | - |\n| 1 | 2 |"
+		ctrl := NewWindowController(docstore.New(src, "mod-table.md"), store, safeguard.New())
+		tester := ui.NewTester(ctrl.View, 1140, 760)
+		tester.Frame()
+		tab := ctrl.activeTab()
+		off := tab.Editor.Buffer.Offset(editor.Pos{Line: 2, Col: 0})
+		tab.Editor.Select(off, off)
+		for _, tc := range []struct {
+			mods ui.Modifiers
+			key  ui.Key
+		}{
+			{ui.Shift, ui.KeyBackspace},
+			{ui.Ctrl, ui.KeyBackspace},
+			{ui.Ctrl, ui.KeyDelete},
+			{ui.Shift, ui.KeyDelete},
+		} {
+			tester.Key(tc.mods, tc.key)
+			tester.Frame()
+			if got := tab.Editor.Buffer.String(); got != src {
+				t.Fatalf("mods=%v key=%v mutated trailing table: %q", tc.mods, tc.key, got)
+			}
+		}
+		// Ctrl+Shift+K is InsertCodeBlock at app shortcut level; verify editor OnInput blocks DeleteLine directly.
+		if !tab.Editor.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl | ui.Shift, Key: ui.KeyK}) {
+			t.Fatalf("expected OnInput to swallow Ctrl+Shift+K (DeleteLine) inside replaced block")
+		}
+		if got := tab.Editor.Buffer.String(); got != src {
+			t.Fatalf("Ctrl+Shift+K OnInput mutated trailing table: %q", got)
+		}
+		// Shift+Enter and Ctrl+Enter cleanly open a new line below without breaking the table.
+		tester.Key(ui.Shift, ui.KeyEnter)
+		tester.Frame()
+		if got := tab.Editor.Buffer.String(); got != src+"\n" {
+			t.Fatalf("Shift+Enter got %q, want %q", got, src+"\n")
+		}
+		tab.Editor.Select(off, off)
+		tester.Key(ui.Ctrl, ui.KeyEnter)
+		tester.Frame()
+		if got := tab.Editor.Buffer.String(); got != src+"\n\n" {
+			t.Fatalf("Ctrl+Enter got %q, want %q", got, src+"\n\n")
+		}
+	})
+
+	// 7. wrapSelection and insertBlockSnippet escape replaced blocks instead of breaking syntax.
+	t.Run("wrap_selection_and_insert_snippet_escape", func(t *testing.T) {
+		src := "| A | B |\n| - | - |\n| 1 | 2 |"
+		ctrl := NewWindowController(docstore.New(src, "wrap-table.md"), store, safeguard.New())
+		tester := ui.NewTester(ctrl.View, 1140, 760)
+		tester.Frame()
+		tab := ctrl.activeTab()
+		off := tab.Editor.Buffer.Offset(editor.Pos{Line: 2, Col: 0})
+		tab.Editor.Select(off, off)
+		ctrl.wrapSelection("**", "**", "加粗文本")
+		tester.Frame()
+		wantWrap := src + "\n**加粗文本**"
+		if got := tab.Editor.Buffer.String(); got != wantWrap {
+			t.Fatalf("wrapSelection got %q, want %q", got, wantWrap)
+		}
+
+		// InsertHorizontalRule when caret is on line 0 of a table must place HR above, not split header/delimiter.
+		ctrl2 := NewWindowController(docstore.New(src, "snippet-table.md"), store, safeguard.New())
+		tester2 := ui.NewTester(ctrl2.View, 1140, 760)
+		tester2.Frame()
+		tab2 := ctrl2.activeTab()
+		tab2.Editor.Select(0, 0)
+		ctrl2.InsertHorizontalRule()
+		tester2.Frame()
+		if got := tab2.Editor.Buffer.String(); !strings.Contains(got, "| A | B |\n| - | - |\n| 1 | 2 |") {
+			t.Fatalf("expected table intact after InsertHorizontalRule at line 0, got:\n%s", got)
+		}
+	})
+
+	// 8. Forward Delete at EOL of non-empty line above a replaced block never merges syntax.
+	t.Run("forward_delete_above_replaced_block", func(t *testing.T) {
+		src := "above\n| A | B |\n| - | - |\n| 1 | 2 |"
+		ctrl := NewWindowController(docstore.New(src, "fdel-table.md"), store, safeguard.New())
+		tester := ui.NewTester(ctrl.View, 1140, 760)
+		tester.Frame()
+		tab := ctrl.activeTab()
+		eol := len("above")
+		tab.Editor.Select(eol, eol)
+		tester.Key(0, ui.KeyDelete)
+		tester.Frame()
+		if got := tab.Editor.Buffer.String(); got != src {
+			t.Fatalf("KeyDelete at EOL mutated table: %q", got)
+		}
+		tester.Key(ui.Ctrl, ui.KeyDelete)
+		tester.Frame()
+		if got := tab.Editor.Buffer.String(); got != src {
+			t.Fatalf("Ctrl+Delete at EOL mutated table: %q", got)
+		}
+
+		emptyAbove := "\n| A | B |\n| - | - |\n| 1 | 2 |"
+		ctrl2 := NewWindowController(docstore.New(emptyAbove, "fdel-empty.md"), store, safeguard.New())
+		tester2 := ui.NewTester(ctrl2.View, 1140, 760)
+		tester2.Frame()
+		tab2 := ctrl2.activeTab()
+		tab2.Editor.Select(0, 0)
+		tester2.Key(0, ui.KeyDelete)
+		tester2.Frame()
+		want := "| A | B |\n| - | - |\n| 1 | 2 |"
+		if got := tab2.Editor.Buffer.String(); got != want {
+			t.Fatalf("KeyDelete on empty line above table got %q, want %q", got, want)
+		}
+	})
+
+	// 9. Source mode remains completely unaffected.
+	t.Run("source_mode_unaffected", func(t *testing.T) {
+		src := "| A | B |\n| - | - |\n| 1 | 2 |"
+		ctrl := NewWindowController(docstore.New(src, "src-mode.md"), store, safeguard.New())
+		tester := ui.NewTester(ctrl.View, 1140, 760)
+		ctrl.ToggleSourceMode()
+		tester.Frame()
+		tab := ctrl.activeTab()
+		off := tab.Editor.Buffer.Offset(editor.Pos{Line: 2, Col: 0})
+		tab.Editor.Select(off, off)
+		tester.Type("##")
+		tester.Frame()
+		want := "| A | B |\n| - | - |\n##| 1 | 2 |"
+		if got := tab.Editor.Buffer.String(); got != want {
+			t.Fatalf("expected source mode edit directly at col 0, got %q want %q", got, want)
+		}
+	})
 }

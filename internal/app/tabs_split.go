@@ -88,27 +88,31 @@ type EditorTab struct {
 	lastDecComplex  bool
 
 	// 每个标签页独立的即时渲染装饰缓存键，避免分屏或切换标签时相互污染
-	lastDecVer             uint64
-	lastDecCaretKey        string
-	lastDecFontSize        int
-	lastDecFontFamily      string
-	lastDecThemeID         string
-	lastDecPath            string
-	lastDecAssetEpoch      uint64
-	lastDecUIRev           uint64
-	lastDecEnabled         bool
-	lastDecCompactBlanks   bool
-	lastDecSuppressReveal  bool
-	lastDecShowLineNumbers bool
-	lastDecGlassEffect     bool
-	lastDecTopSpacer       float32
-	lastDecBottomSpacer    float32
-	lastDecViewportW       float32
-	lastViewportH          float32
-	lastViewportW          float32
-	lastTypewriterLine     int
-	lastDecFindSig         string
-	cachedLiveTextBgs      []editor.TextBackground
+	lastDecVer              uint64
+	lastDecCaretKey         string
+	lastDecFontSize         int
+	lastDecFontFamily       string
+	lastDecThemeID          string
+	lastDecPath             string
+	lastDecAssetEpoch       uint64
+	lastDecUIRev            uint64
+	lastDecEnabled          bool
+	lastDecCompactBlanks    bool
+	lastDecSuppressReveal   bool
+	lastDecShowLineNumbers  bool
+	lastDecGlassEffect      bool
+	lastDecTopSpacer        float32
+	lastDecBottomSpacer     float32
+	lastAppliedBottomSpacer float32
+	lastDecSourceLineCount  int
+	lastDecViewportW        float32
+	lastViewportH           float32
+	lastViewportW           float32
+	lastTypewriterLine      int
+	pendingRestoreScrollY   float64
+	restoreScrollFrames     int
+	lastDecFindSig          string
+	cachedLiveTextBgs       []editor.TextBackground
 
 	// 论文高亮与富文本批注缓存状态（伴生存储于 .mdmygo/<filename>.notes.json，绝不污染原 .md）
 	Notes                  []annotations.Note
@@ -189,6 +193,24 @@ func (w *WindowController) syncActivePointers() {
 			if !stillVisible {
 				prev.PDF.TrimMemory()
 			}
+		} else if !prev.IsPDF && prev.LiveUI != nil {
+			prevVisible := false
+			if w.SplitMode != SplitNone {
+				otherIdx := 1 - w.ActivePane
+				if otherIdx >= 0 && otherIdx < len(w.Panes) && w.Panes[otherIdx] != nil {
+					if ot := w.Panes[otherIdx].activeTab(); ot == prev {
+						prevVisible = true
+					}
+				}
+			}
+			if !prevVisible {
+				if prev.Editor != nil && prev.Editor.Buffer != nil {
+					if livepreview.FlushCodeSessions(prev.Editor.Buffer, prev.LiveUI) {
+						w.syncTabBufferToHost(prev)
+					}
+				}
+				prev.LiveUI.TrimMemory()
+			}
 		}
 		if w.pdfEditingAnnID != "" {
 			w.commitPDFNoteEdit(prev)
@@ -202,6 +224,7 @@ func (w *WindowController) syncActivePointers() {
 		if w.AI.open && w.AI.target.tab != tab {
 			w.CloseAIInline()
 		}
+		w.ScheduleMemoryReclaim(false)
 	}
 	w.lastActiveTab = tab
 	changed := w.Editor != tab.Editor || w.Host != tab.Host || prev != tab
@@ -427,6 +450,9 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 			}
 		}
 	}
+	if w.handleReplacedBlockBoundaryInput(tab, ev) {
+		return true
+	}
 	// 1. 修复代码块输入 ``` 时自动补全为 ```` 的问题：
 	if ev.Kind == ui.InputText && ev.Text == "`" {
 		sels := tab.Editor.Selections()
@@ -531,6 +557,138 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 	if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab && (ev.Mods == 0 || ev.Mods == ui.Shift) {
 		if w.handleMarkdownListIndent(tab, ev.Mods == ui.Shift) {
 			return true
+		}
+	}
+	return false
+}
+
+func replacedBlockInsertTarget(b *editor.Buffer, first, last, curLine int) (insertOff int, insertAbove bool) {
+	if curLine == last && last == b.LineCount()-1 {
+		return b.Len(), false
+	}
+	if curLine == first {
+		return b.Offset(editor.Pos{Line: first, Col: 0}), true
+	}
+	return b.Offset(editor.Pos{Line: last, Col: len(b.Line(last))}), false
+}
+
+func (w *WindowController) escapeReplacedBlockForEdit(tab *EditorTab, text string) bool {
+	if tab == nil || tab.IsPDF || tab.Editor == nil || tab.Editor.Buffer == nil || tab.Editor.ReadOnly || !w.currentConfig().EnableLivePreview {
+		return false
+	}
+	if tab.LiveUI != nil && tab.LiveUI.HasActiveSubEditor() {
+		return false
+	}
+	sels := tab.Editor.Selections()
+	if len(sels) != 1 || sels[0].Start() != sels[0].End() {
+		return false
+	}
+	b := tab.Editor.Buffer
+	pos := b.Pos(sels[0].Head)
+	first, last, ok := livepreview.ReplacedBlockSpanAt(b, pos.Line)
+	if !ok {
+		return false
+	}
+	insertOff, above := replacedBlockInsertTarget(b, first, last, pos.Line)
+	if above {
+		b.Edit(editor.Edit{Start: insertOff, End: insertOff, Text: text + "\n"})
+		caret := insertOff + len(text)
+		tab.Editor.Select(caret, caret)
+	} else {
+		b.Edit(editor.Edit{Start: insertOff, End: insertOff, Text: "\n" + text})
+		caret := insertOff + 1 + len(text)
+		tab.Editor.Select(caret, caret)
+	}
+	w.syncTabBufferToHost(tab)
+	return true
+}
+
+func (w *WindowController) handleReplacedBlockBoundaryInput(tab *EditorTab, ev ui.InputEvent) bool {
+	if tab == nil || tab.IsPDF || tab.Editor == nil || tab.Editor.Buffer == nil || tab.Editor.ReadOnly || !w.currentConfig().EnableLivePreview {
+		return false
+	}
+	if tab.LiveUI != nil && tab.LiveUI.HasActiveSubEditor() {
+		return false
+	}
+	sels := tab.Editor.Selections()
+	if len(sels) != 1 || sels[0].Start() != sels[0].End() {
+		return false
+	}
+	b := tab.Editor.Buffer
+	pos := b.Pos(sels[0].Head)
+	first, last, ok := livepreview.ReplacedBlockSpanAt(b, pos.Line)
+	isDeleteCmd := ev.Kind == ui.InputCommand && ev.Text == "delete"
+	isAnyBackspace := (ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyBackspace) || isDeleteCmd
+	if !ok {
+		lineTrimmedRight := strings.TrimRight(b.Line(pos.Line), "\r")
+		nonEmpty := strings.TrimSpace(lineTrimmedRight) != ""
+		if isAnyBackspace && pos.Col == 0 && pos.Line > 0 && nonEmpty {
+			if !livepreview.HorizontalRuleAt(b, pos.Line-1) {
+				if _, _, prevReplaced := livepreview.ReplacedBlockSpanAt(b, pos.Line-1); prevReplaced {
+					return true
+				}
+			}
+		}
+		isForwardDelete := ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyDelete && ev.Mods != ui.Shift
+		if isForwardDelete && pos.Col >= len(lineTrimmedRight) && pos.Line+1 < b.LineCount() && nonEmpty {
+			if !livepreview.HorizontalRuleAt(b, pos.Line+1) {
+				if _, _, nextReplaced := livepreview.ReplacedBlockSpanAt(b, pos.Line+1); nextReplaced {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if ev.Kind == ui.InputText && ev.Text != "" {
+		return w.escapeReplacedBlockForEdit(tab, ev.Text)
+	}
+	if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEnter && (ev.Mods&ui.Alt) == 0 {
+		return w.escapeReplacedBlockForEdit(tab, "")
+	}
+	isTextPaste := (ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyV && (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 && (ev.Mods&(ui.Alt|ui.Shift)) == 0) ||
+		(ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyInsert && ev.Mods == ui.Shift) ||
+		(ev.Kind == ui.InputCommand && (ev.Text == "paste" || ev.Text == "pasteAndMatchStyle"))
+	if isTextPaste {
+		w.escapeReplacedBlockForEdit(tab, "")
+		return false
+	}
+	isPlainOrShiftBackspace := (ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyBackspace && (ev.Mods == 0 || ev.Mods == ui.Shift)) || isDeleteCmd
+	if isPlainOrShiftBackspace {
+		if pos.Line == first && pos.Col == 0 && first > 0 && strings.TrimSpace(strings.TrimRight(b.Line(first-1), "\r")) == "" {
+			return false
+		}
+		if first == last && livepreview.HorizontalRuleAt(b, first) {
+			return livepreview.DeleteHorizontalRuleLine(tab.Editor, first, func() { w.syncTabBufferToHost(tab) })
+		}
+		return true
+	}
+	if ev.Kind == ui.InputCommand && ev.Text == "cut" {
+		return true
+	}
+	if ev.Kind == ui.InputKeyDown {
+		switch ev.Key {
+		case ui.KeyBackspace, ui.KeyDelete, ui.KeyTab:
+			return true
+		case ui.KeyX:
+			if (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 && (ev.Mods&(ui.Alt|ui.Shift)) == 0 {
+				return true
+			}
+		case ui.KeyK:
+			if (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 && (ev.Mods&ui.Shift) != 0 {
+				return true
+			}
+		case ui.KeyUp, ui.KeyDown:
+			if (ev.Mods&ui.Alt) != 0 && (ev.Mods&(ui.Ctrl|ui.Cmd)) == 0 {
+				return true
+			}
+		case ui.KeyBracketLeft, ui.KeyBracketRight:
+			if (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 && (ev.Mods&(ui.Alt|ui.Shift)) == 0 {
+				return true
+			}
+		case ui.KeyJ, ui.KeyT:
+			if ev.Mods == ui.Ctrl {
+				return true
+			}
 		}
 	}
 	return false
@@ -1136,6 +1294,11 @@ func (w *WindowController) CloseTab(paneIdx, tabIdx int) {
 		return
 	}
 	closing := pane.Tabs[tabIdx]
+	if !closing.IsPDF && closing.LiveUI != nil && closing.Editor != nil && closing.Editor.Buffer != nil {
+		if livepreview.FlushCodeSessions(closing.Editor.Buffer, closing.LiveUI) {
+			w.syncTabBufferToHost(closing)
+		}
+	}
 	if !w.isHostShared(closing.Host, closing) {
 		w.autoSaveTabIfNeeded(closing)
 	}
@@ -1175,6 +1338,10 @@ func (w *WindowController) CloseTab(paneIdx, tabIdx int) {
 	w.closeTabPDFIfUnused(closing)
 
 	pane.Tabs = append(pane.Tabs[:tabIdx], pane.Tabs[tabIdx+1:]...)
+	if !closing.IsPDF && closing.LiveUI != nil {
+		closing.LiveUI.Reset()
+	}
+	w.ScheduleMemoryReclaim(true)
 	if len(pane.Tabs) == 0 {
 		if w.SplitMode != SplitNone {
 			w.CloseSplit(paneIdx)
@@ -1213,17 +1380,27 @@ func (w *WindowController) CloseOtherTabs(paneIdx, keepIdx int) {
 	}
 	keep := pane.Tabs[keepIdx]
 	for i, t := range pane.Tabs {
-		if i != keepIdx && !w.isHostShared(t.Host, t) {
+		if i == keepIdx || t == nil {
+			continue
+		}
+		if !t.IsPDF && t.LiveUI != nil && t.Editor != nil && t.Editor.Buffer != nil {
+			if livepreview.FlushCodeSessions(t.Editor.Buffer, t.LiveUI) {
+				w.syncTabBufferToHost(t)
+			}
+		}
+		if !w.isHostShared(t.Host, t) {
 			w.autoSaveTabIfNeeded(t)
 		}
-		if i != keepIdx {
-			w.closeTabPDFIfUnused(t)
+		w.closeTabPDFIfUnused(t)
+		if !t.IsPDF && t.LiveUI != nil {
+			t.LiveUI.Reset()
 		}
 	}
 	pane.Tabs = []*EditorTab{keep}
 	pane.ActiveIdx = 0
 	w.ActivePane = paneIdx
 	keep.needFocus = true
+	w.ScheduleMemoryReclaim(true)
 	w.syncActivePointers()
 	w.syncWindowTitle()
 	w.runOnUI(func() {})
@@ -1337,10 +1514,21 @@ func (w *WindowController) CloseSplit(paneIdx int) {
 	keepPane := w.Panes[1-paneIdx]
 	if closingPane != nil {
 		for _, t := range closingPane.Tabs {
+			if t == nil {
+				continue
+			}
+			if !t.IsPDF && t.LiveUI != nil && t.Editor != nil && t.Editor.Buffer != nil {
+				if livepreview.FlushCodeSessions(t.Editor.Buffer, t.LiveUI) {
+					w.syncTabBufferToHost(t)
+				}
+			}
 			if !w.isHostShared(t.Host, t) {
 				w.autoSaveTabIfNeeded(t)
 			}
 			w.closeTabPDFIfUnused(t)
+			if !t.IsPDF && t.LiveUI != nil {
+				t.LiveUI.Reset()
+			}
 		}
 	}
 	if keepPane != nil && len(keepPane.Tabs) > 0 {
@@ -1353,6 +1541,7 @@ func (w *WindowController) CloseSplit(paneIdx int) {
 	if tab := w.activeTab(); tab != nil {
 		tab.needFocus = true
 	}
+	w.ScheduleMemoryReclaim(true)
 	w.syncActivePointers()
 	w.syncWindowTitle()
 	w.runOnUI(func() {})
@@ -1480,6 +1669,450 @@ func (w *WindowController) FlushDraftBackupsSync() {
 	_ = docstore.SaveDrafts(backupDir, drafts)
 }
 
+func existingFilePath(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}
+
+// SnapshotSession 采集当前窗口各窗格的磁盘文件标签页、阅读位置与分屏布局（仅限 UI 线程调用）。
+func (w *WindowController) SnapshotSession() docstore.SessionSnapshot {
+	snap := docstore.SessionSnapshot{
+		Version:    1,
+		SplitMode:  int(w.SplitMode),
+		SplitRatio: w.SplitRatio,
+		ActivePane: w.ActivePane,
+	}
+	paneCount := 1
+	if w.SplitMode != SplitNone && w.Panes[1] != nil {
+		paneCount = 2
+	}
+	snap.Panes = make([]docstore.SessionPane, 0, paneCount)
+	for i := 0; i < paneCount; i++ {
+		pane := w.Panes[i]
+		if pane == nil {
+			continue
+		}
+		var sp docstore.SessionPane
+		activeMapped := -1
+		for idx, tab := range pane.Tabs {
+			if tab == nil || tab.Host == nil {
+				continue
+			}
+			p := strings.TrimSpace(tab.Host.State().Path)
+			if p == "" {
+				continue
+			}
+			st := docstore.SessionTab{Path: p}
+			if tab.IsPDF && tab.PDF != nil {
+				pg, off, _, ok := tab.PDF.ReadPosition()
+				if ok && pg >= 0 {
+					st.HasPDFPos = true
+					st.PDFPage = pg
+					st.PDFPageOffset = off
+				}
+			} else if tab.Editor != nil {
+				st.ScrollY = tab.Editor.ScrollY()
+			}
+			if idx == pane.ActiveIdx {
+				activeMapped = len(sp.Tabs)
+			}
+			sp.Tabs = append(sp.Tabs, st)
+		}
+		if activeMapped < 0 && len(sp.Tabs) > 0 {
+			activeMapped = len(sp.Tabs) - 1
+		}
+		if activeMapped < 0 {
+			activeMapped = 0
+		}
+		sp.ActiveIdx = activeMapped
+		snap.Panes = append(snap.Panes, sp)
+	}
+	return snap
+}
+
+// SaveSessionSync 在窗口关闭前同步保存标签页会话至 backups/session.json。
+func (w *WindowController) SaveSessionSync() {
+	backupDir := w.BackupDir
+	if backupDir == "" {
+		backupDir = docstore.DefaultBackupDir()
+	}
+	snap := w.SnapshotSession()
+	w.lastSessionSig = docstore.SessionSignature(snap)
+	w.sessionWriteMu.Lock()
+	w.sessionSaveGen.Add(1)
+	_ = docstore.SaveSession(backupDir, snap)
+	w.sessionWriteMu.Unlock()
+}
+
+// SaveSessionAsync 在后台协程异步保存标签页会话，无变化时跳过磁盘写入。
+func (w *WindowController) SaveSessionAsync() {
+	if !w.sessionBackupBusy.CompareAndSwap(false, true) {
+		return
+	}
+	backupDir := w.BackupDir
+	if backupDir == "" {
+		backupDir = docstore.DefaultBackupDir()
+	}
+	ok := w.runOnUI(func() {
+		snap := w.SnapshotSession()
+		sig := docstore.SessionSignature(snap)
+		if sig == w.lastSessionSig {
+			w.sessionBackupBusy.Store(false)
+			return
+		}
+		gen := w.sessionSaveGen.Add(1)
+		w.lastSessionSig = sig
+		go func() {
+			defer w.sessionBackupBusy.Store(false)
+			w.sessionWriteMu.Lock()
+			defer w.sessionWriteMu.Unlock()
+			if w.sessionSaveGen.Load() != gen {
+				return
+			}
+			_ = docstore.SaveSession(backupDir, snap)
+		}()
+	})
+	if !ok {
+		w.sessionBackupBusy.Store(false)
+	}
+}
+
+func filterSessionPaneTabs(sp docstore.SessionPane) ([]docstore.SessionTab, int) {
+	kept := make([]docstore.SessionTab, 0, len(sp.Tabs))
+	mappedActive := -1
+	for i, st := range sp.Tabs {
+		if !existingFilePath(st.Path) {
+			continue
+		}
+		if i == sp.ActiveIdx {
+			mappedActive = len(kept)
+		}
+		kept = append(kept, st)
+	}
+	if mappedActive < 0 {
+		mappedActive = 0
+	}
+	return kept, mappedActive
+}
+
+type preloadedSessionDoc struct {
+	path string
+	mgr  *docstore.Manager
+	text string
+	err  error
+}
+
+func preloadMarkdownDoc(p string) *preloadedSessionDoc {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = p
+	}
+	abs = filepath.Clean(abs)
+	if workspace.IsPDFFile(abs) {
+		return &preloadedSessionDoc{path: abs}
+	}
+	mgr := docstore.New("", filepath.Base(abs))
+	text, oerr := mgr.OpenFile(abs)
+	return &preloadedSessionDoc{path: abs, mgr: mgr, text: text, err: oerr}
+}
+
+func (w *WindowController) openPreloadedDocInPane(paneIdx int, pre *preloadedSessionDoc, forceNewTab bool) error {
+	if pre == nil {
+		return fmt.Errorf("nil preloaded document")
+	}
+	if workspace.IsPDFFile(pre.path) {
+		return w.openFileWithMode(paneIdx, pre.path, forceNewTab)
+	}
+	if pre.err != nil {
+		return pre.err
+	}
+	if pre.mgr == nil {
+		return w.openFileWithMode(paneIdx, pre.path, forceNewTab)
+	}
+	if paneIdx < 0 || paneIdx >= len(w.Panes) || w.Panes[paneIdx] == nil {
+		return fmt.Errorf("invalid pane %d", paneIdx)
+	}
+	pane := w.Panes[paneIdx]
+	abs := pre.path
+	for i, existing := range pane.Tabs {
+		if existing != nil && existing.Host != nil && strings.EqualFold(filepath.Clean(existing.Host.State().Path), abs) {
+			pane.ActiveIdx = i
+			w.ActivePane = paneIdx
+			w.syncActivePointers()
+			w.syncWindowTitle()
+			return nil
+		}
+	}
+	curTab := pane.activeTab()
+	isInitialPlaceholder := curTab != nil && len(pane.Tabs) == 1 &&
+		curTab.Host != nil && curTab.Host.State().Path == "" && !curTab.Host.State().Edited
+	openAsNewTab := len(pane.Tabs) == 0 || (!isInitialPlaceholder && forceNewTab)
+	if other := w.findTabByPathInOtherPane(paneIdx, abs); other != nil {
+		newTab := w.newEditorTab(other.Host, other.Editor.Buffer, abs)
+		newTab.needFocus = true
+		if openAsNewTab {
+			pane.Tabs = append(pane.Tabs, newTab)
+			pane.ActiveIdx = len(pane.Tabs) - 1
+		} else {
+			w.closeTabPDFIfUnused(curTab)
+			pane.Tabs[pane.ActiveIdx] = newTab
+		}
+		w.ActivePane = paneIdx
+		w.syncActivePointers()
+		w.syncWindowTitle()
+		return nil
+	}
+	w.bindDocManagerRefresh(pre.mgr)
+	newTab := w.newEditorTab(pre.mgr, nil, abs)
+	w.replaceTabContent(newTab, pre.text, abs)
+	if openAsNewTab {
+		pane.Tabs = append(pane.Tabs, newTab)
+		pane.ActiveIdx = len(pane.Tabs) - 1
+	} else {
+		w.closeTabPDFIfUnused(curTab)
+		pane.Tabs[pane.ActiveIdx] = newTab
+	}
+	w.ActivePane = paneIdx
+	w.syncActivePointers()
+	w.syncWindowTitle()
+	return nil
+}
+
+func (w *WindowController) restorePaneTabs(paneIdx int, tabs []docstore.SessionTab, activeIdx int, preloaded map[string]*preloadedSessionDoc) int {
+	opened := 0
+	pane := w.Panes[paneIdx]
+	if pane == nil {
+		return 0
+	}
+	mappedActive := -1
+	for i, st := range tabs {
+		var openErr error
+		if pre, ok := preloaded[st.Path]; ok {
+			openErr = w.openPreloadedDocInPane(paneIdx, pre, opened > 0)
+		} else {
+			openErr = w.openFileWithMode(paneIdx, st.Path, opened > 0)
+		}
+		if openErr != nil {
+			continue
+		}
+		tab := pane.activeTab()
+		if tab != nil {
+			if tab.IsPDF && tab.PDF != nil && (st.HasPDFPos || st.PDFPage > 0) {
+				tab.PDF.RestorePosition(st.PDFPage, st.PDFPageOffset)
+			} else if !tab.IsPDF && tab.Editor != nil && st.ScrollY > 0 {
+				tab.pendingRestoreScrollY = st.ScrollY
+				tab.restoreScrollFrames = 2
+				tab.Editor.SetScrollY(st.ScrollY)
+			}
+			if i == activeIdx {
+				mappedActive = pane.ActiveIdx
+			}
+		}
+		opened++
+	}
+	if opened > 0 && mappedActive >= 0 && mappedActive < len(pane.Tabs) {
+		pane.ActiveIdx = mappedActive
+	}
+	return opened
+}
+
+type sessionRestorePlan struct {
+	exists         bool
+	splitMode      SplitMode
+	splitRatio     float32
+	activePane     int
+	isSplit        bool
+	p0Tabs         []docstore.SessionTab
+	p0Active       int
+	p1Tabs         []docstore.SessionTab
+	p1Active       int
+	fallbackTab    string
+	preloaded      map[string]*preloadedSessionDoc
+	skipDraftPaths map[string]bool
+	drafts         []docstore.DraftSnapshot
+}
+
+func prepareSessionRestorePlan(backupDir string, recentFiles []string, restoreSession bool) sessionRestorePlan {
+	var plan sessionRestorePlan
+	plan.preloaded = make(map[string]*preloadedSessionDoc)
+	if restoreSession {
+		snap, exists, err := docstore.LoadSession(backupDir)
+		if err != nil {
+			exists = false
+		}
+		plan.exists = exists
+		if exists {
+			if len(snap.Panes) > 0 {
+				plan.p0Tabs, plan.p0Active = filterSessionPaneTabs(snap.Panes[0])
+			}
+			plan.isSplit = snap.SplitMode == int(SplitHorizontal) || snap.SplitMode == int(SplitVertical)
+			if plan.isSplit && len(snap.Panes) > 1 {
+				plan.p1Tabs, plan.p1Active = filterSessionPaneTabs(snap.Panes[1])
+			}
+			if len(plan.p0Tabs) == 0 && len(plan.p1Tabs) > 0 {
+				plan.p0Tabs, plan.p0Active = plan.p1Tabs, plan.p1Active
+				plan.p1Tabs = nil
+				plan.isSplit = false
+			}
+			plan.splitMode = SplitMode(snap.SplitMode)
+			plan.splitRatio = snap.SplitRatio
+			plan.activePane = snap.ActivePane
+			for _, st := range plan.p0Tabs {
+				if _, seen := plan.preloaded[st.Path]; !seen && !workspace.IsPDFFile(st.Path) {
+					plan.preloaded[st.Path] = preloadMarkdownDoc(st.Path)
+				}
+			}
+			for _, st := range plan.p1Tabs {
+				if _, seen := plan.preloaded[st.Path]; !seen && !workspace.IsPDFFile(st.Path) {
+					plan.preloaded[st.Path] = preloadMarkdownDoc(st.Path)
+				}
+			}
+		} else {
+			for _, p := range recentFiles {
+				if existingFilePath(p) {
+					plan.fallbackTab = p
+					if !workspace.IsPDFFile(p) {
+						plan.preloaded[p] = preloadMarkdownDoc(p)
+					}
+					break
+				}
+			}
+		}
+	}
+	if drafts, err := docstore.LoadDrafts(backupDir); err == nil && len(drafts) > 0 {
+		plan.drafts = drafts
+		plan.skipDraftPaths = make(map[string]bool)
+		for _, d := range drafts {
+			if d.OrigPath == "" || workspace.IsPDFFile(d.OrigPath) {
+				continue
+			}
+			if disk, rerr := os.ReadFile(d.OrigPath); rerr == nil && string(disk) == d.Content {
+				plan.skipDraftPaths[d.OrigPath] = true
+				continue
+			}
+			if _, seen := plan.preloaded[d.OrigPath]; !seen {
+				plan.preloaded[d.OrigPath] = preloadMarkdownDoc(d.OrigPath)
+			}
+		}
+	}
+	return plan
+}
+
+func (w *WindowController) applySessionPlan(plan sessionRestorePlan) int {
+	if plan.exists {
+		restored := 0
+		if len(plan.p0Tabs) > 0 {
+			restored += w.restorePaneTabs(0, plan.p0Tabs, plan.p0Active, plan.preloaded)
+		}
+		if plan.isSplit && len(plan.p1Tabs) > 0 {
+			ratio := plan.splitRatio
+			if ratio < 20 || ratio > 80 {
+				ratio = 50
+			}
+			w.SplitMode = plan.splitMode
+			w.SplitRatio = ratio
+			w.Panes[1] = &EditorPane{ID: 1}
+			n1 := w.restorePaneTabs(1, plan.p1Tabs, plan.p1Active, plan.preloaded)
+			if n1 == 0 {
+				w.SplitMode = SplitNone
+				w.Panes[1] = nil
+				w.ActivePane = 0
+			} else {
+				restored += n1
+				if plan.activePane == 1 {
+					w.ActivePane = 1
+				} else {
+					w.ActivePane = 0
+				}
+			}
+		}
+		if restored == 0 {
+			if pane := w.Panes[0]; pane != nil && len(pane.Tabs) == 1 {
+				t0 := pane.Tabs[0]
+				if t0 != nil && !t0.IsPDF && t0.Host != nil && t0.Editor != nil && t0.Editor.Buffer != nil {
+					st0 := t0.Host.State()
+					curTxt := t0.Editor.Buffer.String()
+					if st0.Path == "" && !st0.Edited && curTxt == WelcomeMarkdown {
+						t0.Host.NewUntitled("", "Untitled.md")
+						w.replaceTabContent(t0, "", "document.md")
+					}
+				}
+			}
+		}
+		w.syncActivePointers()
+		w.syncWindowTitle()
+		return restored
+	}
+	if plan.fallbackTab != "" {
+		var openErr error
+		if pre, ok := plan.preloaded[plan.fallbackTab]; ok {
+			openErr = w.openPreloadedDocInPane(0, pre, false)
+		} else {
+			openErr = w.openFileWithMode(0, plan.fallbackTab, false)
+		}
+		if openErr == nil {
+			w.syncActivePointers()
+			w.syncWindowTitle()
+			return 1
+		}
+	}
+	return 0
+}
+
+func (w *WindowController) canApplyAsyncSessionRestore() bool {
+	if w.SplitMode != SplitNone || w.Panes[0] == nil || len(w.Panes[0].Tabs) != 1 {
+		return false
+	}
+	t0 := w.Panes[0].Tabs[0]
+	if t0 == nil || t0.IsPDF || t0.Host == nil {
+		return false
+	}
+	st := t0.Host.State()
+	return st.Path == "" && !st.Edited
+}
+
+// RestoreStartupAsync 在后台协程预读 session.json、目标 Markdown 文件与 drafts.json，
+// 零阻塞 UI 主线程后一次性挂载标签页与恢复草稿（无窗口单测自动走同步路径）。
+func (w *WindowController) RestoreStartupAsync(restoreSession bool) {
+	backupDir := w.BackupDir
+	if backupDir == "" {
+		backupDir = docstore.DefaultBackupDir()
+	}
+	if w.window() == nil {
+		if restoreSession {
+			w.RestoreSession()
+		}
+		w.RestoreDraftBackups()
+		return
+	}
+	recent := append([]string(nil), w.currentConfig().RecentFiles...)
+	go func() {
+		plan := prepareSessionRestorePlan(backupDir, recent, restoreSession)
+		w.runOnUI(func() {
+			if restoreSession && w.canApplyAsyncSessionRestore() {
+				w.applySessionPlan(plan)
+			}
+			if len(plan.drafts) > 0 {
+				w.applyDraftSnapshots(backupDir, plan.drafts, plan.preloaded, plan.skipDraftPaths)
+			}
+		})
+	}()
+}
+
+// RestoreSession 在无命令行启动目标时恢复上次关闭前的标签页与分屏状态；
+// 若尚无 session.json（老版本升级首次启动），回退打开最近访问的第一个存在文件。
+func (w *WindowController) RestoreSession() int {
+	backupDir := w.BackupDir
+	if backupDir == "" {
+		backupDir = docstore.DefaultBackupDir()
+	}
+	plan := prepareSessionRestorePlan(backupDir, w.currentConfig().RecentFiles, true)
+	return w.applySessionPlan(plan)
+}
+
 // RestoreDraftBackups 在启动时无感恢复上次未命名草稿或崩溃前未落盘的编辑内容（Hot Exit）。
 func (w *WindowController) RestoreDraftBackups() int {
 	backupDir := w.BackupDir
@@ -1490,18 +2123,31 @@ func (w *WindowController) RestoreDraftBackups() int {
 	if err != nil || len(drafts) == 0 {
 		return 0
 	}
+	return w.applyDraftSnapshots(backupDir, drafts, nil, nil)
+}
+
+func (w *WindowController) applyDraftSnapshots(backupDir string, drafts []docstore.DraftSnapshot, preloaded map[string]*preloadedSessionDoc, skipDraftPaths map[string]bool) int {
 	restored := 0
 	for _, d := range drafts {
 		if d.OrigPath != "" {
 			if workspace.IsPDFFile(d.OrigPath) {
 				continue
 			}
-			// 若磁盘文件已包含相同内容则无需恢复
-			if disk, err := os.ReadFile(d.OrigPath); err == nil && string(disk) == d.Content {
+			if skipDraftPaths[d.OrigPath] {
 				continue
 			}
-			if err := w.openFileWithMode(0, d.OrigPath, true); err == nil {
-				if tab := w.activeTab(); tab != nil && tab.Editor != nil && tab.Editor.Buffer != nil {
+			var openErr error
+			if pre, ok := preloaded[d.OrigPath]; ok {
+				openErr = w.openPreloadedDocInPane(0, pre, true)
+			} else {
+				// 同步回退路径（单测）下检查磁盘内容是否已一致
+				if disk, err := os.ReadFile(d.OrigPath); err == nil && string(disk) == d.Content {
+					continue
+				}
+				openErr = w.openFileWithMode(0, d.OrigPath, true)
+			}
+			if openErr == nil && w.Panes[0] != nil {
+				if tab := w.Panes[0].activeTab(); tab != nil && !tab.IsPDF && tab.Host != nil && tab.Editor != nil && tab.Editor.Buffer != nil && sameFilePathClean(tab.Host.State().Path, d.OrigPath) {
 					tab.Editor.Buffer.EditRemote(editor.Edit{Start: 0, End: tab.Editor.Buffer.Len(), Text: d.Content})
 					tab.Host.Set(d.Content)
 					tab.lastObservedEditVer = tab.Editor.Buffer.Version()
@@ -1553,7 +2199,11 @@ func (w *WindowController) RestoreDraftBackups() int {
 		w.syncWindowTitle()
 		w.notify(i18n.T("已恢复未保存草稿", "Unsaved Drafts Restored"), i18n.Tf("共自动还原 %d 份草稿（Hot Exit）", "Automatically restored %d drafts (Hot Exit)", restored), "info")
 	} else {
-		_ = docstore.ClearDrafts(backupDir)
+		if w.window() != nil {
+			go func(dir string) { _ = docstore.ClearDrafts(dir) }(backupDir)
+		} else {
+			_ = docstore.ClearDrafts(backupDir)
+		}
 	}
 	return restored
 }
@@ -1676,12 +2326,23 @@ func (w *WindowController) resetPrimaryTabsForFolder() {
 	}
 	keep := pane.activeTab()
 	for _, t := range pane.Tabs {
-		if t != keep {
-			w.closeTabPDFIfUnused(t)
+		if t == nil || t == keep {
+			continue
+		}
+		if !t.IsPDF && t.LiveUI != nil && t.Editor != nil && t.Editor.Buffer != nil {
+			if livepreview.FlushCodeSessions(t.Editor.Buffer, t.LiveUI) {
+				w.syncTabBufferToHost(t)
+			}
+		}
+		w.autoSaveTabIfNeeded(t)
+		w.closeTabPDFIfUnused(t)
+		if !t.IsPDF && t.LiveUI != nil {
+			t.LiveUI.Reset()
 		}
 	}
 	pane.Tabs = []*EditorTab{keep}
 	pane.ActiveIdx = 0
+	w.ScheduleMemoryReclaim(true)
 	w.syncActivePointers()
 }
 
@@ -2507,6 +3168,7 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 			curY := tab.Editor.ScrollY()
 			nextY := max(0.0, min(curY+float64(ev.DY), maxScroll))
 			if nextY != curY {
+				tab.restoreScrollFrames = 0
 				if tab.LiveUI != nil {
 					tab.LiveUI.CancelScrollPin()
 				}
@@ -2526,15 +3188,36 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 			paper.Children(func() {
 				edBox := ui.Box(c).Grow(1).FillWidth()
 				edBounds := edBox.LayoutBounds()
+				prevViewportH := tab.lastViewportH
 				if edBounds.H > 40 {
 					tab.lastViewportH = edBounds.H
+					if prevViewportH <= 40 {
+						c.AnimationFrame()
+					}
+					// Beat Select()'s pending revealFit on first frame where viewH > 0.
+					if tab.restoreScrollFrames > 0 && tab.Editor != nil {
+						tab.Editor.SetScrollY(tab.pendingRestoreScrollY)
+						tab.restoreScrollFrames--
+						if tab.restoreScrollFrames > 0 {
+							c.AnimationFrame()
+						}
+					}
 				}
 				if edBounds.W > 120 {
 					tab.lastViewportW = edBounds.W
 				}
 				edBox.Children(func() {
 					edEl := editor.View(c.Key(fmt.Sprintf("md-editor-%d-%d", paneIdx, tab.ID)), tab.Editor).
-						Fill().FocusRingColor(ui.Transparent)
+						Fill().FocusRingColor(ui.Transparent).
+						ObserveInput(func(ev ui.InputEvent) {
+							if ev.Kind == ui.InputCompose && ev.Text != "" &&
+								(tab.LiveUI == nil || (!tab.LiveUI.HasActiveSubEditor() && !tab.LiveUI.HasPendingSubEditorFocus())) &&
+								w.EditingAnnotationID == "" && w.mdNotePopEditingID == "" &&
+								!w.Finding && !w.Palette.Open && !w.Settings.Open &&
+								!w.WorkspaceSearchOpen && !w.QuickFinderOpen && !w.AI.open {
+								w.escapeReplacedBlockForEdit(tab, "")
+							}
+						})
 					if w.ActivePane == paneIdx {
 						edEl.AutoFocus()
 					}
@@ -3122,6 +3805,7 @@ func (w *WindowController) renderPaneRightScrollbar(c *ui.Context, cfg config.Co
 			tab.sbDragThumbStart = newTop
 			tab.sbDragAccumY = 0
 			tab.sbDragging = true
+			tab.restoreScrollFrames = 0
 			tab.Editor.SetScrollY(float64(bar.OffsetAt(newTop)))
 			c.AnimationFrame()
 		}
@@ -3259,6 +3943,7 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 			tab.lastDecComplex = false
 			tab.lastDecSuppressReveal = false
 			tab.lastDecTopSpacer = topSpacer
+			tab.lastAppliedBottomSpacer = 0
 			tab.lastDecVer = ver
 			tab.lastDecPath = docPath
 		}
@@ -3266,15 +3951,7 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 		return
 	}
 
-	bottomSpacer := float32(72)
-	if cfg.TypewriterMode {
-		vh := tab.lastViewportH
-		if vh <= 0 {
-			vh = 540
-		}
-		// 按 16px 量化底部留白高度，避免微小窗口变化频繁触发装饰重算
-		bottomSpacer = max(float32(200), float32(int(vh*0.50)/16*16))
-	}
+	bottomSpacer := computeBottomSpacer(tab, cfg)
 
 	w.ensureTabAnnotationsLoaded(tab)
 
@@ -3297,7 +3974,10 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 		viewportW = float32(int(tab.lastViewportW) / 16 * 16)
 	}
 
+	sourceLineCount := tab.Editor.Buffer.LineCount()
 	nonCaretChange := liveActive != tab.lastDecEnabled || tab.complexMounted != tab.lastDecComplex ||
+		bottomSpacer != tab.lastDecBottomSpacer ||
+		(!liveActive && (topSpacer != tab.lastDecTopSpacer || sourceLineCount != tab.lastDecSourceLineCount)) ||
 		(liveActive && (ver != tab.lastDecVer ||
 			cfg.FontSize != tab.lastDecFontSize || proseFamily != tab.lastDecFontFamily ||
 			spec.ID != tab.lastDecThemeID || docPath != tab.lastDecPath ||
@@ -3310,7 +3990,6 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 			w.ActiveAnnotationID != tab.lastDecActiveAnnID ||
 			findSig != tab.lastDecFindSig ||
 			topSpacer != tab.lastDecTopSpacer ||
-			bottomSpacer != tab.lastDecBottomSpacer ||
 			viewportW != tab.lastDecViewportW))
 	caretChanged := liveActive && caretKey != tab.lastDecCaretKey
 	revealReleased := liveActive && tab.lastDecSuppressReveal && !tab.pointerSelecting
@@ -3378,14 +4057,47 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 			if err != nil {
 				applyTabLiveDecorations(tab.Editor, nil, nil, nil)
 				tab.cachedLiveTextBgs = nil
+				tab.lastAppliedBottomSpacer = 0
 			} else {
 				applyTabLiveDecorations(tab.Editor, dec.Replacements, dec.Blocks, dec.LineStyles)
 				tab.cachedLiveTextBgs = dec.TextBackgrounds
+				tab.lastAppliedBottomSpacer = bottomSpacer
 			}
 		} else {
-			applyTabLiveDecorations(tab.Editor, nil, nil, nil)
+			var srcBlocks []editor.Block
+			if sourceLineCount > 0 {
+				if topSpacer > 0 {
+					th := topSpacer
+					srcBlocks = append(srcBlocks, editor.Block{
+						Line:   0,
+						Above:  true,
+						Height: th,
+						Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
+							e.Height(th)
+						},
+					})
+				}
+				if bottomSpacer > 0 {
+					bh := bottomSpacer
+					srcBlocks = append(srcBlocks, editor.Block{
+						Line:   sourceLineCount - 1,
+						Above:  false,
+						Height: bh,
+						Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
+							e.Height(bh)
+						},
+					})
+					tab.lastAppliedBottomSpacer = bh
+				} else {
+					tab.lastAppliedBottomSpacer = 0
+				}
+			} else {
+				tab.lastAppliedBottomSpacer = 0
+			}
+			applyTabLiveDecorations(tab.Editor, nil, srcBlocks, nil)
 			tab.cachedLiveTextBgs = nil
 		}
+		tab.lastDecSourceLineCount = sourceLineCount
 		tab.lastDecVer = ver
 		tab.lastDecCaretKey = caretKey
 		tab.lastDecFontSize = cfg.FontSize
@@ -3723,6 +4435,9 @@ func (w *WindowController) replaceTabContent(tab *EditorTab, text, fileNameOrPat
 	tab.phaseTwoPending = false
 	tab.lastDecComplex = false
 	tab.lastDecSuppressReveal = false
+	tab.lastAppliedBottomSpacer = 0
+	tab.lastDecBottomSpacer = 0
+	tab.lastDecSourceLineCount = 0
 	tab.lastDecVer = 0
 	tab.lastDecPath = ""
 	if w.AI.open && w.AI.target.tab == tab {
@@ -3745,6 +4460,35 @@ func (w *WindowController) replaceTabContent(tab *EditorTab, text, fileNameOrPat
 			w.recomputeFindMatches()
 		}
 	}
+}
+
+func computeBottomSpacer(tab *EditorTab, cfg config.Config) float32 {
+	const baseBottomSpacer = float32(72)
+	vh := float32(tab.Editor.ViewportHeight())
+	if vh <= 40 {
+		vh = tab.lastViewportH
+	}
+	if cfg.TypewriterMode {
+		if vh <= 0 {
+			vh = 540
+		}
+		return max(float32(200), float32(int(vh*0.50)/16*16))
+	}
+	if vh <= 40 || tab.Editor == nil || tab.Editor.Buffer == nil || tab.Editor.Buffer.LineCount() == 0 {
+		return baseBottomSpacer
+	}
+	totalH := tab.Editor.LineTop(tab.Editor.Buffer.LineCount())
+	naturalH := totalH - float64(tab.lastAppliedBottomSpacer)
+	wasOverscroll := tab.lastAppliedBottomSpacer > baseBottomSpacer
+	exceeds := naturalH+float64(baseBottomSpacer) > float64(vh)
+	if wasOverscroll {
+		exceeds = naturalH+float64(baseBottomSpacer) >= float64(vh)-24
+	}
+	if !exceeds {
+		return baseBottomSpacer
+	}
+	overscroll := float32(int(vh*0.40) / 16 * 16)
+	return max(float32(200), min(float32(420), overscroll))
 }
 
 func caretSignatureOf(ed *editor.State) string {
@@ -4298,6 +5042,7 @@ func (w *WindowController) ConvertCurrentLineToParagraph() {
 	if w.Editor == nil || w.Editor.Buffer == nil {
 		return
 	}
+	w.escapeReplacedBlockForEdit(w.activeTab(), "")
 	b := w.Editor.Buffer
 	pos := w.Editor.CursorPos()
 	lineStart := b.Offset(editor.Pos{Line: pos.Line, Col: 0})
@@ -4315,6 +5060,7 @@ func (w *WindowController) SetCurrentLineBlockType(kind string, insertBelow bool
 	if w.Editor == nil || w.Editor.Buffer == nil {
 		return
 	}
+	w.escapeReplacedBlockForEdit(w.activeTab(), "")
 	if insertBelow {
 		b := w.Editor.Buffer
 		pos := w.Editor.CursorPos()
@@ -4357,6 +5103,7 @@ func (w *WindowController) SetCurrentLineHeading(level int) {
 	if w.Editor == nil || w.Editor.Buffer == nil {
 		return
 	}
+	w.escapeReplacedBlockForEdit(w.activeTab(), "")
 	b := w.Editor.Buffer
 	pos := w.Editor.CursorPos()
 	lineStart := b.Offset(editor.Pos{Line: pos.Line, Col: 0})
@@ -4384,6 +5131,7 @@ func (w *WindowController) ToggleCurrentLinePrefix(prefix string) {
 	if w.Editor == nil || w.Editor.Buffer == nil {
 		return
 	}
+	w.escapeReplacedBlockForEdit(w.activeTab(), "")
 	b := w.Editor.Buffer
 	pos := w.Editor.CursorPos()
 	lineStart := b.Offset(editor.Pos{Line: pos.Line, Col: 0})
