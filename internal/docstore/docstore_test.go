@@ -97,3 +97,57 @@ func TestExternalChangeReloadAndConflict(t *testing.T) {
 		t.Fatalf("expected conflict flag, got reloaded=%v conflict=%v state=%+v", reloaded, conflict, mgr.State())
 	}
 }
+
+func TestSessionSaveLoadAndHasSession(t *testing.T) {
+	dir := t.TempDir()
+	if HasSession(dir) {
+		t.Fatalf("expected HasSession=false before SaveSession")
+	}
+	if snap, exists, err := LoadSession(dir); err != nil || exists || len(snap.Panes) != 0 {
+		t.Fatalf("expected missing session, got exists=%v err=%v snap=%+v", exists, err, snap)
+	}
+
+	want := SessionSnapshot{
+		Version:    1,
+		SplitMode:  1,
+		SplitRatio: 55,
+		ActivePane: 1,
+		Panes: []SessionPane{
+			{
+				ActiveIdx: 1,
+				Tabs: []SessionTab{
+					{Path: `C:\notes\a.md`, ScrollY: 120.5},
+					{Path: `C:\notes\b.md`, ScrollY: 0},
+				},
+			},
+			{
+				ActiveIdx: 0,
+				Tabs: []SessionTab{
+					{Path: `C:\papers\p.pdf`, HasPDFPos: true, PDFPage: 0, PDFPageOffset: 0.42},
+				},
+			},
+		},
+	}
+	if err := SaveSession(dir, want); err != nil {
+		t.Fatalf("SaveSession failed: %v", err)
+	}
+	if !HasSession(dir) {
+		t.Fatalf("expected HasSession=true after SaveSession")
+	}
+	got, exists, err := LoadSession(dir)
+	if err != nil || !exists {
+		t.Fatalf("LoadSession failed: exists=%v err=%v", exists, err)
+	}
+	if SessionSignature(got) != SessionSignature(want) {
+		t.Fatalf("session round-trip mismatch:\ngot:  %+v\nwant: %+v", got, want)
+	}
+
+	// Empty session still records exists=true so returning users who closed all tabs do not see welcome demo.
+	if err := SaveSession(dir, SessionSnapshot{Version: 1}); err != nil {
+		t.Fatalf("SaveSession(empty) failed: %v", err)
+	}
+	gotEmpty, existsEmpty, err := LoadSession(dir)
+	if err != nil || !existsEmpty || len(gotEmpty.Panes) != 0 {
+		t.Fatalf("expected empty session persisted with exists=true, got exists=%v err=%v snap=%+v", existsEmpty, err, gotEmpty)
+	}
+}
