@@ -21,9 +21,9 @@ import (
 
 // FileIconVisual 描述侧边栏单个文件/文件夹的渲染图标（优先外部导入的 VS Code 图标，回退内置彩色矢量图标）。
 type FileIconVisual struct {
-	Image     ui.ImageSource // 外部 VS Code 图标包加载的 SVG/PNG 图像（非空时直接用 ui.Image 绘制）
-	SVG       *ui.SVG        // 内置矢量图标（配合 Tint 着色）
-	Tint      ui.Color
+	Image ui.ImageSource // 外部 VS Code 图标包加载的 SVG/PNG 图像（非空时直接用 ui.Image 绘制）
+	SVG   *ui.SVG        // 内置矢量图标（配合 Tint 着色）
+	Tint  ui.Color
 }
 
 // IconPack 表示一个加载完成的 VS Code File Icon Theme JSON 图标包。
@@ -44,12 +44,43 @@ type IconPack struct {
 	LightOpenDir     string
 }
 
+type cachedIconEntry struct {
+	src      ui.ImageSource
+	lastUsed uint64
+}
+
+const maxCachedIconImages = 256
+
 var (
-	iconPackMu     sync.RWMutex
-	activeIconPack *IconPack
-	iconImageCache = map[string]ui.ImageSource{}
-	iconToneDark   bool
+	iconPackMu        sync.RWMutex
+	activeIconPack    *IconPack
+	iconImageCache    = map[string]cachedIconEntry{}
+	iconImageInFlight = map[string]bool{}
+	iconImageClock    uint64
+	iconImageGen      uint64
+	iconImageOnLoaded func()
+	iconLoadSem       = make(chan struct{}, 4)
+	iconLoadWG        sync.WaitGroup
+	iconToneDark      bool
 )
+
+// SetIconImageLoadedCallback registers a redraw hook invoked after an icon finishes loading asynchronously.
+func SetIconImageLoadedCallback(fn func()) {
+	iconPackMu.Lock()
+	iconImageOnLoaded = fn
+	iconPackMu.Unlock()
+}
+
+func waitIconImageLoads() {
+	iconLoadWG.Wait()
+}
+
+func resetIconImageCacheLocked() {
+	iconImageCache = make(map[string]cachedIconEntry)
+	iconImageInFlight = make(map[string]bool)
+	iconImageClock = 0
+	iconImageGen++
+}
 
 // SetIconTone 设置文件图标明暗模式（mode: "auto" | "light" | "dark"）。
 func SetIconTone(mode string, themeDark bool) {
@@ -99,7 +130,7 @@ func ActiveIconThemeName() string {
 func ClearCustomIconTheme() {
 	iconPackMu.Lock()
 	activeIconPack = nil
-	iconImageCache = make(map[string]ui.ImageSource)
+	resetIconImageCacheLocked()
 	iconPackMu.Unlock()
 }
 
@@ -203,7 +234,7 @@ func LoadVSCodeIconTheme(jsonPath string) (*IconPack, error) {
 		if cached, ok := loadIconPackCache(absPath, srcSize, srcMod); ok {
 			iconPackMu.Lock()
 			activeIconPack = cached
-			iconImageCache = make(map[string]ui.ImageSource)
+			resetIconImageCacheLocked()
 			iconPackMu.Unlock()
 			return cached, nil
 		}
@@ -285,7 +316,7 @@ func LoadVSCodeIconTheme(jsonPath string) (*IconPack, error) {
 
 	iconPackMu.Lock()
 	activeIconPack = pack
-	iconImageCache = make(map[string]ui.ImageSource)
+	resetIconImageCacheLocked()
 	iconPackMu.Unlock()
 
 	if srcSize > 0 {
@@ -577,33 +608,77 @@ func (p *IconPack) lookupImage(name string, isDir, expanded, darkIcon bool) ui.I
 	return loadCachedIconImage(imgPath)
 }
 
-func loadCachedIconImage(path string) ui.ImageSource {
-	iconPackMu.RLock()
-	if src, ok := iconImageCache[path]; ok {
-		iconPackMu.RUnlock()
-		return src
+func putIconImageLocked(path string, src ui.ImageSource) {
+	iconImageClock++
+	iconImageCache[path] = cachedIconEntry{src: src, lastUsed: iconImageClock}
+	for len(iconImageCache) > maxCachedIconImages {
+		var victimKey string
+		var oldest uint64
+		first := true
+		for k, v := range iconImageCache {
+			if k == path {
+				continue
+			}
+			if first || v.lastUsed < oldest {
+				victimKey = k
+				oldest = v.lastUsed
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(iconImageCache, victimKey)
 	}
-	iconPackMu.RUnlock()
+}
 
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) == 0 {
-		iconPackMu.Lock()
-		iconImageCache[path] = nil
+func loadCachedIconImage(path string) ui.ImageSource {
+	iconPackMu.Lock()
+	if cur, ok := iconImageCache[path]; ok {
+		iconImageClock++
+		cur.lastUsed = iconImageClock
+		iconImageCache[path] = cur
+		iconPackMu.Unlock()
+		return cur.src
+	}
+	if iconImageInFlight[path] {
 		iconPackMu.Unlock()
 		return nil
 	}
-	var src ui.ImageSource
-	if strings.EqualFold(filepath.Ext(path), ".svg") {
-		if svg, e := ui.ParseSVG(data); e == nil && svg != nil {
-			src = svg
-		}
-	} else {
-		if bmp, e := ui.DecodeBitmapScaled(data, 64); e == nil && bmp != nil {
-			src = bmp
-		}
-	}
-	iconPackMu.Lock()
-	iconImageCache[path] = src
+	iconImageInFlight[path] = true
+	gen := iconImageGen
+	iconLoadWG.Add(1)
 	iconPackMu.Unlock()
-	return src
+
+	go func() {
+		defer iconLoadWG.Done()
+		iconLoadSem <- struct{}{}
+		data, err := os.ReadFile(path)
+		var src ui.ImageSource
+		if err == nil && len(data) > 0 {
+			if strings.EqualFold(filepath.Ext(path), ".svg") {
+				if svg, e := ui.ParseSVG(data); e == nil && svg != nil {
+					src = svg
+				}
+			} else {
+				if bmp, e := ui.DecodeBitmapScaled(data, 64); e == nil && bmp != nil {
+					src = bmp
+				}
+			}
+		}
+		<-iconLoadSem
+
+		var cb func()
+		iconPackMu.Lock()
+		if iconImageGen == gen {
+			putIconImageLocked(path, src)
+			delete(iconImageInFlight, path)
+			cb = iconImageOnLoaded
+		}
+		iconPackMu.Unlock()
+		if cb != nil && src != nil {
+			cb()
+		}
+	}()
+	return nil
 }

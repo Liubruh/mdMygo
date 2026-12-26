@@ -1701,3 +1701,26 @@ func (s *InteractiveState) CloseTableEditor() {
 	s.cellFit.resetEdit()
 	s.Rev++
 }
+
+// TrimMemory releases idle embedded code-editor sessions, cached table measurement slices,
+// and closed lightbox image references while preserving active sessions and user layouts.
+func (s *InteractiveState) TrimMemory() {
+	if s == nil {
+		return
+	}
+	for line := range s.CodeSessions {
+		if line != s.CodeLine && line != s.EditLangLine {
+			delete(s.CodeSessions, line)
+		}
+	}
+	if !s.LightboxOpen {
+		s.LightboxSrc = nil
+	}
+	for _, tl := range s.TableLayouts {
+		if tl != nil {
+			tl.autoRawWidths = nil
+			tl.autoFitWidths = nil
+			tl.autoSig = ""
+		}
+	}
+}

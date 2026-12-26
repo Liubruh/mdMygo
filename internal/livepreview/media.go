@@ -20,6 +20,7 @@ import (
 	"time"
 
 	_ "golang.org/x/image/bmp"
+	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
@@ -32,12 +33,20 @@ type cachedImage struct {
 	src          ui.ImageSource
 	width        int
 	height       int
+	bytes        int64
+	lastUsed     uint64
 	modTime      time.Time
 	checkedAt    time.Time
 	loading      bool
 	revalidating bool
 	errMsg       string
 }
+
+const (
+	maxDecodedImageEdge = 1920
+	imgCacheMaxBytes    = int64(48 << 20)
+	imgCacheMaxEntries  = 48
+)
 
 // imageSpec 描述从 Markdown 图片语法或 HTML <img> 标签解析出的图片元信息。
 type imageSpec struct {
@@ -54,6 +63,8 @@ type imageSpec struct {
 var (
 	imgCacheMu        sync.Mutex
 	imgCache          = map[string]*cachedImage{}
+	imgCacheClock     uint64
+	imgCacheBytes     int64
 	localImgDecodeSem = make(chan struct{}, 4) // 限制本地大图后台并发解码数，避免多图文档瞬时占满 CPU/内存
 	httpClient        = &http.Client{Timeout: 15 * time.Second}
 
@@ -437,12 +448,107 @@ func resolveImageSource(rawSrc, baseDir string, onLoaded func()) (resolved strin
 	return resolved, loadLocalImage(resolved, onLoaded)
 }
 
+func estimateImageSourceBytes(src ui.ImageSource, w, h int) int64 {
+	if src == nil {
+		return 0
+	}
+	if _, isSVG := src.(*ui.SVG); isSVG {
+		return 4096
+	}
+	if w > 0 && h > 0 {
+		return int64(w) * int64(h) * 4
+	}
+	return 0
+}
+
+func downscaleImageIfNeeded(img image.Image, maxEdge int) image.Image {
+	if img == nil || maxEdge <= 0 {
+		return img
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= maxEdge && h <= maxEdge {
+		return img
+	}
+	nw, nh := w, h
+	if w >= h {
+		nw = maxEdge
+		nh = max(1, int(math.Round(float64(h)*float64(maxEdge)/float64(w))))
+	} else {
+		nh = maxEdge
+		nw = max(1, int(math.Round(float64(w)*float64(maxEdge)/float64(h))))
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	draw.BiLinear.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
+	return dst
+}
+
+func putImgCacheLocked(key string, entry *cachedImage) {
+	if entry == nil {
+		return
+	}
+	if prev, ok := imgCache[key]; ok && prev != nil {
+		imgCacheBytes -= prev.bytes
+	}
+	imgCacheClock++
+	entry.lastUsed = imgCacheClock
+	imgCache[key] = entry
+	imgCacheBytes += entry.bytes
+	evictImgCacheLocked(imgCacheMaxBytes, imgCacheMaxEntries, key)
+}
+
+func evictImgCacheLocked(keepBytes int64, maxEntries int, protectKey string) int {
+	if keepBytes < 0 {
+		keepBytes = 0
+	}
+	evicted := 0
+	for (maxEntries > 0 && len(imgCache) > maxEntries) || imgCacheBytes > keepBytes {
+		var victimKey string
+		var victim *cachedImage
+		for k, v := range imgCache {
+			if k == protectKey || v == nil || v.loading {
+				continue
+			}
+			if victim == nil || v.lastUsed < victim.lastUsed {
+				victimKey = k
+				victim = v
+			}
+		}
+		if victim == nil {
+			break
+		}
+		imgCacheBytes -= victim.bytes
+		if imgCacheBytes < 0 {
+			imgCacheBytes = 0
+		}
+		delete(imgCache, victimKey)
+		evicted++
+	}
+	return evicted
+}
+
+// TrimImageCache evicts least-recently-used non-loading images until cached bytes <= keepBytes.
+func TrimImageCache(keepBytes int64) int {
+	imgCacheMu.Lock()
+	defer imgCacheMu.Unlock()
+	return evictImgCacheLocked(keepBytes, 0, "")
+}
+
+// ImageCacheStats returns the current entry count and estimated decoded pixel bytes.
+func ImageCacheStats() (entries int, totalBytes int64) {
+	imgCacheMu.Lock()
+	defer imgCacheMu.Unlock()
+	return len(imgCache), imgCacheBytes
+}
+
 // loadLocalImage 完全异步加载本地图片：UI 主线程零 os.Stat / 零文件打开（避免网络盘或 WSL 路径卡顿主界面），
 // 全部文件探测、读盘与缩放到位图解码均在受限后台协程池（semaphore=4）中完成，结束后回调 onLoaded 渐进上屏。
 func loadLocalImage(path string, onLoaded func()) *cachedImage {
 	now := time.Now()
 	imgCacheMu.Lock()
 	if cur, ok := imgCache[path]; ok {
+		imgCacheClock++
+		cur.lastUsed = imgCacheClock
 		// 缓存已存在时直接返回（零 I/O）；若距上次检查超过 3 秒且未在后台校验，则异步静默检查磁盘是否更新
 		needRevalidate := !cur.loading && !cur.revalidating && now.Sub(cur.checkedAt) > 3*time.Second
 		if needRevalidate {
@@ -480,7 +586,7 @@ func loadLocalImage(path string, onLoaded func()) *cachedImage {
 					decoded.checkedAt = time.Now()
 				}
 				imgCacheMu.Lock()
-				imgCache[p] = decoded
+				putImgCacheLocked(p, decoded)
 				imgCacheMu.Unlock()
 				if cb != nil {
 					cb()
@@ -492,19 +598,11 @@ func loadLocalImage(path string, onLoaded func()) *cachedImage {
 		return cur
 	}
 
-	if len(imgCache) > 64 {
-		for k, v := range imgCache {
-			if !v.loading {
-				delete(imgCache, k)
-				break
-			}
-		}
-	}
 	placeholder := &cachedImage{
 		loading:   true,
 		checkedAt: now,
 	}
-	imgCache[path] = placeholder
+	putImgCacheLocked(path, placeholder)
 	imgCacheMu.Unlock()
 
 	go func(p string, cb func()) {
@@ -528,7 +626,7 @@ func loadLocalImage(path string, onLoaded func()) *cachedImage {
 		}
 
 		imgCacheMu.Lock()
-		imgCache[p] = decoded
+		putImgCacheLocked(p, decoded)
 		imgCacheMu.Unlock()
 
 		if cb != nil {
@@ -543,12 +641,14 @@ func loadRemoteImage(rawURL string, forceReload bool, onLoaded func()) *cachedIm
 	imgCacheMu.Lock()
 	if !forceReload {
 		if cur, ok := imgCache[rawURL]; ok {
+			imgCacheClock++
+			cur.lastUsed = imgCacheClock
 			imgCacheMu.Unlock()
 			return cur
 		}
 	}
 	entry := &cachedImage{loading: true}
-	imgCache[rawURL] = entry
+	putImgCacheLocked(rawURL, entry)
 	imgCacheMu.Unlock()
 
 	go func() {
@@ -583,7 +683,7 @@ func loadRemoteImage(rawURL string, forceReload bool, onLoaded func()) *cachedIm
 
 func storeRemoteResult(rawURL string, entry *cachedImage, onLoaded func()) {
 	imgCacheMu.Lock()
-	imgCache[rawURL] = entry
+	putImgCacheLocked(rawURL, entry)
 	imgCacheMu.Unlock()
 	if onLoaded != nil {
 		onLoaded()
@@ -603,19 +703,20 @@ func decodeImageBytes(pathOrURL string, data []byte, mod time.Time) *cachedImage
 			if w <= 0 || h <= 0 {
 				w, h = 420, 260
 			}
-			return &cachedImage{src: svg, width: w, height: h, modTime: mod}
+			return &cachedImage{src: svg, width: w, height: h, bytes: estimateImageSourceBytes(svg, w, h), modTime: mod}
 		}
 	}
 	// 优先调用 MyGo 内置缩放解码器
-	if bmp, err := ui.DecodeBitmapScaled(data, 2560); err == nil && bmp != nil {
+	if bmp, err := ui.DecodeBitmapScaled(data, maxDecodedImageEdge); err == nil && bmp != nil {
 		w, h := bmp.Size()
-		return &cachedImage{src: bmp, width: w, height: h, modTime: mod}
+		return &cachedImage{src: bmp, width: w, height: h, bytes: estimateImageSourceBytes(bmp, w, h), modTime: mod}
 	}
 	// 回退到 Go 标准库 + x/image 解码器（覆盖 WebP / BMP / 特殊 JPEG）
 	if img, _, err := image.Decode(bytes.NewReader(data)); err == nil && img != nil {
-		b := img.Bounds()
-		bmp := ui.NewBitmap(img)
-		return &cachedImage{src: bmp, width: b.Dx(), height: b.Dy(), modTime: mod}
+		scaled := downscaleImageIfNeeded(img, maxDecodedImageEdge)
+		b := scaled.Bounds()
+		bmp := ui.NewBitmap(scaled)
+		return &cachedImage{src: bmp, width: b.Dx(), height: b.Dy(), bytes: estimateImageSourceBytes(bmp, b.Dx(), b.Dy()), modTime: mod}
 	}
 	return &cachedImage{errMsg: i18n.T("无法解码图片格式", "Unable to decode image format"), modTime: mod}
 }

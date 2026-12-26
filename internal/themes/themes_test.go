@@ -72,8 +72,13 @@ func TestLoadVSCodeIconThemeAndFallback(t *testing.T) {
 	defer ClearCustomIconTheme()
 
 	vis := ResolveFileIcon("README.md", false, ui.Hex("#888888"))
+	if vis.Image != nil || vis.SVG == nil {
+		t.Fatalf("expected non-blocking fallback SVG on first icon lookup, got image=%v svg=%v", vis.Image != nil, vis.SVG != nil)
+	}
+	waitIconImageLoads()
+	vis = ResolveFileIcon("README.md", false, ui.Hex("#888888"))
 	if vis.Image == nil {
-		t.Fatalf("expected custom SVG image from imported VS Code icon theme")
+		t.Fatalf("expected custom SVG image from imported VS Code icon theme after async load")
 	}
 
 	// 内置回退图标检查
@@ -273,12 +278,18 @@ func TestIconPackLightSectionAndToneToggle(t *testing.T) {
 	if IsIconToneDark() {
 		t.Fatalf("expected IsIconToneDark false for light override")
 	}
-	lightVis := ResolveFileIcon("note.md", false, ui.Hex("#888888"))
+	_ = ResolveFileIcon("note.md", false, ui.Hex("#888888"))
 
 	SetIconTone("dark", false)
 	if !IsIconToneDark() {
 		t.Fatalf("expected IsIconToneDark true for dark override")
 	}
+	_ = ResolveFileIcon("note.md", false, ui.Hex("#888888"))
+	waitIconImageLoads()
+
+	SetIconTone("light", true)
+	lightVis := ResolveFileIcon("note.md", false, ui.Hex("#888888"))
+	SetIconTone("dark", false)
 	darkVis := ResolveFileIcon("note.md", false, ui.Hex("#888888"))
 
 	if lightVis.Image == nil || darkVis.Image == nil || lightVis.Image == darkVis.Image {
