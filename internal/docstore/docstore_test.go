@@ -1,11 +1,44 @@
 package docstore
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestReadingHistoryPersistsIndependentlyOfRecentFiles(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	h := OpenReadingHistory(settings)
+	first := filepath.Join(dir, "0", "notes.md")
+	for i := range 20 {
+		h.Remember(SessionTab{
+			Path:    filepath.Join(dir, fmt.Sprint(i), "notes.md"),
+			ScrollY: float64(i + 1), TopLine: i + 2, LineOffset: .45,
+		})
+	}
+	pdf := SessionTab{Path: filepath.Join(dir, "book.pdf"), HasPDFPos: true, PDFPage: 0, PDFPageOffset: .23}
+	h.Remember(pdf)
+	if err := h.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	loaded := OpenReadingHistory(settings)
+	if pos, ok := loaded.Lookup(first); !ok || pos.TopLine != 2 || pos.LineOffset != .45 {
+		t.Fatalf("oldest file evicted or confused with another notes.md: %+v", pos)
+	}
+	if pos, ok := loaded.Lookup(pdf.Path); !ok || pos != pdf {
+		t.Fatalf("first-page offset did not survive reload: %+v", pos)
+	}
+	loaded.Remember(SessionTab{Path: first})
+	if err := loaded.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := OpenReadingHistory(settings).Lookup(first); ok {
+		t.Fatal("returning to the top left stale history on disk")
+	}
+}
 
 func TestOpenSwitchAndSaveInPlace(t *testing.T) {
 	dir := t.TempDir()

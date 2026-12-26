@@ -129,6 +129,8 @@ func ClearDrafts(dir string) error {
 type SessionTab struct {
 	Path          string  `json:"path"`
 	ScrollY       float64 `json:"scrollY,omitempty"`
+	TopLine       int     `json:"topLine,omitempty"`    // 1-based，旧版仅保存 ScrollY
+	LineOffset    float64 `json:"lineOffset,omitempty"` // 视口顶部在该行渲染高度中的比例
 	HasPDFPos     bool    `json:"hasPDFPos,omitempty"`
 	PDFPage       int     `json:"pdfPage,omitempty"`
 	PDFPageOffset float64 `json:"pdfPageOffset,omitempty"`

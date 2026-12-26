@@ -77,7 +77,8 @@ Most modern Markdown desktop editors wrap Chromium via Electron or WebView. **md
 - Supports 5-color text highlights, formula/code block comment pins, Typora-style live-rendered annotation drawer (with math & image paste), and one-click Markdown reading note export.
 
 ### 4. Multi-Project Workspaces, Reading Shelf & Extensibility
-- Mount multiple repositories with color badges, switch between `All / Docs / README` views, pin documents to a cross-workspace **Reading Shelf** with automatic scroll-progress resume, plus `Ctrl+P` quick finder, `Ctrl+Shift+F` concurrent workspace search, `[[WikiLink]]`, and backlinks.
+- Reopen any local Markdown, text, or PDF file to **resume reading automatically** at the last line or position on the page. Heading links, page links, and search results take priority. File paths and positions stay in `reading-positions.json` in the local configuration directory.
+- Mount multiple repositories with color badges, switch between `All / Docs / README` views, and pin documents to a cross-workspace **Reading Shelf**. Use `Ctrl+P` for quick access, `Ctrl+Shift+F` for workspace search, `[[WikiLink]]` for links between notes, and backlinks to find references.
 - Offline single-file HTML export (MathML Core, inline Mermaid SVG, TOC, Base64 images) & headless PDF export; 7 built-in themes + VS Code color/icon theme import; JSON-over-stdio plugins (Python / Node.js / Go / Shell); Hot Exit crash recovery and per-module fault isolation (`internal/safeguard`).
 
 ---

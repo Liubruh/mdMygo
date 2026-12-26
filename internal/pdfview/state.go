@@ -165,6 +165,7 @@ type TabState struct {
 	// 页面视口位置追踪（用于 JumpToPage 平滑滚动与悬浮条精确跟手）
 	PendingJumpPage   int
 	pendingJumpOffset float32
+	pendingRestore    bool
 	pageTops          []float32
 	pageHeights       []float32
 	pageRects         map[string]ui.Rect
@@ -1232,12 +1233,21 @@ func (ts *TabState) Redo() bool {
 
 // JumpToPage 平滑滚动到指定的 0-based 逻辑页；若文档尚在后台加载中则暂存目标页待首帧布局完成后跳转。
 func (ts *TabState) JumpToPage(pageIdx int) {
-	ts.jumpToPageAt(pageIdx, 0)
+	ts.jumpToPageAt(pageIdx, 0, false)
 }
 
 // RestorePosition 精确恢复到指定 0-based 页内纵向比例位置（0..1），与缩放倍率无关。
 func (ts *TabState) RestorePosition(pageIdx int, offset float64) {
-	ts.jumpToPageAt(pageIdx, clampF(float32(offset), 0, 1))
+	ts.jumpToPageAt(pageIdx, clampF(float32(offset), 0, 1), true)
+}
+
+// SnapshotPosition 在首帧布局或异步加载完成前保留待恢复的位置。
+func (ts *TabState) SnapshotPosition() (page int, offset float64, ok bool) {
+	if ts != nil && ts.PendingJumpPage >= 0 {
+		return ts.PendingJumpPage, float64(ts.pendingJumpOffset), true
+	}
+	page, offset, _, ok = ts.ReadPosition()
+	return
 }
 
 // ReadPosition 返回当前视口顶部对应的 0-based 页码、页内纵向比例与整体阅读百分比。
@@ -1264,10 +1274,11 @@ func (ts *TabState) ReadPosition() (page int, offset float64, pct int, ok bool) 
 	return page, offset, min(pct, 100), true
 }
 
-func (ts *TabState) jumpToPageAt(pageIdx int, offset float32) {
+func (ts *TabState) jumpToPageAt(pageIdx int, offset float32, restore bool) {
 	if ts == nil {
 		return
 	}
+	ts.pendingRestore = restore
 	if pageIdx < 0 {
 		pageIdx = 0
 	}
@@ -1281,15 +1292,30 @@ func (ts *TabState) jumpToPageAt(pageIdx int, offset float32) {
 	}
 	ts.ActivePageIdx = pageIdx
 	if pageIdx < len(ts.pageTops) && ts.lastViewportH > 0 {
-		ts.PendingJumpPage = -1
-		ts.pendingJumpOffset = 0
-		ts.Scroll.ScrollTo(ts.Scroll.X, ts.pageScrollTarget(pageIdx, offset), ui.Smooth)
+		ts.applyPageJump(pageIdx, offset)
 	} else {
 		ts.PendingJumpPage = pageIdx
 		ts.pendingJumpOffset = offset
 	}
 	if ts.OnRequestUI != nil {
 		ts.OnRequestUI()
+	}
+}
+
+func (ts *TabState) applyPageJump(pageIdx int, offset float32) {
+	ts.PendingJumpPage = -1
+	ts.pendingJumpOffset = 0
+	ts.ActivePageIdx = pageIdx
+	target := ts.pageScrollTarget(pageIdx, offset)
+	if ts.pendingRestore {
+		// 续读直接定位，避免保存平滑滚动途中的临时页码。
+		ts.pendingRestore = false
+		if pageIdx == 0 && offset == 0 {
+			target = 0
+		}
+		ts.Scroll.Y = target
+	} else {
+		ts.Scroll.ScrollTo(ts.Scroll.X, target, ui.Smooth)
 	}
 }
 

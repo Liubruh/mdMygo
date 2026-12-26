@@ -352,7 +352,6 @@ func (w *WindowController) renderPDFPaneForTab(c *ui.Context, cfg config.Config,
 		}
 		if w.ActivePane == paneIdx {
 			w.trackActivePDFReadingProgress(cfg, tab)
-			w.renderResumeReadingBanner(c, cfg, tab, 56)
 		}
 		if w.ActivePane == paneIdx && !w.Guard.IsHealthy("pdf") {
 			ui.Text(c, i18n.T("PDF 视图模块已局部降级", "PDF view degraded")).
