@@ -63,6 +63,11 @@ func IsReadmeFile(path string) bool {
 	return stem == "readme"
 }
 
+func isSidebarHiddenAssetDir(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	return low == "assets" || strings.HasSuffix(low, ".assets")
+}
+
 // ListDirAll 读取指定目录下的全部非隐藏、非忽略子节点（包含代码文件，供「全部」文件视图展示）。
 func ListDirAll(dir string) ([]Entry, error) {
 	items, err := os.ReadDir(dir)
@@ -78,7 +83,7 @@ func ListDirAll(dir string) ([]Entry, error) {
 		}
 		full := filepath.Join(dir, name)
 		if it.IsDir() {
-			if ignoredDirs[name] {
+			if ignoredDirs[name] || isSidebarHiddenAssetDir(name) {
 				continue
 			}
 			dirs = append(dirs, Entry{Path: full, Name: name, IsDir: true})
@@ -311,7 +316,7 @@ func ListDir(dir string) ([]Entry, error) {
 		}
 		full := filepath.Join(dir, name)
 		if it.IsDir() {
-			if ignoredDirs[name] {
+			if ignoredDirs[name] || isSidebarHiddenAssetDir(name) {
 				continue
 			}
 			dirs = append(dirs, Entry{Path: full, Name: name, IsDir: true})

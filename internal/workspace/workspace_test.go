@@ -140,3 +140,82 @@ func TestScanReadmesExtractSummaryAndListDirAll(t *testing.T) {
 		t.Fatalf("expected main.go visible in ListDirAll, got %+v", allEntries)
 	}
 }
+
+func TestListDirAndListDirAllHideAssetsDirs(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{
+		"assets",
+		filepath.Join("assets", "DL"),
+		"Assets",
+		"note.assets",
+		filepath.Join("dl", "assets"),
+		"docs",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for rel, body := range map[string]string{
+		"index.md":                            "# Index\n",
+		"main.go":                             "package main\n",
+		filepath.Join("assets", "a.png"):      "png",
+		filepath.Join("note.assets", "b.jpg"): "jpg",
+		filepath.Join("dl", "backprop.md"):    "# BP\n",
+	} {
+		full := filepath.Join(root, rel)
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	checkHidden := func(label string, entries []Entry) {
+		t.Helper()
+		for _, e := range entries {
+			low := strings.ToLower(e.Name)
+			if e.IsDir && (low == "assets" || strings.HasSuffix(low, ".assets")) {
+				t.Fatalf("%s unexpectedly exposed hidden asset dir %q", label, e.Name)
+			}
+		}
+	}
+
+	rootDocs, err := ListDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkHidden("ListDir(root)", rootDocs)
+
+	rootAll, err := ListDirAll(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkHidden("ListDirAll(root)", rootAll)
+
+	dlDocs, err := ListDir(filepath.Join(root, "dl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkHidden("ListDir(dl)", dlDocs)
+
+	foundDL, foundDocs, foundIndex := false, false, false
+	for _, e := range rootDocs {
+		switch e.Name {
+		case "dl":
+			foundDL = true
+		case "docs":
+			foundDocs = true
+		case "index.md":
+			foundIndex = true
+		}
+	}
+	if !foundDL || !foundDocs || !foundIndex {
+		t.Fatalf("expected normal dirs/files visible in ListDir(root), got %+v", rootDocs)
+	}
+
+	rep, err := FindUnusedAssets(root)
+	if err != nil {
+		t.Fatalf("FindUnusedAssets failed: %v", err)
+	}
+	if rep.TotalAssets != 2 {
+		t.Fatalf("expected FindUnusedAssets to keep scanning hidden asset dirs (total=2), got %+v", rep)
+	}
+}

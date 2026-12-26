@@ -15,12 +15,14 @@ import (
 
 // ImportResult summarizes a copy-import batch into a document library.
 type ImportResult struct {
-	ImportedFiles     []string
-	ImportedCount     int
-	AnnotationsCopied int
-	AssetsCopied      int
-	SkippedCount      int
-	Errors            []string
+	ImportedFiles       []string
+	ImportedCount       int
+	ImportedFolders     []string
+	ImportedFolderCount int
+	AnnotationsCopied   int
+	AssetsCopied        int
+	SkippedCount        int
+	Errors              []string
 }
 
 // ImportToLibrary copy-imports external Markdown/PDF files and folders into libraryRoot
@@ -39,6 +41,7 @@ func ImportToLibrary(libraryRoot, targetSubDir string, srcPaths []string) (Impor
 	}
 
 	destDir := libRoot
+	dotStore := filepath.Join(libRoot, ".mdmygo")
 	trimmedSub := strings.TrimSpace(targetSubDir)
 	if trimmedSub != "" {
 		cand := trimmedSub
@@ -46,7 +49,6 @@ func ImportToLibrary(libraryRoot, targetSubDir string, srcPaths []string) (Impor
 			cand = filepath.Join(libRoot, cand)
 		}
 		if sub, err := absCleanPath(cand); err == nil && sub != "" && isSubPathClean(libRoot, sub) {
-			dotStore := filepath.Join(libRoot, ".mdmygo")
 			if !isSubPathClean(dotStore, sub) {
 				destDir = sub
 			}
@@ -80,7 +82,21 @@ func ImportToLibrary(libraryRoot, targetSubDir string, srcPaths []string) (Impor
 			continue
 		}
 
-		subRoot := filepath.Join(destDir, filepath.Base(src))
+		base := filepath.Base(src)
+		if base == "" || base == "." || base == ".." || base == string(filepath.Separator) || isSidebarHiddenAssetDir(base) {
+			res.SkippedCount++
+			continue
+		}
+		subRoot := filepath.Join(destDir, base)
+		if !isSubPathClean(destDir, subRoot) || isSubPathClean(subRoot, destDir) || isSubPathClean(dotStore, subRoot) {
+			res.SkippedCount++
+			continue
+		}
+		if err := os.MkdirAll(subRoot, 0o755); err != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", base, err))
+			continue
+		}
+		res.ImportedFolders = append(res.ImportedFolders, subRoot)
 		_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return nil
@@ -92,6 +108,19 @@ func ImportToLibrary(libraryRoot, targetSubDir string, srcPaths []string) (Impor
 				}
 				if p != src && (ignoredDirs[name] || strings.HasPrefix(name, ".")) {
 					return filepath.SkipDir
+				}
+				if p != src {
+					if isSidebarHiddenAssetDir(name) {
+						return filepath.SkipDir
+					}
+					if rel, rerr := filepath.Rel(src, p); rerr == nil && rel != "" && rel != "." {
+						targetDir := filepath.Join(subRoot, rel)
+						if err := os.MkdirAll(targetDir, 0o755); err != nil {
+							res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", rel, err))
+							return filepath.SkipDir
+						}
+						res.ImportedFolders = append(res.ImportedFolders, targetDir)
+					}
 				}
 				return nil
 			}
@@ -108,6 +137,7 @@ func ImportToLibrary(libraryRoot, targetSubDir string, srcPaths []string) (Impor
 		})
 	}
 	res.ImportedCount = len(res.ImportedFiles)
+	res.ImportedFolderCount = len(res.ImportedFolders)
 	return res, nil
 }
 

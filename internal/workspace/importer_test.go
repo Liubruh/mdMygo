@@ -244,3 +244,176 @@ func TestReimportIdenticalFilePreservesNewerLibraryAnnotations(t *testing.T) {
 		t.Fatalf("expected newer library note preserved, got err=%v notes=%+v", err, notes)
 	}
 }
+
+func TestImportToLibraryEmptyFoldersAndSubfolders(t *testing.T) {
+	annotstore.SetExternalRoot(t.TempDir())
+	annotstore.SetLibraryRoot("")
+
+	libDir := t.TempDir()
+	srcRoot := t.TempDir()
+
+	// 1. Empty root folder imported into libraryRoot.
+	emptyDir := filepath.Join(srcRoot, "empty-notes")
+	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ImportToLibrary(libDir, "", []string{emptyDir})
+	if err != nil {
+		t.Fatalf("ImportToLibrary(emptyDir) failed: %v", err)
+	}
+	if res.ImportedCount != 0 || res.ImportedFolderCount != 1 || len(res.Errors) != 0 {
+		t.Fatalf("unexpected empty folder result: %+v", res)
+	}
+	if info, err := os.Stat(filepath.Join(libDir, "empty-notes")); err != nil || !info.IsDir() {
+		t.Fatalf("expected empty-notes directory created in libDir, err=%v info=%v", err, info)
+	}
+
+	// 2. Nested empty subfolders with ignored .git and node_modules.
+	nestedRoot := filepath.Join(srcRoot, "nested-empty")
+	for _, rel := range []string{
+		filepath.Join("a", "b"),
+		"c",
+		".git",
+		"node_modules",
+		filepath.Join(".git", "hooks"),
+	} {
+		if err := os.MkdirAll(filepath.Join(nestedRoot, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resNested, err := ImportToLibrary(libDir, "", []string{nestedRoot})
+	if err != nil {
+		t.Fatalf("ImportToLibrary(nestedRoot) failed: %v", err)
+	}
+	// Expected: nested-empty, nested-empty/a, nested-empty/a/b, nested-empty/c (4 folders).
+	if resNested.ImportedCount != 0 || resNested.ImportedFolderCount != 4 || len(resNested.Errors) != 0 {
+		t.Fatalf("unexpected nested empty result: %+v", resNested)
+	}
+	for _, expected := range []string{
+		filepath.Join(libDir, "nested-empty"),
+		filepath.Join(libDir, "nested-empty", "a"),
+		filepath.Join(libDir, "nested-empty", "a", "b"),
+		filepath.Join(libDir, "nested-empty", "c"),
+	} {
+		if info, err := os.Stat(expected); err != nil || !info.IsDir() {
+			t.Fatalf("expected dir %s created, err=%v", expected, err)
+		}
+	}
+	for _, ignored := range []string{
+		filepath.Join(libDir, "nested-empty", ".git"),
+		filepath.Join(libDir, "nested-empty", "node_modules"),
+	} {
+		if _, err := os.Stat(ignored); !os.IsNotExist(err) {
+			t.Fatalf("expected ignored dir %s skipped", ignored)
+		}
+	}
+
+	// 3. Empty folder imported into a targetSubDir inside libDir.
+	subEmpty := filepath.Join(srcRoot, "sub-empty")
+	if err := os.MkdirAll(subEmpty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resSub, err := ImportToLibrary(libDir, "target-parent", []string{subEmpty})
+	if err != nil {
+		t.Fatalf("ImportToLibrary(targetSubDir) failed: %v", err)
+	}
+	if resSub.ImportedFolderCount != 1 || len(resSub.Errors) != 0 {
+		t.Fatalf("unexpected targetSubDir empty result: %+v", resSub)
+	}
+	if info, err := os.Stat(filepath.Join(libDir, "target-parent", "sub-empty")); err != nil || !info.IsDir() {
+		t.Fatalf("expected target-parent/sub-empty created, err=%v", err)
+	}
+
+	// 4. Empty folder already inside libDir is skipped.
+	insideEmpty := filepath.Join(libDir, "already-inside")
+	if err := os.MkdirAll(insideEmpty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resInside, err := ImportToLibrary(libDir, "", []string{insideEmpty})
+	if err != nil {
+		t.Fatalf("ImportToLibrary(insideEmpty) failed: %v", err)
+	}
+	if resInside.ImportedFolderCount != 0 || resInside.SkippedCount != 1 || len(resInside.Errors) != 0 {
+		t.Fatalf("expected inside folder skipped, got %+v", resInside)
+	}
+
+	// 5. External folder named .mdmygo is skipped to protect library metadata.
+	extDot := filepath.Join(srcRoot, ".mdmygo")
+	if err := os.MkdirAll(extDot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDot, "evil.md"), []byte("nope"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resDot, err := ImportToLibrary(libDir, "", []string{extDot})
+	if err != nil {
+		t.Fatalf("ImportToLibrary(.mdmygo) failed: %v", err)
+	}
+	if resDot.ImportedFolderCount != 0 || resDot.SkippedCount != 1 || len(resDot.Errors) != 0 {
+		t.Fatalf("expected external .mdmygo skipped, got %+v", resDot)
+	}
+	if _, err := os.Stat(filepath.Join(libDir, ".mdmygo", "evil.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected external .mdmygo contents not copied into libDir/.mdmygo")
+	}
+
+	// 6. Regular file collision at destination records an error and does not count as imported folder.
+	collideName := "collide-entry"
+	if err := os.WriteFile(filepath.Join(libDir, collideName), []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	collideDir := filepath.Join(srcRoot, collideName)
+	if err := os.MkdirAll(collideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resCollide, err := ImportToLibrary(libDir, "", []string{collideDir})
+	if err != nil {
+		t.Fatalf("ImportToLibrary(collideDir) returned unexpected top-level err: %v", err)
+	}
+	if resCollide.ImportedFolderCount != 0 || len(resCollide.Errors) != 1 {
+		t.Fatalf("expected collision error, got %+v", resCollide)
+	}
+
+	// 7. assets / *.assets directories (and nested subfolders like assets/DL) are skipped during folder import,
+	//    and importing a directory named assets directly is also skipped.
+	withAssets := filepath.Join(srcRoot, "with-assets")
+	for _, rel := range []string{
+		filepath.Join("assets", "DL"),
+		filepath.Join("note.assets", "sub"),
+		"notes",
+	} {
+		if err := os.MkdirAll(filepath.Join(withAssets, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resWithAssets, err := ImportToLibrary(libDir, "", []string{withAssets})
+	if err != nil {
+		t.Fatalf("ImportToLibrary(withAssets) failed: %v", err)
+	}
+	if resWithAssets.ImportedFolderCount != 2 || len(resWithAssets.Errors) != 0 {
+		t.Fatalf("expected only with-assets and with-assets/notes imported (2), got %+v", resWithAssets)
+	}
+	for _, unexpected := range []string{
+		filepath.Join(libDir, "with-assets", "assets"),
+		filepath.Join(libDir, "with-assets", "assets", "DL"),
+		filepath.Join(libDir, "with-assets", "note.assets"),
+	} {
+		if _, err := os.Stat(unexpected); !os.IsNotExist(err) {
+			t.Fatalf("expected asset dir %s not pre-created during folder import", unexpected)
+		}
+	}
+
+	directAssets := filepath.Join(srcRoot, "assets")
+	if err := os.MkdirAll(filepath.Join(directAssets, "DL"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resDirectAssets, err := ImportToLibrary(libDir, "", []string{directAssets})
+	if err != nil {
+		t.Fatalf("ImportToLibrary(directAssets) failed: %v", err)
+	}
+	if resDirectAssets.ImportedFolderCount != 0 || resDirectAssets.SkippedCount != 1 {
+		t.Fatalf("expected direct assets folder skipped, got %+v", resDirectAssets)
+	}
+	if _, err := os.Stat(filepath.Join(libDir, "assets")); !os.IsNotExist(err) {
+		t.Fatalf("expected libDir/assets not created when importing assets directly")
+	}
+}
