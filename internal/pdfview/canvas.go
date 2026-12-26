@@ -124,13 +124,11 @@ func (ts *TabState) View(c *ui.Context, cfg RenderConfig, onSavePDF func()) {
 			ts.renderPagesContainer(c, cfg, fs, rootBounds)
 		})
 
-		// 若之前异步打开时有挂起的跳转页码，布局完成后立即平滑定位（超限则钳位至最后一页）
+		// 异步打开时等待页面高度就绪后再定位，超限则钳位至最后一页。
 		if ts.PendingJumpPage >= 0 && len(ts.pageTops) > 0 && ts.lastViewportH > 0 {
 			targetIdx := min(ts.PendingJumpPage, len(ts.pageTops)-1)
-			ts.PendingJumpPage = -1
-			ts.ActivePageIdx = targetIdx
-			ts.Scroll.ScrollTo(ts.Scroll.X, ts.pageScrollTarget(targetIdx, ts.pendingJumpOffset), ui.Smooth)
-			ts.pendingJumpOffset = 0
+			ts.applyPageJump(targetIdx, ts.pendingJumpOffset)
+			c.AnimationFrame()
 		} else {
 			ts.updateActivePageFromScroll()
 		}

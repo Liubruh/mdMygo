@@ -80,7 +80,7 @@ func TestMultiProjectWorkspaceReadmeViewReadingShelfAndQuickFinder(t *testing.T)
 		t.Fatalf("expected unified multi-root file tree with README.md and subfolders, got texts=%v", tester.Texts())
 	}
 
-	// 3. 阅读架：加入在读/参考分组、拖拽移动、进度恢复提示条
+	// 3. 阅读架：加入在读/参考分组、拖拽移动、自动续读
 	ctrl.ToggleReadingShelf(p1CoreRM, "")
 	ctrl.AddToReadingShelf(p2TransRM, "", config.ShelfGroupRef)
 	ctrl.updateConfig(func(c *config.Config) {
@@ -94,7 +94,7 @@ func TestMultiProjectWorkspaceReadmeViewReadingShelfAndQuickFinder(t *testing.T)
 		t.Fatalf("expected no 阅读架 section node in left sidebar, texts=%v", tester.Texts())
 	}
 
-	// 打开阅读架中未读完的文档应弹出「上次读到 42% · 继续阅读」浮动条，且不冲掉多项目工作区
+	// 打开旧版阅读架中的文档应直接续读，且不冲掉多项目工作区
 	if err := ctrl.OpenFileInPlace(p1CoreRM); err != nil {
 		t.Fatal(err)
 	}
@@ -102,15 +102,13 @@ func TestMultiProjectWorkspaceReadmeViewReadingShelfAndQuickFinder(t *testing.T)
 	if len(ctrl.Sidebar.ProjectRoots()) != 2 {
 		t.Fatalf("expected multi-root workspace preserved after opening shelf doc, got %v", ctrl.Sidebar.ProjectRoots())
 	}
-	if !tester.HasText("上次读到 42%") || !tester.HasText("继续阅读") {
-		t.Fatalf("expected resume reading banner when opening shelf doc with saved progress")
-	}
-	ctrl.ApplyResumeReading()
 	tester.Frame()
-	if tester.HasText("上次读到 42%") {
-		t.Fatalf("expected resume reading banner dismissed after ApplyResumeReading")
+	tester.Frame()
+	tester.Frame()
+	if tester.HasText("上次读到 42%") || tester.HasText("继续阅读") {
+		t.Fatal("automatic resume should not require a confirmation banner")
 	}
-	if ctrl.Editor.ScrollY() < 100 {
+	if ctrl.Editor.ScrollY() < 250 || ctrl.Editor.ScrollY() > 270 {
 		t.Fatalf("expected ScrollY restored near saved offset, got %v", ctrl.Editor.ScrollY())
 	}
 

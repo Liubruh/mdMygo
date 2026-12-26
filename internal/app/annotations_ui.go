@@ -922,6 +922,7 @@ func (w *WindowController) jumpToAnnotationTarget(tab *EditorTab, n annotations.
 	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
 		return
 	}
+	tab.restoreScrollFrames = 0
 	w.ActiveAnnotationID = n.ID
 	b := tab.Editor.Buffer
 	if n.Kind == annotations.TargetText && n.EndOffset > n.StartOffset && n.EndOffset <= b.Len() {

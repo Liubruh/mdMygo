@@ -15,6 +15,27 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
+func TestRestorePositionBeforeAsyncPDFLoad(t *testing.T) {
+	const path = "/tmp/reading.pdf"
+	ts := NewTabState(path, nil, pdfannot.DocumentState{Version: 1}, 1.0, LayoutSingle, pdfannot.PaperOriginal, nil)
+	defer ts.Close()
+	ts.RestorePosition(1, .35)
+	tester := ui.NewTester(func(c *ui.Context) {
+		ts.View(c, RenderConfig{UIFontSize: 12}, nil)
+	}, 900, 620)
+	tester.Frame()
+	if page, off, ok := ts.SnapshotPosition(); !ok || page != 1 || math.Abs(off-.35) > .001 {
+		t.Fatalf("lost pending page before document load: %d %v", page, off)
+	}
+	ts.AttachDocument(pdfengine.NewMockDocument(path), nil, nil)
+	for range 4 {
+		tester.Frame()
+	}
+	if page, off, _, ok := ts.ReadPosition(); !ok || page != 1 || math.Abs(off-.35) > .001 || ts.Scroll.Scrolling() {
+		t.Fatalf("did not resume immediately after async load: page=%d offset=%v", page, off)
+	}
+}
+
 func TestApplyPaperFilterModes(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	draw.Draw(src, src.Bounds(), &image.Uniform{C: color.RGBA{255, 255, 255, 255}}, image.Point{}, draw.Src)

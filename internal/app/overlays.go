@@ -165,6 +165,7 @@ func (w *WindowController) scrollToMatchOffset(tab *EditorTab, startOff, endOff 
 	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
 		return 0
 	}
+	tab.restoreScrollFrames = 0
 	ed := tab.Editor
 	b := ed.Buffer
 	if startOff < 0 {

@@ -1,0 +1,138 @@
+package app
+
+import (
+	"math"
+	"sort"
+
+	"github.com/Liubruh/mdMygo/internal/config"
+	"github.com/Liubruh/mdMygo/internal/docstore"
+	"github.com/Liubruh/mdMygo/internal/workspace"
+)
+
+// readingPosition 同时供标签页会话和按文件续读使用。尚未布局的后台标签保留原目标。
+func (tab *EditorTab) readingPosition() docstore.SessionTab {
+	if tab == nil || tab.Host == nil {
+		return docstore.SessionTab{}
+	}
+	pos := docstore.SessionTab{Path: tab.Host.State().Path}
+	if pos.Path == "" {
+		return pos
+	}
+	if tab.IsPDF {
+		pos.PDFPage, pos.PDFPageOffset, pos.HasPDFPos = tab.PDF.SnapshotPosition()
+		return pos
+	}
+	if tab.restoreScrollFrames > 0 {
+		saved := tab.pendingRestore
+		saved.Path = pos.Path
+		return saved
+	}
+	ed := tab.Editor
+	if ed == nil || ed.Buffer == nil {
+		return pos
+	}
+	pos.ScrollY = ed.ScrollY()
+	if pos.ScrollY > 0 && ed.ViewportHeight() > 0 {
+		// 记录顶部逻辑行与行内比例，窗口宽度、字号或换行变化后仍能找到原文。
+		n := ed.Buffer.LineCount()
+		line := sort.Search(n, func(i int) bool { return ed.LineTop(i+1) > pos.ScrollY })
+		if line < n {
+			top := ed.LineTop(line)
+			if height := ed.LineTop(line+1) - top; height > 0 {
+				pos.TopLine = line + 1
+				pos.LineOffset = (pos.ScrollY - top) / height
+			}
+		}
+	}
+	return pos
+}
+
+func (w *WindowController) rememberReadingPosition(pos docstore.SessionTab) {
+	if pos.Path == "" || (workspace.IsPDFFile(pos.Path) && !pos.HasPDFPos) {
+		return
+	}
+	w.readingHistory.Remember(pos)
+	// 回到文首后同时清除旧版阅读架的续读位置，避免下次打开被旧进度带回。
+	if pos.AtStart() {
+		cfg := w.currentConfig()
+		if _, item := cfg.FindReadingShelfItem(pos.Path); item != nil && (item.Progress != 0 || item.ScrollY != 0 || item.Page > 1 || item.PageOffset != 0) {
+			w.lastTrackedScrollPath = ""
+			w.updateConfigLive(func(c *config.Config) { c.ResetReadingProgress(pos.Path) })
+		}
+	}
+}
+
+// sessionForSave 保留分屏各自的位置。同一文件在两侧打开时，独立重开优先使用活动窗格。
+func (w *WindowController) sessionForSave() docstore.SessionSnapshot {
+	snap := w.SnapshotSession()
+	var activePath string
+	if tab := w.activeTab(); tab != nil && tab.Host != nil {
+		activePath = tab.Host.State().Path
+	}
+	for pi, pane := range snap.Panes {
+		for _, pos := range pane.Tabs {
+			if pi != snap.ActivePane && sameFilePathClean(pos.Path, activePath) {
+				continue
+			}
+			w.rememberReadingPosition(pos)
+		}
+	}
+	return snap
+}
+
+func (w *WindowController) restoreReadingPosition(tab *EditorTab) {
+	if tab == nil || tab.Host == nil {
+		return
+	}
+	path := tab.Host.State().Path
+	if path == "" {
+		return
+	}
+	pos, ok := w.readingHistory.Lookup(path)
+	if !ok {
+		// 兼容升级前保存在阅读架中的进度，含仅保存了百分比的早期记录。
+		cfg := w.currentConfig()
+		_, item := cfg.FindReadingShelfItem(path)
+		if item == nil {
+			return
+		}
+		pos = docstore.SessionTab{
+			Path: path, ScrollY: item.ScrollY, HasPDFPos: item.Page > 0,
+			PDFPage: max(0, item.Page-1), PDFPageOffset: item.PageOffset,
+		}
+		if !tab.IsPDF && pos.ScrollY == 0 && item.Progress > 0 {
+			pos.TopLine = 1 + int(math.Round(float64(tab.Editor.Buffer.LineCount()-1)*float64(item.Progress)/100))
+		}
+	}
+	tab.restorePosition(pos)
+}
+
+func (tab *EditorTab) restorePosition(pos docstore.SessionTab) {
+	if tab.IsPDF {
+		if pos.HasPDFPos || pos.PDFPage > 0 {
+			tab.PDF.RestorePosition(pos.PDFPage, pos.PDFPageOffset)
+		}
+		return
+	}
+	tab.restoreScrollFrames = 0
+	tab.Editor.SetScrollY(max(0, pos.ScrollY))
+	if pos.ScrollY > 0 || pos.TopLine > 0 {
+		tab.pendingRestore = pos
+		tab.restoreScrollFrames = 3
+		tab.lastTypewriterLine = tab.Editor.CursorPos().Line
+	}
+}
+
+// restoreEditorScroll 在首次布局、长文档渐进挂载和软换行测量后校准位置。
+func (tab *EditorTab) restoreEditorScroll() {
+	pos := tab.pendingRestore
+	ed := tab.Editor
+	y := pos.ScrollY
+	if pos.TopLine > 0 && ed.ViewportHeight() > 0 {
+		line := min(pos.TopLine, ed.Buffer.LineCount()) - 1
+		top := ed.LineTop(line)
+		y = top + (ed.LineTop(line+1)-top)*min(1, max(0, pos.LineOffset))
+	}
+	ed.SetScrollY(y)
+	tab.restoreScrollFrames--
+}

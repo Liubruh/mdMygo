@@ -109,7 +109,7 @@ type EditorTab struct {
 	lastViewportH           float32
 	lastViewportW           float32
 	lastTypewriterLine      int
-	pendingRestoreScrollY   float64
+	pendingRestore          docstore.SessionTab
 	restoreScrollFrames     int
 	lastDecFindSig          string
 	cachedLiveTextBgs       []editor.TextBackground
@@ -307,8 +307,10 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 	}
 	if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText {
 		tab.pointerSelecting = false
+		tab.restoreScrollFrames = 0
 	}
 	if ev.Kind == ui.InputPointerDown {
+		tab.restoreScrollFrames = 0
 		w.findScrollConverge = 0
 		if idx := w.paneIndexOfTab(tab); idx >= 0 && w.ActivePane != idx {
 			w.ActivePane = idx
@@ -398,6 +400,7 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 	}
 	// 0. Ctrl / Cmd + 鼠标滚轮缩放编辑器正文字号（12 ~ 24 px，防抖落盘不卡顿）；普通滚轮取消查找自动收敛
 	if ev.Kind == ui.InputScroll {
+		tab.restoreScrollFrames = 0
 		w.findScrollConverge = 0
 		if tab.LiveUI != nil {
 			tab.LiveUI.CancelScrollPin()
@@ -1112,6 +1115,7 @@ func (w *WindowController) openFileWithMode(paneIdx int, path string, forceNewTa
 	}
 
 	curTab := pane.activeTab()
+	w.rememberReadingPosition(curTab.readingPosition())
 	w.autoSaveTabIfNeeded(curTab)
 
 	// 判断是否应当打开新标签页还是原地替换当前标签页
@@ -1197,7 +1201,8 @@ func (w *WindowController) openFileWithMode(paneIdx int, path string, forceNewTa
 	}
 
 	w.syncActivePointers()
-	w.checkResumeBannerOnOpen(abs)
+	w.findScrollConverge = 0
+	w.restoreReadingPosition(pane.activeTab())
 
 	parentDir := filepath.Dir(abs)
 	roots := w.activeWorkspaceRoots(cfg)
@@ -1294,6 +1299,7 @@ func (w *WindowController) CloseTab(paneIdx, tabIdx int) {
 		return
 	}
 	closing := pane.Tabs[tabIdx]
+	w.rememberReadingPosition(closing.readingPosition())
 	if !closing.IsPDF && closing.LiveUI != nil && closing.Editor != nil && closing.Editor.Buffer != nil {
 		if livepreview.FlushCodeSessions(closing.Editor.Buffer, closing.LiveUI) {
 			w.syncTabBufferToHost(closing)
@@ -1383,6 +1389,7 @@ func (w *WindowController) CloseOtherTabs(paneIdx, keepIdx int) {
 		if i == keepIdx || t == nil {
 			continue
 		}
+		w.rememberReadingPosition(t.readingPosition())
 		if !t.IsPDF && t.LiveUI != nil && t.Editor != nil && t.Editor.Buffer != nil {
 			if livepreview.FlushCodeSessions(t.Editor.Buffer, t.LiveUI) {
 				w.syncTabBufferToHost(t)
@@ -1517,6 +1524,7 @@ func (w *WindowController) CloseSplit(paneIdx int) {
 			if t == nil {
 				continue
 			}
+			w.rememberReadingPosition(t.readingPosition())
 			if !t.IsPDF && t.LiveUI != nil && t.Editor != nil && t.Editor.Buffer != nil {
 				if livepreview.FlushCodeSessions(t.Editor.Buffer, t.LiveUI) {
 					w.syncTabBufferToHost(t)
@@ -1698,23 +1706,9 @@ func (w *WindowController) SnapshotSession() docstore.SessionSnapshot {
 		var sp docstore.SessionPane
 		activeMapped := -1
 		for idx, tab := range pane.Tabs {
-			if tab == nil || tab.Host == nil {
+			st := tab.readingPosition()
+			if st.Path == "" {
 				continue
-			}
-			p := strings.TrimSpace(tab.Host.State().Path)
-			if p == "" {
-				continue
-			}
-			st := docstore.SessionTab{Path: p}
-			if tab.IsPDF && tab.PDF != nil {
-				pg, off, _, ok := tab.PDF.ReadPosition()
-				if ok && pg >= 0 {
-					st.HasPDFPos = true
-					st.PDFPage = pg
-					st.PDFPageOffset = off
-				}
-			} else if tab.Editor != nil {
-				st.ScrollY = tab.Editor.ScrollY()
 			}
 			if idx == pane.ActiveIdx {
 				activeMapped = len(sp.Tabs)
@@ -1739,7 +1733,8 @@ func (w *WindowController) SaveSessionSync() {
 	if backupDir == "" {
 		backupDir = docstore.DefaultBackupDir()
 	}
-	snap := w.SnapshotSession()
+	snap := w.sessionForSave()
+	_ = w.readingHistory.Flush()
 	w.lastSessionSig = docstore.SessionSignature(snap)
 	w.sessionWriteMu.Lock()
 	w.sessionSaveGen.Add(1)
@@ -1757,7 +1752,7 @@ func (w *WindowController) SaveSessionAsync() {
 		backupDir = docstore.DefaultBackupDir()
 	}
 	ok := w.runOnUI(func() {
-		snap := w.SnapshotSession()
+		snap := w.sessionForSave()
 		sig := docstore.SessionSignature(snap)
 		if sig == w.lastSessionSig {
 			w.sessionBackupBusy.Store(false)
@@ -1850,6 +1845,9 @@ func (w *WindowController) openPreloadedDocInPane(paneIdx int, pre *preloadedSes
 	isInitialPlaceholder := curTab != nil && len(pane.Tabs) == 1 &&
 		curTab.Host != nil && curTab.Host.State().Path == "" && !curTab.Host.State().Edited
 	openAsNewTab := len(pane.Tabs) == 0 || (!isInitialPlaceholder && forceNewTab)
+	if !openAsNewTab {
+		w.rememberReadingPosition(curTab.readingPosition())
+	}
 	if other := w.findTabByPathInOtherPane(paneIdx, abs); other != nil {
 		newTab := w.newEditorTab(other.Host, other.Editor.Buffer, abs)
 		newTab.needFocus = true
@@ -1862,6 +1860,7 @@ func (w *WindowController) openPreloadedDocInPane(paneIdx int, pre *preloadedSes
 		}
 		w.ActivePane = paneIdx
 		w.syncActivePointers()
+		w.restoreReadingPosition(newTab)
 		w.syncWindowTitle()
 		return nil
 	}
@@ -1877,6 +1876,7 @@ func (w *WindowController) openPreloadedDocInPane(paneIdx int, pre *preloadedSes
 	}
 	w.ActivePane = paneIdx
 	w.syncActivePointers()
+	w.restoreReadingPosition(newTab)
 	w.syncWindowTitle()
 	return nil
 }
@@ -1900,13 +1900,7 @@ func (w *WindowController) restorePaneTabs(paneIdx int, tabs []docstore.SessionT
 		}
 		tab := pane.activeTab()
 		if tab != nil {
-			if tab.IsPDF && tab.PDF != nil && (st.HasPDFPos || st.PDFPage > 0) {
-				tab.PDF.RestorePosition(st.PDFPage, st.PDFPageOffset)
-			} else if !tab.IsPDF && tab.Editor != nil && st.ScrollY > 0 {
-				tab.pendingRestoreScrollY = st.ScrollY
-				tab.restoreScrollFrames = 2
-				tab.Editor.SetScrollY(st.ScrollY)
-			}
+			tab.restorePosition(st)
 			if i == activeIdx {
 				mappedActive = pane.ActiveIdx
 			}
@@ -2329,6 +2323,7 @@ func (w *WindowController) resetPrimaryTabsForFolder() {
 		if t == nil || t == keep {
 			continue
 		}
+		w.rememberReadingPosition(t.readingPosition())
 		if !t.IsPDF && t.LiveUI != nil && t.Editor != nil && t.Editor.Buffer != nil {
 			if livepreview.FlushCodeSessions(t.Editor.Buffer, t.LiveUI) {
 				w.syncTabBufferToHost(t)
@@ -3196,8 +3191,7 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 					}
 					// Beat Select()'s pending revealFit on first frame where viewH > 0.
 					if tab.restoreScrollFrames > 0 && tab.Editor != nil {
-						tab.Editor.SetScrollY(tab.pendingRestoreScrollY)
-						tab.restoreScrollFrames--
+						tab.restoreEditorScroll()
 						if tab.restoreScrollFrames > 0 {
 							c.AnimationFrame()
 						}
@@ -3421,15 +3415,6 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 		})
 
 		w.renderPaneRightScrollbar(c, cfg, dragH, paneIdx, tab, hasTabBar)
-
-		// 1.5 阅读架「上次读到 XX% · 继续阅读」浮动提示条
-		if w.ActivePane == paneIdx {
-			bannerTop := float32(10)
-			if !hasTabBar {
-				bannerTop = max(dragH, 40) + 12
-			}
-			w.renderResumeReadingBanner(c, cfg, tab, bannerTop)
-		}
 
 		// 2. 单文档态灵动一体化顶栏：GlassEffect 开启时呈现左右悬浮液态玻璃胶囊岛（透明高折射晶体直接悬浮于高对比纯白纸面滚动内容之上）
 		if !hasTabBar && (paneIdx == 0 || w.SplitMode == SplitHorizontal) {
@@ -3792,6 +3777,7 @@ func (w *WindowController) renderPaneRightScrollbar(c *ui.Context, cfg config.Co
 		if ev.Kind != ui.InputPointerDown || ev.Button != 0 {
 			return
 		}
+		tab.restoreScrollFrames = 0
 		if tab.LiveUI != nil {
 			tab.LiveUI.CancelScrollPin()
 		}
@@ -3805,7 +3791,6 @@ func (w *WindowController) renderPaneRightScrollbar(c *ui.Context, cfg config.Co
 			tab.sbDragThumbStart = newTop
 			tab.sbDragAccumY = 0
 			tab.sbDragging = true
-			tab.restoreScrollFrames = 0
 			tab.Editor.SetScrollY(float64(bar.OffsetAt(newTop)))
 			c.AnimationFrame()
 		}
@@ -4430,6 +4415,7 @@ func (w *WindowController) replaceTabContent(tab *EditorTab, text, fileNameOrPat
 	tab.needFocus = true
 	initOff := livepreview.InitialCaretOffset(tab.Editor.Buffer)
 	tab.Editor.Select(initOff, initOff)
+	tab.restoreScrollFrames = 0
 	tab.Editor.SetScrollY(0)
 	tab.complexMounted = !isLargeDocBuffer(tab.Editor.Buffer)
 	tab.phaseTwoPending = false
@@ -4659,6 +4645,7 @@ func (w *WindowController) applyMovedOrRenamedPath(absOld, absNew string, isDir 
 		}
 	}
 	handledHosts := make(map[DocumentHost]bool, len(matches))
+	w.readingHistory.RemapPaths(mapMovedPath)
 	for _, m := range matches {
 		tab := m.tab
 		if !handledHosts[tab.Host] {
@@ -4966,6 +4953,9 @@ func (w *WindowController) removePathInWorkspace(targetPath string, permanent bo
 		w.notify(i18n.T("删除失败", "Delete Failed"), rmErr.Error(), "error")
 		return rmErr
 	}
+	w.readingHistory.RemapPaths(func(path string) (string, bool) {
+		return "", isSubPath(abs, path)
+	})
 	w.RefreshWorkspace()
 	if permanent {
 		w.notify(i18n.T("已永久删除", "Deleted Permanently"), filepath.Base(abs), "info")

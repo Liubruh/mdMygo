@@ -19,7 +19,6 @@ import (
 	"github.com/Liubruh/mdMygo/internal/palette"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/sidebar"
-	"github.com/Liubruh/mdMygo/internal/uianim"
 	"github.com/Liubruh/mdMygo/internal/workspace"
 
 	"github.com/egoist/mygo"
@@ -323,20 +322,17 @@ func (w *WindowController) ImportPathsToLibrary(paths []string, targetDir string
 }
 
 type activeFileImportSnap struct {
-	tab        *EditorTab
-	host       DocumentHost
-	dirtyHost  bool
-	libRoot    string
-	libWasSet  bool
-	srcPath    string
-	isPDF      bool
-	pdfSnap    pdfannot.DocumentState
-	pdfPage    int
-	pdfPageOff float64
-	pdfHasPos  bool
-	pdfZoom    float32
-	pdfPaper   pdfannot.PaperFilter
-	notesSnap  []annotations.Note
+	tab       *EditorTab
+	host      DocumentHost
+	dirtyHost bool
+	libRoot   string
+	libWasSet bool
+	srcPath   string
+	isPDF     bool
+	pdfSnap   pdfannot.DocumentState
+	pdfZoom   float32
+	pdfPaper  pdfannot.PaperFilter
+	notesSnap []annotations.Note
 }
 
 type activeFileImportResult struct {
@@ -377,7 +373,6 @@ func (w *WindowController) captureActiveFileImport(tab *EditorTab) (activeFileIm
 		}
 		snap.isPDF = true
 		snap.pdfSnap = pdfannot.CloneState(tab.PDF.Annot)
-		snap.pdfPage, snap.pdfPageOff, _, snap.pdfHasPos = tab.PDF.ReadPosition()
 		snap.pdfZoom = tab.PDF.Zoom
 		snap.pdfPaper = tab.PDF.PaperFilter
 	} else {
@@ -508,6 +503,8 @@ func (w *WindowController) finishActiveFileImport(snap activeFileImportSnap, out
 		}
 	}
 	if pane != nil && tabIdx >= 0 {
+		pos := pane.Tabs[tabIdx].readingPosition()
+		w.rememberReadingPosition(pos)
 		existingIdx := -1
 		for i, candidate := range pane.Tabs {
 			if i != tabIdx && candidate != nil && candidate.Host != nil && sameFilePathClean(candidate.Host.State().Path, dstPath) {
@@ -546,22 +543,16 @@ func (w *WindowController) finishActiveFileImport(snap activeFileImportSnap, out
 					if out.hasPDFState {
 						newTab.PDF.AttachLoadedSidecar(out.preloadedPDF, nil)
 					}
-					if snap.pdfHasPos {
-						newTab.PDF.RestorePosition(snap.pdfPage, snap.pdfPageOff)
-					}
+					newTab.restorePosition(pos)
 					w.closeTabPDFIfUnused(cur)
 					pane.Tabs[tabIdx] = newTab
 					pane.ActiveIdx = tabIdx
 				}
 			} else if out.preloadedMgr != nil {
 				w.bindDocManagerRefresh(out.preloadedMgr)
-				var scrollY float64
-				if cur != nil && cur.Editor != nil {
-					scrollY = cur.Editor.ScrollY()
-				}
 				newTab := w.newEditorTab(out.preloadedMgr, nil, dstPath)
 				w.replaceTabContent(newTab, out.preloadedText, dstPath)
-				newTab.Editor.SetScrollY(scrollY)
+				newTab.restorePosition(pos)
 				newTab.Notes = out.preloadedNotes
 				newTab.NotesLoadedPath = dstPath
 				newTab.NotesRev++
@@ -599,6 +590,7 @@ func (w *WindowController) finishActiveFileImport(snap activeFileImportSnap, out
 					if out.hasPDFState {
 						newSib.PDF.AttachLoadedSidecar(out.preloadedPDF, nil)
 					}
+					newSib.restorePosition(sTab.readingPosition())
 					w.closeTabPDFIfUnused(sTab)
 					w.Panes[pIdx].Tabs[sIdx] = newSib
 				}
@@ -607,15 +599,11 @@ func (w *WindowController) finishActiveFileImport(snap activeFileImportSnap, out
 				if pane != nil && tabIdx >= 0 && pane.Tabs[tabIdx] != nil && pane.Tabs[tabIdx].Editor != nil {
 					sharedBuf = pane.Tabs[tabIdx].Editor.Buffer
 				}
-				var sibScroll float64
-				if sTab.Editor != nil {
-					sibScroll = sTab.Editor.ScrollY()
-				}
 				newSib := w.newEditorTab(out.preloadedMgr, sharedBuf, dstPath)
 				if sharedBuf == nil {
 					w.replaceTabContent(newSib, out.preloadedText, dstPath)
 				}
-				newSib.Editor.SetScrollY(sibScroll)
+				newSib.restorePosition(sTab.readingPosition())
 				newSib.Notes = out.preloadedNotes
 				newSib.NotesLoadedPath = dstPath
 				newSib.NotesRev++
@@ -869,9 +857,6 @@ func (w *WindowController) ToggleReadingShelf(path, title string) {
 	if added {
 		w.notify(i18n.T("★ 已加入阅读架", "★ Added to Reading Shelf"), disp, "success")
 	} else {
-		if sameFilePathClean(w.resumeBannerPath, path) {
-			w.resumeBannerPath = ""
-		}
 		w.notify(i18n.T("已移出阅读架", "Removed from Reading Shelf"), disp, "info")
 	}
 	w.refreshShelfMetaAsync(true)
@@ -955,81 +940,24 @@ func (w *WindowController) ResetReadingProgress(path string) {
 	w.updateConfig(func(c *config.Config) {
 		c.ResetReadingProgress(path)
 	})
-	if sameFilePathClean(w.resumeBannerPath, path) {
-		w.resumeBannerPath = ""
-	}
-	w.notify(i18n.T("已重置阅读进度", "Reading Progress Reset"), filepath.Base(path), "info")
-}
-
-// checkResumeBannerOnOpen 在打开阅读架中的文档时，若有未读完的上次进度则展示「继续阅读」浮动提示条。
-func (w *WindowController) checkResumeBannerOnOpen(path string) {
-	w.resumeBannerPath = ""
-	w.resumeBannerPct = 0
-	w.resumeBannerScrollY = 0
-	w.resumeBannerUpdated = false
-	w.resumeBannerPage = 0
-	w.resumeBannerOffset = 0
-	if strings.TrimSpace(path) == "" {
-		return
-	}
-	cfg := w.currentConfig()
-	_, item := cfg.FindReadingShelfItem(path)
-	if item == nil {
-		return
-	}
-	if item.Progress > 3 && item.Progress < 100 {
-		w.resumeBannerPath = filepath.Clean(path)
-		w.resumeBannerPct = item.Progress
-		w.resumeBannerScrollY = item.ScrollY
-		w.resumeBannerPage = item.Page
-		w.resumeBannerOffset = item.PageOffset
-		if item.LastReadUnix > 0 {
-			if info, err := os.Stat(path); err == nil && info.ModTime().Unix() > item.LastReadUnix+2 {
-				w.resumeBannerUpdated = true
+	w.readingHistory.Remember(docstore.SessionTab{Path: path})
+	for _, pane := range w.Panes {
+		if pane == nil {
+			continue
+		}
+		for _, tab := range pane.Tabs {
+			if tab != nil && tab.Host != nil && sameFilePathClean(tab.Host.State().Path, path) {
+				tab.restorePosition(docstore.SessionTab{Path: path, HasPDFPos: tab.IsPDF})
 			}
 		}
 	}
-}
-
-// ApplyResumeReading 响应「继续阅读」按钮，恢复上次记录的滚动位置。
-func (w *WindowController) ApplyResumeReading() {
-	tab := w.activeTab()
-	if tab != nil && tab.IsPDF && tab.PDF != nil {
-		page, off := w.resumeBannerPage, w.resumeBannerOffset
-		w.resumeBannerPath = ""
-		if page > 0 {
-			tab.PDF.RestorePosition(page-1, off)
-		}
-		return
-	}
-	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
-		w.resumeBannerPath = ""
-		return
-	}
-	pct := w.resumeBannerPct
-	savedY := w.resumeBannerScrollY
-	w.resumeBannerPath = ""
-	if savedY > 10 {
-		tab.Editor.SetScrollY(savedY)
-		w.lastTrackedScrollY = savedY
-		w.lastTrackedScrollPct = pct
-		return
-	}
-	totalLines := tab.Editor.Buffer.LineCount()
-	if totalLines > 1 && pct > 0 {
-		targetLine := int(math.Round(float64(totalLines-1) * float64(pct) / 100.0))
-		w.JumpToLine(targetLine)
-	}
-}
-
-// DismissResumeReading 关闭本次打开的「继续阅读」提示条（从头阅读）。
-func (w *WindowController) DismissResumeReading() {
-	w.resumeBannerPath = ""
+	w.lastTrackedScrollPath = ""
+	w.notify(i18n.T("已重置阅读进度", "Reading Progress Reset"), filepath.Base(path), "info")
 }
 
 // trackActiveReadingProgress 在活动文档滚动时平滑更新阅读架进度与位置（防抖写盘，零帧率损耗）。
 func (w *WindowController) trackActiveReadingProgress(cfg config.Config, tab *EditorTab) {
-	if tab == nil || tab.Host == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
+	if tab == nil || tab.Host == nil || tab.Editor == nil || tab.Editor.Buffer == nil || tab.restoreScrollFrames > 0 {
 		return
 	}
 	path := strings.TrimSpace(tab.Host.State().Path)
@@ -1041,10 +969,6 @@ func (w *WindowController) trackActiveReadingProgress(cfg config.Config, tab *Ed
 		return
 	}
 	scrollY := tab.Editor.ScrollY()
-	// 用户手动向下滚动后自动隐藏「从上次位置继续」提示条
-	if sameFilePathClean(w.resumeBannerPath, path) && scrollY > 40 {
-		w.resumeBannerPath = ""
-	}
 	totalLines := tab.Editor.Buffer.LineCount()
 	if totalLines <= 1 {
 		return
@@ -1104,12 +1028,7 @@ func (w *WindowController) trackActivePDFReadingProgress(cfg config.Config, tab 
 		return
 	}
 	scrollY := float64(tab.PDF.Scroll.Y)
-	bannerPending := sameFilePathClean(w.resumeBannerPath, path)
-	if bannerPending && scrollY > 40 {
-		w.resumeBannerPath = ""
-		bannerPending = false
-	}
-	if bannerPending || (scrollY < 8 && item.Progress > 0) {
+	if tab.PDF.PendingJumpPage >= 0 || (scrollY < 8 && item.Progress > 0) {
 		return
 	}
 	page, off, pct, ok := tab.PDF.ReadPosition()
@@ -2006,52 +1925,4 @@ func sameFilePathClean(a, b string) bool {
 		return false
 	}
 	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
-}
-
-// renderResumeReadingBanner 在打开阅读架中未读完的文档时，在画布顶部居中展示轻盈浮动继续阅读条。
-func (w *WindowController) renderResumeReadingBanner(c *ui.Context, cfg config.Config, tab *EditorTab, topOffset float32) {
-	if tab == nil || tab.Host == nil || w.resumeBannerPath == "" {
-		return
-	}
-	if !sameFilePathClean(tab.Host.State().Path, w.resumeBannerPath) {
-		return
-	}
-	t := c.Theme()
-	fs := float32(cfg.UIFontSize)
-	if fs < 11 {
-		fs = 12
-	}
-	shadowColor := ui.RGBA(15, 23, 42, 0.14)
-	if t.Dark {
-		shadowColor = ui.RGBA(0, 0, 0, 0.45)
-	}
-	msg := i18n.Tf("上次读到 %d%%", "Last read at %d%%", w.resumeBannerPct)
-	if tab.IsPDF && w.resumeBannerPage > 0 {
-		msg = i18n.Tf("上次读到第 %d 页 · %d%%", "Last read at page %d · %d%%", w.resumeBannerPage, w.resumeBannerPct)
-	}
-	if w.resumeBannerUpdated {
-		msg += i18n.T(" · 文档在此后有更新", " · Document updated since")
-	}
-
-	ui.Row(c.Key("resume-reading-banner-wrap")).Absolute().Top(topOffset).Left(0).Right(0).
-		Justify(ui.Center).PassThrough().Transition(uianim.FloatingDrop()).Children(func() {
-		ui.Row(c.Key("resume-reading-banner")).Padding(6, 10, 6, 12).Gap(10).Radius(9).AlignItems(ui.Center).
-			Background(t.Background).Border(1, t.Border).Shadow(0, 8, 22, 0, shadowColor).Children(func() {
-			ui.Icon(c, icons.BookOpen).FontSize(fs + 1).TextColor(t.Accent)
-			ui.Text(c, msg).FontSize(fs - 0.5).Bold().TextColor(t.Text)
-			if ui.PrimaryButton(c.Key("resume-go"), i18n.T("继续阅读", "Resume")).FontSize(fs-1).Padding(3, 10).Radius(6).Clicked() {
-				w.ApplyResumeReading()
-				c.AnimationFrame()
-			}
-			dismissBtn := ui.Button(c.Key("resume-dismiss"), i18n.T("从头看", "Start Over")).FontSize(fs-1).Padding(3, 8).Radius(6).
-				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-			if dismissBtn.Hovered() {
-				dismissBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
-			}
-			if dismissBtn.Clicked() {
-				w.DismissResumeReading()
-				c.AnimationFrame()
-			}
-		})
-	})
 }

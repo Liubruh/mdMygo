@@ -131,7 +131,7 @@ type WindowController struct {
 	wsSearchBusy          bool
 	wsSearchErr           string
 
-	// 跨项目文档快速查找浮层（Ctrl+P）与 README 阅读架继续阅读/进度追踪状态
+	// 跨项目文档快速查找浮层（Ctrl+P）、文件续读与阅读架进度
 	QuickFinderOpen       bool
 	qfQuery               string
 	qfLastQuery           string
@@ -144,12 +144,7 @@ type WindowController struct {
 	qfDocs                []qfDocEntry
 	qfLoading             bool
 	qfGen                 uint64
-	resumeBannerPath      string
-	resumeBannerPct       int
-	resumeBannerScrollY   float64
-	resumeBannerUpdated   bool
-	resumeBannerPage      int
-	resumeBannerOffset    float64
+	readingHistory        *docstore.ReadingHistory
 	shelfMetaLoadedAt     time.Time
 	shelfMetaLoading      bool
 	lastTrackedScrollPath string
@@ -362,6 +357,7 @@ func NewWindowController(host DocumentHost, store *config.Store, guard *safeguar
 		Updater:    updater.NewClient(version.RepoOwner, version.RepoName, version.Display()),
 		updateSnap: updater.Snapshot{CurrentVersion: version.Display(), Status: updater.StatusIdle},
 	}
+	ctrl.readingHistory = docstore.OpenReadingHistory(ctrl.settingsPath())
 	var initTab *EditorTab
 	if initPath != "" && workspace.IsPDFFile(initPath) {
 		if pdfTab, err := ctrl.newPDFTab(initPath); err == nil && pdfTab != nil {
@@ -377,6 +373,7 @@ func NewWindowController(host DocumentHost, store *config.Store, guard *safeguar
 		ActiveIdx: 0,
 	}
 	ctrl.syncActivePointers()
+	ctrl.restoreReadingPosition(initTab)
 
 	// 仅记录初始工作区根目录（零磁盘扫描），待窗口首帧后且侧边栏位于「文件」页签时再浅扫第 1 层
 	var initRoots []string
@@ -485,6 +482,7 @@ func (w *WindowController) DetachWindow() {
 	w.CancelUpdateDownload()
 	// 退出前把滑块拖动等防抖中尚未落盘的配置立即写盘，并释放所有已打开的 PDF 引擎句柄与渲染协程
 	w.flushConfigSave()
+	_ = w.readingHistory.Flush()
 	w.flushAllPDFOnClose()
 }
 
@@ -803,6 +801,7 @@ func (w *WindowController) NewDocumentInPlace() {
 		return
 	}
 	curTab := pane.activeTab()
+	w.rememberReadingPosition(curTab.readingPosition())
 	w.autoSaveTabIfNeeded(curTab)
 
 	cfg := w.currentConfig()
@@ -3779,6 +3778,9 @@ func (w *WindowController) PasteClipboardImage() {
 }
 
 func (w *WindowController) JumpToLine(line int) {
+	if tab := w.activeTab(); tab != nil {
+		tab.restoreScrollFrames = 0
+	}
 	if line < 0 {
 		line = 0
 	}
