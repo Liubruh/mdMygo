@@ -118,7 +118,13 @@ func TestComputeCodeBlockTableMathAndImage(t *testing.T) {
 		t.Fatalf("expected inline math $E = mc^2$ replacement with mc²")
 	}
 
-	// 等待后台受限并发池异步解码完成并回调 OnAssetLoaded
+	// 仅在图片块进入视口后才启动异步解码。
+	st.SetReplacements(dec.Replacements)
+	st.SetBlocks(dec.Blocks)
+	st.SetLineStyles(dec.LineStyles)
+	view := ui.NewTester(func(c *ui.Context) { editor.View(c, st).Fill() }, 900, 1600)
+	view.Frame()
+	view.Frame()
 	select {
 	case <-assetReady:
 	case <-time.After(3 * time.Second):

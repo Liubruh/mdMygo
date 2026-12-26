@@ -419,8 +419,8 @@ func parseHTMLImageTag(raw string) (imageSpec, bool) {
 	return spec, true
 }
 
-// resolveImageSource 加载并缓存本地或远程图片为 GPU ImageSource（支持 PNG/JPEG/GIF/WebP/BMP/SVG）。
-func resolveImageSource(rawSrc, baseDir string, onLoaded func()) (resolved string, entry *cachedImage) {
+// imageSourceKey 只解析地址。全文排版时不能触发图片加载或更新缓存的访问顺序。
+func imageSourceKey(rawSrc, baseDir string) string {
 	cleaned := strings.TrimSpace(rawSrc)
 	// 支持 Markdown 图片可选标题语法：![alt](path "title")
 	if idx := strings.IndexAny(cleaned, " \t"); idx > 0 && (strings.Contains(cleaned[idx:], `"`) || strings.Contains(cleaned[idx:], `'`)) {
@@ -428,11 +428,11 @@ func resolveImageSource(rawSrc, baseDir string, onLoaded func()) (resolved strin
 	}
 	cleaned = strings.Trim(cleaned, "<>")
 
-	if strings.HasPrefix(cleaned, "http://") || strings.HasPrefix(cleaned, "https://") {
-		return cleaned, loadRemoteImage(cleaned, false, onLoaded)
+	if isRemoteImage(cleaned) {
+		return cleaned
 	}
 
-	resolved = cleaned
+	resolved := cleaned
 	if unescaped, err := url.PathUnescape(cleaned); err == nil && unescaped != "" {
 		resolved = unescaped
 	}
@@ -444,8 +444,34 @@ func resolveImageSource(rawSrc, baseDir string, onLoaded func()) (resolved strin
 	if baseDir != "" && !filepath.IsAbs(resolved) {
 		resolved = filepath.Join(baseDir, resolved)
 	}
-	resolved = filepath.Clean(resolved)
-	return resolved, loadLocalImage(resolved, onLoaded)
+	return filepath.Clean(resolved)
+}
+
+func isRemoteImage(key string) bool {
+	scheme, _, ok := strings.Cut(key, "://")
+	return ok && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https"))
+}
+
+func resolveImageSource(rawSrc, baseDir string, onLoaded func()) (string, *cachedImage) {
+	key := imageSourceKey(rawSrc, baseDir)
+	return key, loadImageSource(key, onLoaded)
+}
+
+func loadImageSource(key string, onLoaded func()) *cachedImage {
+	if isRemoteImage(key) {
+		return loadRemoteImage(key, false, onLoaded)
+	}
+	return loadLocalImage(key, onLoaded)
+}
+
+// cachedImageSize 只取尺寸估算块高，避免离屏块的闭包持有已淘汰的位图。
+func cachedImageSize(key string) (int, int) {
+	imgCacheMu.Lock()
+	defer imgCacheMu.Unlock()
+	if entry := imgCache[key]; entry != nil {
+		return entry.width, entry.height
+	}
+	return 0, 0
 }
 
 func estimateImageSourceBytes(src ui.ImageSource, w, h int) int64 {
@@ -794,10 +820,9 @@ func IsStandaloneImageLine(trimmed string) bool {
 }
 
 func compactNoteImageBlock(st *editor.State, line int, spec imageSpec, baseDir string, uiState *InteractiveState, onLoaded func(), onOpenLightbox func(src ui.ImageSource, title string, width, height int)) editor.Block {
-	_, entry := resolveImageSource(spec.Src, baseDir, onLoaded)
 	estH := float32(46)
-	if entry != nil && entry.src != nil && entry.width > 0 && entry.height > 0 {
-		_, h := fitImageSize(entry.width, entry.height, spec, 286, 220)
+	if width, height := cachedImageSize(imageSourceKey(spec.Src, baseDir)); width > 0 && height > 0 {
+		_, h := fitImageSize(width, height, spec, 286, 220)
 		estH = h + 8
 		if spec.Alt != "" {
 			estH += 18
@@ -821,42 +846,33 @@ func compactNoteImageBlock(st *editor.State, line int, spec imageSpec, baseDir s
 	}
 }
 
+func fitBlockImage(width, height int, spec imageSpec, availW float32) (float32, float32) {
+	if spec.WidthPx > 0 || spec.HeightPx > 0 || spec.ZoomPct > 0 {
+		fitMaxW := max(availW, min(float32(2400), max(spec.WidthPx, float32(width)*2.5)))
+		return fitImageSize(width, height, spec, fitMaxW, 0)
+	}
+	return fitImageSize(width, height, spec, availW, max(float32(520), availW*0.72))
+}
+
 // imageBlock 构建真实 GPU 图片渲染块（兼容 Markdown、HTML <img> 与 <picture>、支持八方向窗口式拖拽放大缩小、对齐/外层超链接、点击灯箱大图预览与网络重试）。
 func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir string, viewportW float32, uiState *InteractiveState, onModify func(), onOpenLink func(string), onLoaded func()) editor.Block {
 	display := strings.TrimSpace(spec.Alt)
-	resolved, entry := resolveImageSource(spec.Src, baseDir, onLoaded)
+	resolved := imageSourceKey(spec.Src, baseDir)
 
 	availW := float32(860)
 	if viewportW > 200 {
 		availW = viewportW - 36
 	}
-	hasExplicitSize := spec.WidthPx > 0 || spec.HeightPx > 0 || spec.ZoomPct > 0
-
-	var imgW, imgH float32
-	maxDragW := float32(1600)
 	estH := float32(74)
-	hasDimPlaceholder := entry != nil && entry.src == nil && entry.loading && entry.width > 0 && entry.height > 0
-	if entry != nil && (entry.src != nil || hasDimPlaceholder) {
-		naturalCap := max(float32(entry.width)*2.5, float32(1600))
-		maxDragW = min(float32(2400), max(availW, naturalCap))
-		if hasExplicitSize {
-			fitMaxW := max(availW, min(float32(2400), max(spec.WidthPx, float32(entry.width)*2.5)))
-			imgW, imgH = fitImageSize(entry.width, entry.height, spec, fitMaxW, 0)
-		} else {
-			fitMaxH := max(float32(520), availW*0.72)
-			imgW, imgH = fitImageSize(entry.width, entry.height, spec, availW, fitMaxH)
+	if width, height := cachedImageSize(resolved); width > 0 && height > 0 {
+		imgW, imgH := fitBlockImage(width, height, spec, availW)
+		curH := imgH
+		if uiState != nil && uiState.DragImgLine == line && uiState.DragImgCurW > 0 {
+			curH = uiState.DragImgCurW * (imgH / imgW)
+		} else if uiState != nil && uiState.ImgAnimLine == line && uiState.ImgAnimCurW > 0 {
+			curH = uiState.ImgAnimCurW * (imgH / imgW)
 		}
-		curW, curH := imgW, imgH
-		if uiState != nil && uiState.DragImgLine == line && uiState.DragImgCurW > 0 && imgW > 0 {
-			curW = uiState.DragImgCurW
-			curH = curW * (imgH / imgW)
-		} else if uiState != nil && uiState.ImgAnimLine == line && uiState.ImgAnimCurW > 0 && imgW > 0 {
-			curW = uiState.ImgAnimCurW
-			curH = curW * (imgH / imgW)
-		}
-		naturalCompact := (entry.width > 0 && entry.height > 0 && entry.width <= 140 && entry.height <= 140) ||
-			((entry.width <= 0 || entry.height <= 0) && curW <= 140 && curH <= 140)
-		isCompact := naturalCompact && (spec.WidthPx > 0 || spec.HeightPx > 0)
+		isCompact := width <= 140 && height <= 140 && (spec.WidthPx > 0 || spec.HeightPx > 0)
 		if isCompact {
 			estH = curH + 14
 		} else {
@@ -871,7 +887,7 @@ func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir st
 	if label == "" {
 		label = filepath.Base(resolved)
 	}
-	isRemote := strings.HasPrefix(resolved, "http://") || strings.HasPrefix(resolved, "https://")
+	isRemote := isRemoteImage(resolved)
 
 	return editor.Block{
 		Line:        line,
@@ -880,6 +896,8 @@ func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir st
 		Label:       i18n.T("图片: ", "Image: ") + label,
 		Content: func(c *ui.Context, e ui.Element, blk editor.Block) {
 			t := c.Theme()
+			// 仅在编辑器实际绘制该块时加载。解码完成触发的全文重排不会重新请求离屏图片。
+			entry := loadImageSource(resolved, onLoaded)
 
 			jumpToEdit := func() {
 				off := st.Buffer.Offset(editor.Pos{Line: blk.Line, Col: 0})
@@ -887,7 +905,9 @@ func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir st
 			}
 
 			e.Padding(6, 0).Children(func() {
-				if entry != nil && (entry.src != nil || hasDimPlaceholder) {
+				if entry != nil && (entry.src != nil || (entry.loading && entry.width > 0 && entry.height > 0)) {
+					imgW, imgH := fitBlockImage(entry.width, entry.height, spec, availW)
+					maxDragW := min(float32(2400), max(availW, float32(entry.width)*2.5, float32(1600)))
 					now := c.Now()
 					reduceMotion := c.Preferences().ReduceMotion
 					draggingThis := uiState != nil && uiState.DragImgLine == blk.Line && uiState.DragImgTargetW > 0
