@@ -936,17 +936,9 @@ func renderNoteImageInteractive(c *ui.Context, key string, spec imageSpec, opts 
 }
 
 func resolveNoteImageEntry(rawSrc, baseDir string, onLoaded func()) *cachedImage {
-	src := strings.TrimSpace(rawSrc)
-	if src == "" {
+	if strings.TrimSpace(rawSrc) == "" {
 		return nil
 	}
-	low := strings.ToLower(src)
-	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
-		return loadRemoteImage(src, false, onLoaded)
-	}
-	localPath := filepath.FromSlash(src)
-	if !filepath.IsAbs(localPath) && baseDir != "" {
-		localPath = filepath.Join(baseDir, localPath)
-	}
-	return loadLocalImage(localPath, onLoaded)
+	_, entry := resolveImageSource(rawSrc, baseDir, onLoaded)
+	return entry
 }
