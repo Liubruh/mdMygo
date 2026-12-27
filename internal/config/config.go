@@ -108,7 +108,7 @@ type Config struct {
 	// 编辑器与布局
 	SoftWrap             bool               `json:"softWrap"`                    // 自动换行
 	ShowLineNumbers      bool               `json:"showLineNumbers"`             // 显示行号（Typora 默认隐藏）
-	CompactBlankLines    bool               `json:"compactBlankLines"`           // 已弃用（仅为旧版 settings.json 向后兼容反序列化保留）
+	CompactBlankLines    bool               `json:"compactBlankLines"`           // 即时预览中缩小段落间的空行，开启行号时保留标准行高
 	ZenMode              bool               `json:"zenMode"`                     // 禅模式 / 专注无界纸面（F11 / Ctrl+Shift+Z）
 	TypewriterMode       bool               `json:"typewriterMode"`              // 打字机居中滚动模式（光标始终保持在视口中段）
 	FocusMode            bool               `json:"focusMode"`                   // 当前段落聚焦模式（淡化非当前编辑段落）

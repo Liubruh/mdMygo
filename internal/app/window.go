@@ -199,10 +199,11 @@ type WindowController struct {
 	AnnotationColorPopID    string    // 正在弹出 5 色微浮层的批注 ID
 	AnnotationColorPopOpen  bool      // 色点微浮层开关
 	SelBarCopiedUntil       time.Time // 划选悬浮条「复制摘录」绿色 ✓ 提示截止时间
-	annDrawerDragActive     bool      // 正在拖拽右侧批注抽屉左边界调宽
-	annDrawerDragStartW     float32   // 拖拽起始抽屉宽度
-	annDrawerDragAccum      float32   // 本次拖拽累计水平位移（窗口坐标）
-	annDrawerWidthLive      float32   // 拖拽期间的实时抽屉宽度（松手后落盘）
+	textColorPicker         textColorPicker
+	annDrawerDragActive     bool    // 正在拖拽右侧批注抽屉左边界调宽
+	annDrawerDragStartW     float32 // 拖拽起始抽屉宽度
+	annDrawerDragAccum      float32 // 本次拖拽累计水平位移（窗口坐标）
+	annDrawerWidthLive      float32 // 拖拽期间的实时抽屉宽度（松手后落盘）
 
 	// PDF 抽屉筛选与原地评注编辑器状态
 	pdfFilterKind       string
@@ -2677,6 +2678,16 @@ func (w *WindowController) paletteItems() []palette.Item {
 						return out
 					},
 				}
+			},
+		},
+		{
+			ID: "compact-blanks", Category: i18n.T("配置", "Settings"), Title: i18n.T("紧凑空行显示", "Compact Blank Lines"),
+			Desc:      i18n.T("缩小即时预览中的空行高度，显示行号时保持标准高度", "Reduce blank line spacing in live preview when line numbers are hidden"),
+			Keywords:  "compact blank lines spacing 空行 间距 紧凑",
+			ValueText: onOff(cfg.CompactBlankLines),
+			Run: func() bool {
+				w.updateConfig(func(c *config.Config) { c.CompactBlankLines = !c.CompactBlankLines })
+				return false
 			},
 		},
 		{

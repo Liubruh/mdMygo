@@ -401,6 +401,7 @@ type inlineHTMLSpan struct {
 // （如 <br />、<u>、<sup>、<sub>、<kbd>、<mark>、<span style="color:...">、<font>、<a href="...">、HTML 实体等）。
 func lineHasStyledInlineHTML(line string, mathSpans, codeSpans [][2]int) bool {
 	n := len(line)
+	remaining := maxInlineColorRunes
 	for i := 0; i < n; {
 		if line[i] == '\\' && i+1 < n {
 			i += 2
@@ -419,7 +420,12 @@ func lineHasStyledInlineHTML(line string, mathSpans, codeSpans [][2]int) bool {
 				return true
 			}
 			if tagName, openLen, _, sc, ok := parseInlineHTMLOpenTag(line[i:]); ok && !sc {
-				if _, _, found := findMatchingHTMLCloseTag(line, i+openLen, tagName); found {
+				if closeStart, _, found := findMatchingHTMLCloseTag(line, i+openLen, tagName); found {
+					// 纯文字颜色在主编辑器内直接渲染，避免整行变成不可划选的富文本卡片。
+					if _, ok := inlineTextColor(line[i:i+openLen], line[i+openLen:closeStart], &remaining); ok {
+						i += openLen
+						continue
+					}
 					return true
 				}
 			}

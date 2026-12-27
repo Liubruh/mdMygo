@@ -680,6 +680,13 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 		segmentedButtons(c, "sv-lh", fs, segs)
 	})
 
+	settingRow(c, l.T("空行显示", "Blank Line Spacing"), l.T("即时预览中调整段落间的空行高度。显示行号时保持标准高度。", "Adjust blank lines in live preview. Line numbers require standard spacing."), fs, func() {
+		segmentedButtons(c, "sv-blank-lines", fs, []segOption{
+			{l.T("标准", "Standard"), !cfg.CompactBlankLines, func() { updateCfg(p, func(x *config.Config) { x.CompactBlankLines = false }) }},
+			{l.T("紧凑", "Compact"), cfg.CompactBlankLines, func() { updateCfg(p, func(x *config.Config) { x.CompactBlankLines = true }) }},
+		})
+	})
+
 	settingRow(c, l.T("导入本地字体文件", "Import Local Font"), l.T("支持 .ttf / .otf / .ttc，导入后立即热加载到正文与 UI", "Supports .ttf / .otf / .ttc files with instant hot-registration"), fs, func() {
 		if ui.Button(c.Key("sv-import-font"), l.T("选择本地字体文件…", "Choose Font File…")).FontSize(fs).Padding(5, 12).Radius(8).Clicked() && p.OnImportLocalFont != nil {
 			p.OnImportLocalFont()
