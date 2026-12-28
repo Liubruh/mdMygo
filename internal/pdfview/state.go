@@ -1308,12 +1308,18 @@ func (ts *TabState) applyPageJump(pageIdx int, offset float32) {
 	ts.ActivePageIdx = pageIdx
 	target := ts.pageScrollTarget(pageIdx, offset)
 	if ts.pendingRestore {
-		// 续读直接定位，避免保存平滑滚动途中的临时页码。
+		// 续读直接定位，同时清空进行中的平滑滚动状态，避免下一帧 glide 覆盖 Scroll.Y。
 		ts.pendingRestore = false
 		if pageIdx == 0 && offset == 0 {
 			target = 0
 		}
-		ts.Scroll.Y = target
+		ts.Scroll = ui.ScrollState{
+			Handle: ts.Scroll.Handle,
+			X:      ts.Scroll.X,
+			Y:      target,
+			MaxX:   ts.Scroll.MaxX,
+			MaxY:   ts.Scroll.MaxY,
+		}
 	} else {
 		ts.Scroll.ScrollTo(ts.Scroll.X, target, ui.Smooth)
 	}

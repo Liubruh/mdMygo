@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Liubruh/mdMygo/internal/annotations"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
+	"github.com/Liubruh/mdMygo/internal/search"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -213,5 +215,219 @@ func TestAutomaticReadingPositionRenameAndReset(t *testing.T) {
 	renderReadingTestFrames(ctrl)
 	if got := ctrl.Editor.ScrollY(); got != 0 {
 		t.Fatalf("reset position came back: %v", got)
+	}
+}
+
+func TestSplitPaneMirrorDoesNotClobberReadingHistory(t *testing.T) {
+	ctrl, store, _ := newTestController(t)
+	defer ctrl.DetachWindow()
+	dir := t.TempDir()
+	docA := readingTestFile(t, dir, "doc-a.md")
+	docB := readingTestFile(t, dir, "doc-b.md")
+	ctrl.AddToReadingShelf(docA, "", config.ShelfGroupReading)
+	openReadingTestFile(t, ctrl, docA)
+	renderReadingTestFrames(ctrl)
+
+	wantY := ctrl.Editor.LineTop(42) + 2
+	ctrl.Editor.SetScrollY(wantY)
+	ctrl.updateConfig(func(c *config.Config) {
+		c.UpdateReadingProgress(docA, "Start", wantY, 35, 1000)
+	})
+	ctrl.rememberReadingPosition(ctrl.activeTab().readingPosition())
+
+	// EnsureSplit mirrors docA into Pane 1 at ScrollY=0 and focuses Pane 1.
+	ctrl.EnsureSplit(SplitHorizontal)
+	if ctrl.ActivePane != 1 {
+		t.Fatalf("expected active pane 1 after EnsureSplit, got %d", ctrl.ActivePane)
+	}
+	ctrl.Panes[1].activeTab().Editor.SetScrollY(0)
+
+	// 1. Failing to open a missing file must not clobber docA history or shelf progress.
+	if err := ctrl.OpenFileInPlace(filepath.Join(dir, "missing.md")); err == nil {
+		t.Fatal("expected error opening missing file")
+	}
+	// 2. Opening a new tab in Pane 1 must not clobber docA history or shelf progress.
+	if err := ctrl.OpenFileInNewTab(docB); err != nil {
+		t.Fatal(err)
+	}
+	// 3. Closing Pane 1's docA mirror tab via CloseTab must not clobber docA while Pane 0 holds it.
+	ctrl.CloseTab(1, 0)
+	// 4. Replacing Pane 1's docB tab or calling NewDocumentInPlace in Pane 1 mirror must preserve docA.
+	store.UpdateMemoryOnly(func(c *config.Config) { c.SameFolderOpenMode = config.OpenModeReplace })
+	if err := ctrl.OpenFileInSplit(docA, SplitHorizontal); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.Panes[1].activeTab().Editor.SetScrollY(0)
+	if err := ctrl.OpenFileInPlace(docB); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.OpenFileInPlace(docA); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.Panes[1].activeTab().Editor.SetScrollY(0)
+	ctrl.CloseSplit(1)
+
+	pos, ok := ctrl.readingHistory.Lookup(docA)
+	if !ok || pos.TopLine != 43 {
+		t.Fatalf("expected docA history preserved at TopLine=43, got ok=%v pos=%+v", ok, pos)
+	}
+	cfg := store.Get()
+	if _, item := cfg.FindReadingShelfItem(docA); item == nil || item.Progress != 35 {
+		t.Fatalf("expected ReadingShelf progress preserved at 35, got %+v", item)
+	}
+}
+
+func TestRestoreSessionWithPDFDoesNotClobberOtherPaneHistory(t *testing.T) {
+	backupDir := t.TempDir()
+	dir := t.TempDir()
+	docA := readingTestFile(t, dir, "shared-pdf-session.md")
+	pdfB := writeSamplePDF(t, dir, "extra.pdf")
+
+	ctrl, store, _ := newTestController(t)
+	defer ctrl.DetachWindow()
+	ctrl.BackupDir = backupDir
+	openReadingTestFile(t, ctrl, docA)
+	renderReadingTestFrames(ctrl)
+	ctrl.Panes[0].activeTab().Editor.SetScrollY(0)
+	if err := ctrl.OpenFileInNewTab(pdfB); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.EnsureSplit(SplitHorizontal)
+	ctrl.Panes[1] = &EditorPane{ID: 1}
+	if err := ctrl.openFileWithMode(1, docA, false); err != nil {
+		t.Fatal(err)
+	}
+	renderReadingTestFrames(ctrl)
+	pane1Ed := ctrl.Panes[1].activeTab().Editor
+	pane1Ed.SetScrollY(pane1Ed.LineTop(42) + 2)
+	ctrl.ActivePane = 1
+	ctrl.Panes[0].ActiveIdx = 0
+	ctrl.syncActivePointers()
+	ctrl.SaveSessionSync()
+
+	restored := NewWindowController(docstore.New("", "Untitled.md"), store, nil)
+	defer restored.DetachWindow()
+	restored.BackupDir = backupDir
+	if got := restored.RestoreSession(); got != 3 {
+		t.Fatalf("expected 3 restored tabs, got %d", got)
+	}
+	pos, ok := restored.readingHistory.Lookup(docA)
+	if !ok || pos.TopLine != 43 {
+		t.Fatalf("restoring [docA@0, pdfB] in pane 0 clobbered pane 1's docA@43: ok=%v pos=%+v", ok, pos)
+	}
+}
+
+func TestLargeDocPhaseTwoRestorePositionUnderReplace(t *testing.T) {
+	ctrl, store, _ := newTestController(t)
+	defer ctrl.DetachWindow()
+	store.UpdateMemoryOnly(func(c *config.Config) { c.SameFolderOpenMode = config.OpenModeReplace })
+	dir := t.TempDir()
+	shortDoc := readingTestFile(t, dir, "short.md")
+
+	var sb strings.Builder
+	sb.WriteString("# Large Doc\n\n")
+	for i := range 20 {
+		sb.WriteString("## Section\n\n```go\n")
+		sb.WriteString(strings.Repeat("fmt.Println(\"hello\")\n", 10))
+		sb.WriteString("```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n")
+		if i == 15 {
+			sb.WriteString("## Target Anchor\n\nTarget paragraph for phase two restore.\n\n")
+		}
+		sb.WriteString(strings.Repeat("Body text line for large document scrolling.\n\n", 3))
+	}
+	largeDoc := filepath.Join(dir, "large.md")
+	if err := os.WriteFile(largeDoc, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tester := ui.NewTester(ctrl.View, 1120, 720)
+	openReadingTestFile(t, ctrl, largeDoc)
+	for range 6 {
+		tester.Frame()
+	}
+	if !ctrl.activeTab().complexMounted {
+		t.Fatal("expected large doc complexMounted=true after frames")
+	}
+	targetLine := 0
+	for i := range ctrl.Editor.Buffer.LineCount() {
+		if strings.Contains(ctrl.Editor.Buffer.Line(i), "Target paragraph for phase two restore.") {
+			targetLine = i
+			break
+		}
+	}
+	if targetLine == 0 {
+		t.Fatal("failed to locate target line")
+	}
+	wantY := ctrl.Editor.LineTop(targetLine) + 2
+	ctrl.Editor.SetScrollY(wantY)
+	// Replace with short doc so edBounds.H > 40 is already populated before reopening large doc.
+	openReadingTestFile(t, ctrl, shortDoc)
+	for range 3 {
+		tester.Frame()
+	}
+	openReadingTestFile(t, ctrl, largeDoc)
+	for range 8 {
+		tester.Frame()
+	}
+	gotLine := ctrl.activeTab().readingPosition().TopLine
+	if gotLine < targetLine || gotLine > targetLine+2 {
+		t.Fatalf("large doc Phase-2 restore landed on TopLine=%d, want near %d (ScrollY=%v, wantY=%v)", gotLine, targetLine+1, ctrl.Editor.ScrollY(), wantY)
+	}
+}
+
+func TestExplicitNavigationOverridesAndDeletePruning(t *testing.T) {
+	ctrl, _, _ := newTestController(t)
+	defer ctrl.DetachWindow()
+	dir := t.TempDir()
+	path := readingTestFile(t, dir, "nav.md")
+	openReadingTestFile(t, ctrl, path)
+	renderReadingTestFrames(ctrl)
+	// Save a position far down the document.
+	ctrl.Editor.SetScrollY(ctrl.Editor.LineTop(180))
+	ctrl.CloseTab(0, 0)
+
+	// 1. Workspace search match jump overrides restored scroll.
+	ctrl.jumpToWorkspaceMatch(search.WorkspaceMatch{
+		FilePath: path, Line: 1, Start: 0, End: 7, MatchText: "# Start",
+	})
+	renderReadingTestFrames(ctrl)
+	if ctrl.Editor.ScrollY() > 80 {
+		t.Fatalf("workspace search jump overridden by history: %v", ctrl.Editor.ScrollY())
+	}
+
+	// 2. Backlink match jump overrides restored scroll.
+	ctrl.Editor.SetScrollY(ctrl.Editor.LineTop(180))
+	ctrl.CloseTab(0, 0)
+	ctrl.jumpToBacklinkMatch(search.WorkspaceMatch{
+		FilePath: path, Line: 1, Start: 0, End: 7, MatchText: "# Start",
+	})
+	renderReadingTestFrames(ctrl)
+	if ctrl.Editor.ScrollY() > 80 {
+		t.Fatalf("backlink jump overridden by history: %v", ctrl.Editor.ScrollY())
+	}
+
+	// 3. Annotation jump overrides pending restoreScrollFrames.
+	ctrl.Editor.SetScrollY(ctrl.Editor.LineTop(180))
+	ctrl.CloseTab(0, 0)
+	openReadingTestFile(t, ctrl, path)
+	ctrl.jumpToAnnotationTarget(ctrl.activeTab(), annotations.Note{
+		ID: "n1", Kind: annotations.TargetText, StartOffset: 0, EndOffset: 7, Line: 0,
+	})
+	renderReadingTestFrames(ctrl)
+	if ctrl.Editor.ScrollY() > 80 {
+		t.Fatalf("annotation jump overridden by history: %v", ctrl.Editor.ScrollY())
+	}
+
+	// 4. Permanent delete prunes readingHistory.
+	ctrl.Editor.SetScrollY(ctrl.Editor.LineTop(180))
+	ctrl.CloseTab(0, 0)
+	if _, ok := ctrl.readingHistory.Lookup(path); !ok {
+		t.Fatal("expected history present before delete")
+	}
+	if err := ctrl.removePathInWorkspace(path, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ctrl.readingHistory.Lookup(path); ok {
+		t.Fatal("expected readingHistory pruned after permanent delete")
 	}
 }

@@ -40,6 +40,79 @@ func TestReadingHistoryPersistsIndependentlyOfRecentFiles(t *testing.T) {
 	}
 }
 
+func TestReadingHistoryMalformedBackupAndBoundedOrder(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	historyPath := filepath.Join(dir, "reading-positions.json")
+	corrupt := []byte("{not valid json")
+	if err := os.WriteFile(historyPath, corrupt, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := OpenReadingHistory(settings)
+	bak, err := os.ReadFile(historyPath + ".bak")
+	if err != nil {
+		t.Fatalf("expected .bak backup for malformed json: %v", err)
+	}
+	if string(bak) != string(corrupt) {
+		t.Fatalf("backup content mismatch: got %q, want %q", bak, corrupt)
+	}
+
+	const total = maxReadingHistoryEntries + 6
+	for i := range total {
+		h.Remember(SessionTab{
+			Path:    filepath.Join(dir, fmt.Sprintf("doc-%04d.md", i)),
+			TopLine: i + 2,
+		})
+	}
+	if err := h.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	firstBytes, err := os.ReadFile(historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := OpenReadingHistory(settings)
+	for i := range 6 {
+		p := filepath.Join(dir, fmt.Sprintf("doc-%04d.md", i))
+		if _, ok := reloaded.Lookup(p); ok {
+			t.Fatalf("expected oldest entry %d evicted", i)
+		}
+	}
+	for i := 6; i < total; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("doc-%04d.md", i))
+		if pos, ok := reloaded.Lookup(p); !ok || pos.TopLine != i+2 {
+			t.Fatalf("expected entry %d preserved with TopLine=%d, got ok=%v pos=%+v", i, i+2, ok, pos)
+		}
+	}
+	reloaded.Remember(SessionTab{Path: filepath.Join(dir, "doc-0006.md"), TopLine: 999})
+	reloaded.Remember(SessionTab{Path: filepath.Join(dir, "doc-0006.md"), TopLine: 8})
+	if err := reloaded.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded2 := OpenReadingHistory(settings)
+	reloaded2.Remember(SessionTab{Path: filepath.Join(dir, "doc-new.md"), TopLine: 10})
+	if _, ok := reloaded2.Lookup(filepath.Join(dir, "doc-0007.md")); ok {
+		t.Fatal("expected doc-0007.md evicted after doc-0006.md recency was persisted")
+	}
+	if pos, ok := reloaded2.Lookup(filepath.Join(dir, "doc-0006.md")); !ok || pos.TopLine != 8 {
+		t.Fatalf("expected updated doc-0006.md preserved at TopLine=8, got ok=%v pos=%+v", ok, pos)
+	}
+	// Trigger a clean save of the exact same state to confirm deterministic JSON ordering.
+	h.mu.Lock()
+	h.dirty = true
+	h.mu.Unlock()
+	if err := h.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	secondBytes, err := os.ReadFile(historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(firstBytes) != string(secondBytes) {
+		t.Fatal("expected deterministic serialized order across flushes")
+	}
+}
+
 func TestOpenSwitchAndSaveInPlace(t *testing.T) {
 	dir := t.TempDir()
 	f1 := filepath.Join(dir, "a.md")

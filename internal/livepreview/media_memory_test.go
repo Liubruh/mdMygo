@@ -2,11 +2,13 @@ package livepreview
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,12 +21,12 @@ func isolateImageCache(t *testing.T) {
 	t.Helper()
 	// TrimImageCache(0) 会保留加载中和部分零字节条目，不能用来重置测试环境。
 	imgCacheMu.Lock()
-	prevCache, prevBytes, prevClock := imgCache, imgCacheBytes, imgCacheClock
-	imgCache, imgCacheBytes, imgCacheClock = make(map[string]*cachedImage), 0, 0
+	prevCache, prevDim, prevBytes, prevClock, prevFrame := imgCache, imgDimCache, imgCacheBytes, imgCacheClock, imgRenderFrame
+	imgCache, imgDimCache, imgCacheBytes, imgCacheClock, imgRenderFrame = make(map[string]*cachedImage), make(map[string]cachedImageDim), 0, 0, 0
 	imgCacheMu.Unlock()
 	t.Cleanup(func() {
 		imgCacheMu.Lock()
-		imgCache, imgCacheBytes, imgCacheClock = prevCache, prevBytes, prevClock
+		imgCache, imgDimCache, imgCacheBytes, imgCacheClock, imgRenderFrame = prevCache, prevDim, prevBytes, prevClock, prevFrame
 		imgCacheMu.Unlock()
 	})
 }
@@ -65,7 +67,10 @@ func TestImageBlocksOnlyLoadVisibleImagesUnderCachePressure(t *testing.T) {
 		st.SetLineStyles(dec.LineStyles)
 	}
 	refresh()
-	view := ui.NewTester(func(c *ui.Context) { editor.View(c, st).Fill() }, 800, 800)
+	view := ui.NewTester(func(c *ui.Context) {
+		BeginImageFrame()
+		editor.View(c, st).Fill()
+	}, 800, 800)
 	view.Frame()
 	view.Frame()
 	if !view.HasText("1920×1467") {
@@ -94,6 +99,156 @@ func TestImageBlocksOnlyLoadVisibleImagesUnderCachePressure(t *testing.T) {
 	view.Frame()
 	if !view.HasText("80×40") {
 		t.Fatal("second image did not appear after scrolling")
+	}
+}
+
+func TestEvictedImageRetainsDimensionsAndSizedPlaceholderOnScrollBack(t *testing.T) {
+	isolateImageCache(t)
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "photo.png")
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 800, 600))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgPath, pngData.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	imgCacheMu.Lock()
+	putImgCacheLocked(imgPath, &cachedImage{
+		src: bmp, width: 800, height: 600, bytes: 11 << 20, checkedAt: time.Now(),
+	})
+	imgCacheMu.Unlock()
+
+	// Evict via cache pressure without dropping dimensions.
+	TrimImageCache(0)
+	imgCacheMu.Lock()
+	_, inPixelCache := imgCache[imgPath]
+	imgCacheMu.Unlock()
+	if inPixelCache {
+		t.Fatal("expected photo.png evicted from pixel cache")
+	}
+	if w, h := cachedImageSize(imgPath); w != 800 || h != 600 {
+		t.Fatalf("expected retained dims 800x600 after eviction, got %dx%d", w, h)
+	}
+
+	st := &editor.State{Buffer: editor.NewBuffer("![photo](photo.png)\n")}
+	dec := Compute(st, Options{BaseDir: dir, ViewportWidth: 800})
+	var imgBlkHeight float32
+	for _, blk := range dec.Blocks {
+		if blk.Line == 0 {
+			imgBlkHeight = blk.Height
+		}
+	}
+	if imgBlkHeight <= 200 {
+		t.Fatalf("expected evicted image block to keep sized estH > 200, got %v", imgBlkHeight)
+	}
+
+	ready := make(chan struct{}, 2)
+	entry := loadLocalImage(imgPath, func() { ready <- struct{}{} })
+	if !entry.loading || entry.width != 800 || entry.height != 600 {
+		t.Fatalf("expected reload placeholder to retain 800x600, got loading=%v %dx%d", entry.loading, entry.width, entry.height)
+	}
+	select {
+	case <-ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for photo.png reload")
+	}
+	imgCacheMu.Lock()
+	reloaded := imgCache[imgPath]
+	imgCacheMu.Unlock()
+	if reloaded == nil || reloaded.src == nil || reloaded.width != 800 || reloaded.height != 600 {
+		t.Fatalf("expected reloaded bitmap 800x600, got %+v", reloaded)
+	}
+}
+
+func TestVisibleImagesOverSoftBudgetDoNotThrashAndEvictAfterScroll(t *testing.T) {
+	isolateImageCache(t)
+	dir := t.TempDir()
+	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 120, 80))); err != nil {
+		t.Fatal(err)
+	}
+	var md strings.Builder
+	paths := make([]string, 5)
+	for i := range 5 {
+		name := fmt.Sprintf("vis-%d.png", i)
+		p := filepath.Join(dir, name)
+		paths[i] = p
+		if err := os.WriteFile(p, pngData.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		imgCacheMu.Lock()
+		putImgCacheLocked(p, &cachedImage{
+			src: bmp, width: 120, height: 80, bytes: 11 << 20, checkedAt: time.Now(),
+		})
+		imgCacheMu.Unlock()
+		fmt.Fprintf(&md, "![img%d](%s)\n\n", i, name)
+	}
+	md.WriteString(strings.Repeat("filler line\n", 120))
+	st := &editor.State{Buffer: editor.NewBuffer(md.String())}
+	opts := Options{BaseDir: dir, ViewportWidth: 800}
+	refresh := func() {
+		dec := Compute(st, opts)
+		st.SetReplacements(dec.Replacements)
+		st.SetBlocks(dec.Blocks)
+		st.SetLineStyles(dec.LineStyles)
+	}
+	refresh()
+	view := ui.NewTester(func(c *ui.Context) {
+		BeginImageFrame()
+		editor.View(c, st).Fill()
+	}, 800, 1400)
+	view.Frame()
+	view.Frame()
+
+	// Re-inserting each visible entry at 11 MiB (55 MiB > 48 MiB soft cap) must not evict visible peers.
+	for _, p := range paths {
+		imgCacheMu.Lock()
+		putImgCacheLocked(p, &cachedImage{
+			src: bmp, width: 120, height: 80, bytes: 11 << 20, checkedAt: time.Now(),
+		})
+		imgCacheMu.Unlock()
+		view.Frame()
+	}
+	imgCacheMu.Lock()
+	for _, p := range paths {
+		if imgCache[p] == nil {
+			imgCacheMu.Unlock()
+			t.Fatalf("visible image %s was evicted under soft budget pressure", p)
+		}
+	}
+	imgCacheMu.Unlock()
+
+	// Scroll well past all 5 images and render 2 frames so they are no longer pinned.
+	st.SetScrollY(st.LineTop(st.Buffer.LineCount() - 1))
+	view.Frame()
+	view.Frame()
+	other := filepath.Join(dir, "other.png")
+	imgCacheMu.Lock()
+	putImgCacheLocked(other, &cachedImage{
+		src: bmp, width: 120, height: 80, bytes: 11 << 20, checkedAt: time.Now(),
+	})
+	totalBytes := imgCacheBytes
+	imgCacheMu.Unlock()
+	if totalBytes > imgCacheMaxBytes {
+		t.Fatalf("expected offscreen images evicted back <= %d bytes, got %d", imgCacheMaxBytes, totalBytes)
+	}
+}
+
+func TestImageSourceKeyFileScheme(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		got := imageSourceKey("File:///C:/tmp/pic.png", `D:\base`)
+		if want := filepath.Clean(`C:\tmp\pic.png`); got != want {
+			t.Fatalf("windows file:/// key = %q, want %q", got, want)
+		}
+		return
+	}
+	for _, raw := range []string{"file:///abs/img.png", "FILE:///abs/img.png", "File:///abs/img.png"} {
+		if got := imageSourceKey(raw, "/base/dir"); got != "/abs/img.png" {
+			t.Fatalf("imageSourceKey(%q) = %q, want /abs/img.png", raw, got)
+		}
 	}
 }
 

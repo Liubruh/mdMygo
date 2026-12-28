@@ -2,7 +2,9 @@ package app
 
 import (
 	"math"
+	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
@@ -47,6 +49,30 @@ func (tab *EditorTab) readingPosition() docstore.SessionTab {
 	return pos
 }
 
+func (w *WindowController) hasOtherOpenTabForPath(exclude *EditorTab, path string) bool {
+	if path == "" {
+		return false
+	}
+	for _, pane := range w.Panes {
+		if pane == nil {
+			continue
+		}
+		for _, tab := range pane.Tabs {
+			if tab != nil && tab != exclude && tab.Host != nil && sameFilePathClean(tab.Host.State().Path, path) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (w *WindowController) rememberTabPositionOnLeave(tab *EditorTab, pos docstore.SessionTab) {
+	if pos.Path == "" || w.hasOtherOpenTabForPath(tab, pos.Path) {
+		return
+	}
+	w.rememberReadingPosition(pos)
+}
+
 func (w *WindowController) rememberReadingPosition(pos docstore.SessionTab) {
 	if pos.Path == "" || (workspace.IsPDFFile(pos.Path) && !pos.HasPDFPos) {
 		return
@@ -65,13 +91,17 @@ func (w *WindowController) rememberReadingPosition(pos docstore.SessionTab) {
 // sessionForSave 保留分屏各自的位置。同一文件在两侧打开时，独立重开优先使用活动窗格。
 func (w *WindowController) sessionForSave() docstore.SessionSnapshot {
 	snap := w.SnapshotSession()
-	var activePath string
-	if tab := w.activeTab(); tab != nil && tab.Host != nil {
-		activePath = tab.Host.State().Path
+	activePaths := make(map[string]bool)
+	if snap.ActivePane >= 0 && snap.ActivePane < len(snap.Panes) {
+		for _, pos := range snap.Panes[snap.ActivePane].Tabs {
+			if strings.TrimSpace(pos.Path) != "" {
+				activePaths[strings.ToLower(filepath.Clean(pos.Path))] = true
+			}
+		}
 	}
 	for pi, pane := range snap.Panes {
 		for _, pos := range pane.Tabs {
-			if pi != snap.ActivePane && sameFilePathClean(pos.Path, activePath) {
+			if pi != snap.ActivePane && strings.TrimSpace(pos.Path) != "" && activePaths[strings.ToLower(filepath.Clean(pos.Path))] {
 				continue
 			}
 			w.rememberReadingPosition(pos)

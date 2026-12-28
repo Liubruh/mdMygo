@@ -801,7 +801,7 @@ func (w *WindowController) NewDocumentInPlace() {
 		return
 	}
 	curTab := pane.activeTab()
-	w.rememberReadingPosition(curTab.readingPosition())
+	prevPos := curTab.readingPosition()
 	w.autoSaveTabIfNeeded(curTab)
 
 	cfg := w.currentConfig()
@@ -815,6 +815,7 @@ func (w *WindowController) NewDocumentInPlace() {
 	} else if curTab != nil && !curTab.IsPDF && curTab.Host != nil && !w.isHostShared(curTab.Host, curTab) {
 		curTab.Host.NewUntitled("", "Untitled.md")
 		w.replaceTabContent(curTab, "", "document.md")
+		w.rememberTabPositionOnLeave(curTab, prevPos)
 	} else {
 		mgr := docstore.New("", "Untitled.md")
 		w.bindDocManagerRefresh(mgr)
@@ -826,6 +827,7 @@ func (w *WindowController) NewDocumentInPlace() {
 		} else {
 			w.closeTabPDFIfUnused(curTab)
 			pane.Tabs[pane.ActiveIdx] = newTab
+			w.rememberTabPositionOnLeave(curTab, prevPos)
 		}
 	}
 	w.syncActivePointers()
@@ -858,6 +860,7 @@ func (w *WindowController) checkBufferEdited() {
 
 // View 是 GPU 渲染窗口的顶层声明式 UI 函数（类 VS Code 悬浮圆弧工作区卡片 + 顶部液态玻璃高斯模糊）。
 func (w *WindowController) View(c *ui.Context) {
+	livepreview.BeginImageFrame()
 	cfg := w.currentConfig()
 	if !cfg.UIAnimations {
 		c.DisableAnimations()

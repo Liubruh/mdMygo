@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,22 +31,34 @@ import (
 )
 
 type cachedImage struct {
-	src          ui.ImageSource
-	width        int
-	height       int
-	bytes        int64
-	lastUsed     uint64
-	modTime      time.Time
-	checkedAt    time.Time
-	loading      bool
-	revalidating bool
-	errMsg       string
+	src           ui.ImageSource
+	width         int
+	height        int
+	bytes         int64
+	lastUsed      uint64
+	renderedFrame uint64
+	renderedAt    time.Time
+	modTime       time.Time
+	checkedAt     time.Time
+	loading       bool
+	revalidating  bool
+	errMsg        string
+}
+
+type cachedImageDim struct {
+	width    int
+	height   int
+	lastUsed uint64
 }
 
 const (
-	maxDecodedImageEdge = 1920
-	imgCacheMaxBytes    = int64(48 << 20)
-	imgCacheMaxEntries  = 48
+	maxDecodedImageEdge     = 1920
+	imgCacheMaxBytes        = int64(48 << 20)
+	imgCacheVisibleMaxBytes = int64(128 << 20)
+	imgCacheMaxEntries      = 48
+	imgCacheVisibleEntries  = 192
+	imgDimCacheMaxEntries   = 512
+	imgVisiblePinWindow     = 250 * time.Millisecond
 )
 
 // imageSpec 描述从 Markdown 图片语法或 HTML <img> 标签解析出的图片元信息。
@@ -63,7 +76,9 @@ type imageSpec struct {
 var (
 	imgCacheMu        sync.Mutex
 	imgCache          = map[string]*cachedImage{}
+	imgDimCache       = map[string]cachedImageDim{}
 	imgCacheClock     uint64
+	imgRenderFrame    uint64
 	imgCacheBytes     int64
 	localImgDecodeSem = make(chan struct{}, 4) // 限制本地大图后台并发解码数，避免多图文档瞬时占满 CPU/内存
 	httpClient        = &http.Client{Timeout: 15 * time.Second}
@@ -76,6 +91,13 @@ var (
 	reHTMLAnchorTag = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>`)
 	reHTMLSourceTag = regexp.MustCompile(`(?is)<source\b([^>]*)>`)
 )
+
+// BeginImageFrame marks the start of a UI render frame so cache eviction pins images currently on screen.
+func BeginImageFrame() {
+	imgCacheMu.Lock()
+	imgRenderFrame++
+	imgCacheMu.Unlock()
+}
 
 // detectImageRange 检测从 first 行开始的独立图片（支持 ![alt](src)、[![alt](src)](link)、<picture> 与单/多行 HTML <img> 标签）。
 func detectImageRange(b *editor.Buffer, first int) (spec imageSpec, last int, ok bool) {
@@ -437,9 +459,12 @@ func imageSourceKey(rawSrc, baseDir string) string {
 		resolved = unescaped
 	}
 	// 处理 file:/// 协议路径
-	if strings.HasPrefix(strings.ToLower(resolved), "file:///") {
-		resolved = strings.TrimPrefix(resolved, "file:///")
-		resolved = strings.TrimPrefix(resolved, "FILE:///")
+	if len(resolved) >= 8 && strings.EqualFold(resolved[:8], "file:///") {
+		if runtime.GOOS == "windows" {
+			resolved = resolved[8:]
+		} else {
+			resolved = resolved[7:]
+		}
 	}
 	if baseDir != "" && !filepath.IsAbs(resolved) {
 		resolved = filepath.Join(baseDir, resolved)
@@ -464,14 +489,54 @@ func loadImageSource(key string, onLoaded func()) *cachedImage {
 	return loadLocalImage(key, onLoaded)
 }
 
-// cachedImageSize 只取尺寸估算块高，避免离屏块的闭包持有已淘汰的位图。
+// cachedImageSize 只取尺寸估算块高，避免离屏块的闭包持有已淘汰的位图；像素淘汰后仍回退到轻量尺寸缓存。
 func cachedImageSize(key string) (int, int) {
 	imgCacheMu.Lock()
 	defer imgCacheMu.Unlock()
-	if entry := imgCache[key]; entry != nil {
+	if entry := imgCache[key]; entry != nil && entry.width > 0 && entry.height > 0 {
 		return entry.width, entry.height
 	}
+	if dim, ok := imgDimCache[key]; ok && dim.width > 0 && dim.height > 0 {
+		return dim.width, dim.height
+	}
 	return 0, 0
+}
+
+func rememberImageDimLocked(key string, width, height int) {
+	if key == "" || width <= 0 || height <= 0 {
+		return
+	}
+	imgCacheClock++
+	imgDimCache[key] = cachedImageDim{width: width, height: height, lastUsed: imgCacheClock}
+	for len(imgDimCache) > imgDimCacheMaxEntries {
+		var victimKey string
+		var victimSeq uint64
+		first := true
+		for k, d := range imgDimCache {
+			if k == key {
+				continue
+			}
+			if first || d.lastUsed < victimSeq {
+				victimKey = k
+				victimSeq = d.lastUsed
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(imgDimCache, victimKey)
+	}
+}
+
+func isPinnedVisibleLocked(v *cachedImage, now time.Time) bool {
+	if v == nil {
+		return false
+	}
+	if imgRenderFrame > 0 {
+		return v.renderedFrame > 0 && v.renderedFrame+1 >= imgRenderFrame
+	}
+	return !v.renderedAt.IsZero() && now.Sub(v.renderedAt) < imgVisiblePinWindow
 }
 
 func estimateImageSourceBytes(src ui.ImageSource, w, h int) int64 {
@@ -515,40 +580,54 @@ func putImgCacheLocked(key string, entry *cachedImage) {
 	}
 	if prev, ok := imgCache[key]; ok && prev != nil {
 		imgCacheBytes -= prev.bytes
+		if entry.renderedFrame == 0 {
+			entry.renderedFrame = prev.renderedFrame
+		}
+		if entry.renderedAt.IsZero() {
+			entry.renderedAt = prev.renderedAt
+		}
 	}
+	rememberImageDimLocked(key, entry.width, entry.height)
 	imgCacheClock++
 	entry.lastUsed = imgCacheClock
 	imgCache[key] = entry
 	imgCacheBytes += entry.bytes
-	evictImgCacheLocked(imgCacheMaxBytes, imgCacheMaxEntries, key)
+	evictImgCacheLocked(imgCacheMaxBytes, imgCacheMaxEntries, key, true)
 }
 
-func evictImgCacheLocked(keepBytes int64, maxEntries int, protectKey string) int {
+func evictImgCacheLocked(keepBytes int64, maxEntries int, protectKey string, pinVisible bool) int {
 	if keepBytes < 0 {
 		keepBytes = 0
 	}
+	now := time.Now()
 	evicted := 0
-	for (maxEntries > 0 && len(imgCache) > maxEntries) || imgCacheBytes > keepBytes {
-		var victimKey string
-		var victim *cachedImage
-		for k, v := range imgCache {
-			if k == protectKey || v == nil || v.loading {
-				continue
+	evictPass := func(targetBytes int64, targetEntries int, skipVisible bool) {
+		for (targetEntries > 0 && len(imgCache) > targetEntries) || imgCacheBytes > targetBytes {
+			var victimKey string
+			var victim *cachedImage
+			for k, v := range imgCache {
+				if k == protectKey || v == nil || v.loading || (skipVisible && isPinnedVisibleLocked(v, now)) {
+					continue
+				}
+				if victim == nil || v.lastUsed < victim.lastUsed {
+					victimKey = k
+					victim = v
+				}
 			}
-			if victim == nil || v.lastUsed < victim.lastUsed {
-				victimKey = k
-				victim = v
+			if victim == nil {
+				break
 			}
+			imgCacheBytes -= victim.bytes
+			if imgCacheBytes < 0 {
+				imgCacheBytes = 0
+			}
+			delete(imgCache, victimKey)
+			evicted++
 		}
-		if victim == nil {
-			break
-		}
-		imgCacheBytes -= victim.bytes
-		if imgCacheBytes < 0 {
-			imgCacheBytes = 0
-		}
-		delete(imgCache, victimKey)
-		evicted++
+	}
+	evictPass(keepBytes, maxEntries, pinVisible)
+	if pinVisible {
+		evictPass(imgCacheVisibleMaxBytes, imgCacheVisibleEntries, false)
 	}
 	return evicted
 }
@@ -557,7 +636,7 @@ func evictImgCacheLocked(keepBytes int64, maxEntries int, protectKey string) int
 func TrimImageCache(keepBytes int64) int {
 	imgCacheMu.Lock()
 	defer imgCacheMu.Unlock()
-	return evictImgCacheLocked(keepBytes, 0, "")
+	return evictImgCacheLocked(keepBytes, 0, "", false)
 }
 
 // ImageCacheStats returns the current entry count and estimated decoded pixel bytes.
@@ -575,6 +654,8 @@ func loadLocalImage(path string, onLoaded func()) *cachedImage {
 	if cur, ok := imgCache[path]; ok {
 		imgCacheClock++
 		cur.lastUsed = imgCacheClock
+		cur.renderedFrame = imgRenderFrame
+		cur.renderedAt = now
 		// 缓存已存在时直接返回（零 I/O）；若距上次检查超过 3 秒且未在后台校验，则异步静默检查磁盘是否更新
 		needRevalidate := !cur.loading && !cur.revalidating && now.Sub(cur.checkedAt) > 3*time.Second
 		if needRevalidate {
@@ -624,9 +705,14 @@ func loadLocalImage(path string, onLoaded func()) *cachedImage {
 		return cur
 	}
 
+	dim := imgDimCache[path]
 	placeholder := &cachedImage{
-		loading:   true,
-		checkedAt: now,
+		width:         dim.width,
+		height:        dim.height,
+		renderedFrame: imgRenderFrame,
+		renderedAt:    now,
+		loading:       true,
+		checkedAt:     now,
 	}
 	putImgCacheLocked(path, placeholder)
 	imgCacheMu.Unlock()
@@ -664,16 +750,26 @@ func loadLocalImage(path string, onLoaded func()) *cachedImage {
 }
 
 func loadRemoteImage(rawURL string, forceReload bool, onLoaded func()) *cachedImage {
+	now := time.Now()
 	imgCacheMu.Lock()
 	if !forceReload {
 		if cur, ok := imgCache[rawURL]; ok {
 			imgCacheClock++
 			cur.lastUsed = imgCacheClock
+			cur.renderedFrame = imgRenderFrame
+			cur.renderedAt = now
 			imgCacheMu.Unlock()
 			return cur
 		}
 	}
-	entry := &cachedImage{loading: true}
+	dim := imgDimCache[rawURL]
+	entry := &cachedImage{
+		width:         dim.width,
+		height:        dim.height,
+		renderedFrame: imgRenderFrame,
+		renderedAt:    now,
+		loading:       true,
+	}
 	putImgCacheLocked(rawURL, entry)
 	imgCacheMu.Unlock()
 
