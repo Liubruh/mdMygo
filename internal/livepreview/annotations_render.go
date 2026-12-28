@@ -900,6 +900,19 @@ func renderNoteImageInteractive(c *ui.Context, key string, spec imageSpec, opts 
 	t := c.Theme()
 	entry := resolveNoteImageEntry(spec.Src, opts.BaseDir, opts.OnAssetLoaded)
 	if entry == nil || entry.loading {
+		if entry != nil && entry.width > 0 && entry.height > 0 {
+			w, h := fitImageSize(entry.width, entry.height, spec, 286, 220)
+			ui.Column(c.Key(key)).FillWidth().AlignItems(ui.Center).Gap(3).Children(func() {
+				ui.Column(c.Key(key+"-loading")).Size(w, h).Radius(7).Background(t.Background).Border(1, t.Border).
+					Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, i18n.T("正在加载图片…", "Loading image…")).FontSize(11.5).TextColor(t.TextMuted)
+				})
+				if spec.Alt != "" {
+					ui.Text(c, spec.Alt).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+				}
+			})
+			return false
+		}
 		ui.Row(c.Key(key)).FillWidth().Padding(8, 10).Radius(8).Background(t.Background).Border(1, t.Border).Children(func() {
 			ui.Text(c, i18n.T("正在加载图片…", "Loading image…")).FontSize(11.5).TextColor(t.TextMuted)
 		})

@@ -36,6 +36,34 @@ func TestRestorePositionBeforeAsyncPDFLoad(t *testing.T) {
 	}
 }
 
+func TestRestorePositionCancelsActiveSmoothScrollGlide(t *testing.T) {
+	const path = "/tmp/glide.pdf"
+	ts := NewTabState(path, pdfengine.NewMockDocument(path), pdfannot.DocumentState{Version: 1}, 1.0, LayoutSingle, pdfannot.PaperOriginal, nil)
+	defer ts.Close()
+	tester := ui.NewTester(func(c *ui.Context) {
+		ts.View(c, RenderConfig{UIFontSize: 12}, nil)
+	}, 900, 620)
+	tester.Frame()
+	tester.Frame()
+	ts.JumpToPage(1)
+	if !ts.Scroll.Scrolling() {
+		t.Fatal("expected JumpToPage to start smooth scroll glide")
+	}
+	tester.Advance(16 * time.Millisecond)
+	tester.Frame()
+	ts.RestorePosition(0, 0)
+	for range 10 {
+		tester.Advance(32 * time.Millisecond)
+		tester.Frame()
+	}
+	if ts.Scroll.Scrolling() {
+		t.Fatal("expected RestorePosition to cancel active smooth scroll glide")
+	}
+	if page, off, _, ok := ts.ReadPosition(); !ok || page != 0 || math.Abs(off) > .001 {
+		t.Fatalf("expected restored to page 0 offset 0 after glide cancel, got page=%d off=%v ok=%v", page, off, ok)
+	}
+}
+
 func TestApplyPaperFilterModes(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	draw.Draw(src, src.Bounds(), &image.Uniform{C: color.RGBA{255, 255, 255, 255}}, image.Point{}, draw.Src)

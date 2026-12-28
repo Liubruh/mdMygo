@@ -111,6 +111,9 @@ type EditorTab struct {
 	lastTypewriterLine      int
 	pendingRestore          docstore.SessionTab
 	restoreScrollFrames     int
+	lastReadingPos          docstore.SessionTab
+	readingPosSeq           uint64
+	pdfRestorePending       bool
 	lastDecFindSig          string
 	cachedLiveTextBgs       []editor.TextBackground
 
@@ -1102,6 +1105,7 @@ func (w *WindowController) openFileWithMode(paneIdx int, path string, forceNewTa
 					}
 				}
 				if pane.ActiveIdx != i {
+					w.observeTabReadingPosition(pane.activeTab())
 					w.autoSaveTabIfNeeded(pane.activeTab())
 				}
 				pane.ActiveIdx = i
@@ -1115,7 +1119,7 @@ func (w *WindowController) openFileWithMode(paneIdx int, path string, forceNewTa
 	}
 
 	curTab := pane.activeTab()
-	w.rememberReadingPosition(curTab.readingPosition())
+	prevSnap := w.captureTabPosition(curTab)
 	w.autoSaveTabIfNeeded(curTab)
 
 	// 判断是否应当打开新标签页还是原地替换当前标签页
@@ -1200,6 +1204,9 @@ func (w *WindowController) openFileWithMode(paneIdx int, path string, forceNewTa
 		}
 	}
 
+	if !openAsNewTab && curTab != nil {
+		w.rememberTabPositionOnLeave(prevSnap)
+	}
 	w.syncActivePointers()
 	w.findScrollConverge = 0
 	w.restoreReadingPosition(pane.activeTab())
@@ -1263,6 +1270,7 @@ func (w *WindowController) SwitchTab(paneIdx, tabIdx int) {
 	if tabIdx < 0 || tabIdx >= len(pane.Tabs) {
 		return
 	}
+	w.observeVisibleTabPositions()
 	if pane.ActiveIdx != tabIdx {
 		w.autoSaveTabIfNeeded(pane.activeTab())
 		pane.ActiveIdx = tabIdx
@@ -1299,7 +1307,7 @@ func (w *WindowController) CloseTab(paneIdx, tabIdx int) {
 		return
 	}
 	closing := pane.Tabs[tabIdx]
-	w.rememberReadingPosition(closing.readingPosition())
+	w.rememberTabPositionOnLeave(w.captureTabPosition(closing))
 	if !closing.IsPDF && closing.LiveUI != nil && closing.Editor != nil && closing.Editor.Buffer != nil {
 		if livepreview.FlushCodeSessions(closing.Editor.Buffer, closing.LiveUI) {
 			w.syncTabBufferToHost(closing)
@@ -1385,11 +1393,12 @@ func (w *WindowController) CloseOtherTabs(paneIdx, keepIdx int) {
 		return
 	}
 	keep := pane.Tabs[keepIdx]
+	w.observeTabReadingPosition(keep)
 	for i, t := range pane.Tabs {
 		if i == keepIdx || t == nil {
 			continue
 		}
-		w.rememberReadingPosition(t.readingPosition())
+		w.rememberTabPositionOnLeave(w.captureTabPosition(t))
 		if !t.IsPDF && t.LiveUI != nil && t.Editor != nil && t.Editor.Buffer != nil {
 			if livepreview.FlushCodeSessions(t.Editor.Buffer, t.LiveUI) {
 				w.syncTabBufferToHost(t)
@@ -1469,6 +1478,7 @@ func (w *WindowController) EnsureSplit(mode SplitMode) {
 	}
 	if w.Panes[1] == nil || len(w.Panes[1].Tabs) == 0 {
 		src := w.activeTab()
+		w.observeTabReadingPosition(src)
 		if src != nil {
 			path := ""
 			if src.Host != nil {
@@ -1519,12 +1529,17 @@ func (w *WindowController) CloseSplit(paneIdx int) {
 	}
 	closingPane := w.Panes[paneIdx]
 	keepPane := w.Panes[1-paneIdx]
+	if keepPane != nil {
+		for _, kt := range keepPane.Tabs {
+			w.observeTabReadingPosition(kt)
+		}
+	}
 	if closingPane != nil {
 		for _, t := range closingPane.Tabs {
 			if t == nil {
 				continue
 			}
-			w.rememberReadingPosition(t.readingPosition())
+			w.rememberTabPositionOnLeave(w.captureTabPosition(t))
 			if !t.IsPDF && t.LiveUI != nil && t.Editor != nil && t.Editor.Buffer != nil {
 				if livepreview.FlushCodeSessions(t.Editor.Buffer, t.LiveUI) {
 					w.syncTabBufferToHost(t)
@@ -1560,6 +1575,7 @@ func (w *WindowController) SwitchActivePane() {
 	if w.SplitMode == SplitNone || w.Panes[1] == nil {
 		return
 	}
+	w.observeVisibleTabPositions()
 	w.ActivePane = 1 - w.ActivePane
 	if tab := w.activeTab(); tab != nil {
 		tab.needFocus = true
@@ -1846,7 +1862,7 @@ func (w *WindowController) openPreloadedDocInPane(paneIdx int, pre *preloadedSes
 		curTab.Host != nil && curTab.Host.State().Path == "" && !curTab.Host.State().Edited
 	openAsNewTab := len(pane.Tabs) == 0 || (!isInitialPlaceholder && forceNewTab)
 	if !openAsNewTab {
-		w.rememberReadingPosition(curTab.readingPosition())
+		w.rememberTabPositionOnLeave(w.captureTabPosition(curTab))
 	}
 	if other := w.findTabByPathInOtherPane(paneIdx, abs); other != nil {
 		newTab := w.newEditorTab(other.Host, other.Editor.Buffer, abs)
@@ -2319,11 +2335,12 @@ func (w *WindowController) resetPrimaryTabsForFolder() {
 		w.autoSaveTabIfNeeded(t)
 	}
 	keep := pane.activeTab()
+	w.observeTabReadingPosition(keep)
 	for _, t := range pane.Tabs {
 		if t == nil || t == keep {
 			continue
 		}
-		w.rememberReadingPosition(t.readingPosition())
+		w.rememberTabPositionOnLeave(w.captureTabPosition(t))
 		if !t.IsPDF && t.LiveUI != nil && t.Editor != nil && t.Editor.Buffer != nil {
 			if livepreview.FlushCodeSessions(t.Editor.Buffer, t.LiveUI) {
 				w.syncTabBufferToHost(t)
@@ -3189,11 +3206,16 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 					if prevViewportH <= 40 {
 						c.AnimationFrame()
 					}
-					// Beat Select()'s pending revealFit on first frame where viewH > 0.
+					// Beat Select()'s pending revealFit on first frame where viewH > 0,
+					// and wait until Phase-2 complex blocks mount on large docs before spending restore frames.
 					if tab.restoreScrollFrames > 0 && tab.Editor != nil {
-						tab.restoreEditorScroll()
-						if tab.restoreScrollFrames > 0 {
+						if tab.phaseTwoPending {
 							c.AnimationFrame()
+						} else {
+							tab.restoreEditorScroll()
+							if tab.restoreScrollFrames > 0 {
+								c.AnimationFrame()
+							}
 						}
 					}
 				}
@@ -4416,6 +4438,9 @@ func (w *WindowController) replaceTabContent(tab *EditorTab, text, fileNameOrPat
 	initOff := livepreview.InitialCaretOffset(tab.Editor.Buffer)
 	tab.Editor.Select(initOff, initOff)
 	tab.restoreScrollFrames = 0
+	tab.lastReadingPos = docstore.SessionTab{}
+	tab.readingPosSeq = 0
+	tab.pdfRestorePending = false
 	tab.Editor.SetScrollY(0)
 	tab.complexMounted = !isLargeDocBuffer(tab.Editor.Buffer)
 	tab.phaseTwoPending = false
