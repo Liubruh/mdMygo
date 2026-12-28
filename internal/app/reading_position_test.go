@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -429,5 +430,113 @@ func TestExplicitNavigationOverridesAndDeletePruning(t *testing.T) {
 	}
 	if _, ok := ctrl.readingHistory.Lookup(path); ok {
 		t.Fatal("expected readingHistory pruned after permanent delete")
+	}
+}
+
+func TestReplaceActiveSplitPanePreservesLatestReadingPosition(t *testing.T) {
+	ctrl, store, _ := newTestController(t)
+	defer ctrl.DetachWindow()
+	store.UpdateMemoryOnly(func(c *config.Config) { c.SameFolderOpenMode = config.OpenModeReplace })
+	dir := t.TempDir()
+	docA := readingTestFile(t, dir, "split-owner-a.md")
+	docB := readingTestFile(t, dir, "split-owner-b.md")
+
+	openReadingTestFile(t, ctrl, docA)
+	ctrl.EnsureSplit(SplitHorizontal)
+	renderReadingTestFrames(ctrl)
+	left, right := ctrl.Panes[0].activeTab(), ctrl.Panes[1].activeTab()
+	right.Editor.SetScrollY(0)
+	left.Editor.SetScrollY(left.Editor.LineTop(42) + 2)
+
+	ctrl.SwitchTab(0, 0)
+	if err := ctrl.OpenFileInPlace(docB); err != nil {
+		t.Fatal(err)
+	}
+	pos, ok := ctrl.readingHistory.Lookup(docA)
+	if !ok || pos.TopLine != 43 {
+		t.Fatalf("replacing active pane discarded docA TopLine=43 while mirror sat at top: ok=%v pos=%+v", ok, pos)
+	}
+
+	if err := ctrl.OpenFileInPlace(docA); err != nil {
+		t.Fatal(err)
+	}
+	renderReadingTestFrames(ctrl)
+	if pos := ctrl.Panes[0].activeTab().readingPosition(); pos.TopLine != 43 {
+		t.Fatalf("reopening docA in pane 0 lost TopLine=43: %+v", pos)
+	}
+
+	// Scroll pane 1 first (older seq), then pane 0 deeper (newer seq); closing stale pane 1 must not overwrite.
+	right = ctrl.Panes[1].activeTab()
+	right.Editor.SetScrollY(right.Editor.LineTop(9) + 2)
+	renderReadingTestFrames(ctrl)
+	left = ctrl.Panes[0].activeTab()
+	left.Editor.SetScrollY(left.Editor.LineTop(79) + 2)
+	renderReadingTestFrames(ctrl)
+	ctrl.CloseSplit(1)
+	if pos, ok := ctrl.readingHistory.Lookup(docA); ok && pos.TopLine == 10 {
+		t.Fatalf("closing stale pane 1 overwrote history with older TopLine=10: %+v", pos)
+	}
+	ctrl.CloseTab(0, 0)
+	if pos, ok := ctrl.readingHistory.Lookup(docA); !ok || pos.TopLine != 80 {
+		t.Fatalf("closing pane 0 expected TopLine=80 saved, got ok=%v pos=%+v", ok, pos)
+	}
+}
+
+func TestCaseSensitivePathsDoNotSuppressEachOtherOnLinux(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("case-sensitive filesystem check applies on Linux")
+	}
+	dir := t.TempDir()
+	lowerPDF := writeSamplePDF(t, dir, "book.pdf")
+	upperPDF := writeSamplePDF(t, dir, "Book.pdf")
+	info1, err := os.Stat(lowerPDF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info2, err := os.Stat(upperPDF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(info1, info2) {
+		t.Skip("filesystem is case-insensitive")
+	}
+	docC := readingTestFile(t, dir, "c.md")
+	docD := readingTestFile(t, dir, "d.md")
+
+	ctrl, store, _ := newTestController(t)
+	defer ctrl.DetachWindow()
+	ctrl.BackupDir = t.TempDir()
+	openReadingTestFile(t, ctrl, lowerPDF)
+	if err := ctrl.OpenFileInNewTab(docC); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.OpenFileInSplit(upperPDF, SplitHorizontal); err != nil {
+		t.Fatal(err)
+	}
+	renderReadingTestFrames(ctrl)
+	upperTab := ctrl.Panes[1].activeTab()
+	upperTab.PDF.Scroll.Y = upperTab.PDF.Scroll.MaxY - 100
+	if page, _, _, ok := upperTab.PDF.ReadPosition(); !ok || page != 1 {
+		t.Fatalf("expected Book.pdf scrolled to page 2, got ok=%v page=%d", ok, page)
+	}
+
+	// Active pane 0 sits on c.md while background tab holds book.pdf; session save must keep Book.pdf.
+	ctrl.ActivePane = 0
+	ctrl.Panes[0].ActiveIdx = 1
+	ctrl.syncActivePointers()
+	ctrl.SaveSessionSync()
+	if pos, ok := ctrl.readingHistory.Lookup(upperPDF); !ok || pos.PDFPage != 1 {
+		t.Fatalf("sessionForSave dropped Book.pdf position due to book.pdf in active pane: ok=%v pos=%+v", ok, pos)
+	}
+
+	// Replacing Book.pdf in pane 1 must also keep Book.pdf's departure snapshot.
+	store.UpdateMemoryOnly(func(c *config.Config) { c.SameFolderOpenMode = config.OpenModeReplace })
+	ctrl.ActivePane = 1
+	ctrl.syncActivePointers()
+	if err := ctrl.OpenFileInPlace(docD); err != nil {
+		t.Fatal(err)
+	}
+	if pos, ok := ctrl.readingHistory.Lookup(upperPDF); !ok || pos.PDFPage != 1 {
+		t.Fatalf("replacing Book.pdf dropped its position due to book.pdf in pane 0: ok=%v pos=%+v", ok, pos)
 	}
 }

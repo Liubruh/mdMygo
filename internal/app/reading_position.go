@@ -2,14 +2,29 @@ package app
 
 import (
 	"math"
-	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
 	"github.com/Liubruh/mdMygo/internal/workspace"
 )
+
+type tabPositionSnapshot struct {
+	tab *EditorTab
+	pos docstore.SessionTab
+	seq uint64
+}
+
+func sameReadingPos(a, b docstore.SessionTab) bool {
+	if a.HasPDFPos || b.HasPDFPos {
+		return a.HasPDFPos == b.HasPDFPos &&
+			a.PDFPage == b.PDFPage &&
+			math.Abs(a.PDFPageOffset-b.PDFPageOffset) < 0.005
+	}
+	return a.TopLine == b.TopLine &&
+		math.Abs(a.LineOffset-b.LineOffset) < 1e-4 &&
+		math.Abs(a.ScrollY-b.ScrollY) < 0.5
+}
 
 // readingPosition 同时供标签页会话和按文件续读使用。尚未布局的后台标签保留原目标。
 func (tab *EditorTab) readingPosition() docstore.SessionTab {
@@ -49,28 +64,114 @@ func (tab *EditorTab) readingPosition() docstore.SessionTab {
 	return pos
 }
 
-func (w *WindowController) hasOtherOpenTabForPath(exclude *EditorTab, path string) bool {
-	if path == "" {
-		return false
+func (w *WindowController) observeTabReadingPosition(tab *EditorTab) {
+	if tab == nil || tab.Host == nil {
+		return
 	}
+	if tab.IsPDF {
+		if tab.PDF == nil || tab.PDF.PendingJumpPage >= 0 {
+			return
+		}
+		if tab.pdfRestorePending {
+			tab.pdfRestorePending = false
+			if pos := tab.readingPosition(); pos.HasPDFPos {
+				tab.lastReadingPos = pos
+			}
+			return
+		}
+	} else if tab.restoreScrollFrames > 0 {
+		return
+	}
+	pos := tab.readingPosition()
+	key := docstore.ReadingPathKey(pos.Path)
+	if key == "" || (tab.IsPDF && !pos.HasPDFPos) {
+		return
+	}
+	if docstore.ReadingPathKey(tab.lastReadingPos.Path) != key {
+		tab.lastReadingPos = pos
+		if !pos.AtStart() {
+			w.readingPosSeq++
+			tab.readingPosSeq = w.readingPosSeq
+		} else {
+			tab.readingPosSeq = 0
+		}
+		return
+	}
+	if !sameReadingPos(tab.lastReadingPos, pos) {
+		tab.lastReadingPos = pos
+		w.readingPosSeq++
+		tab.readingPosSeq = w.readingPosSeq
+	}
+}
+
+func (w *WindowController) observeVisibleTabPositions() {
+	for i, pane := range w.Panes {
+		if pane == nil || (i > 0 && w.SplitMode == SplitNone) {
+			continue
+		}
+		w.observeTabReadingPosition(pane.activeTab())
+	}
+}
+
+func (w *WindowController) captureTabPosition(tab *EditorTab) tabPositionSnapshot {
+	if tab == nil || tab.Host == nil {
+		return tabPositionSnapshot{}
+	}
+	key := docstore.ReadingPathKey(tab.readingPosition().Path)
+	if key != "" {
+		// 先观测其他同路径标签，确保当前标签尚未渲染的程序化滚动在同序竞争中胜出。
+		for _, pane := range w.Panes {
+			if pane == nil {
+				continue
+			}
+			for _, other := range pane.Tabs {
+				if other != nil && other != tab && other.Host != nil && docstore.ReadingPathKey(other.Host.State().Path) == key {
+					w.observeTabReadingPosition(other)
+				}
+			}
+		}
+	}
+	w.observeTabReadingPosition(tab)
+	return tabPositionSnapshot{tab: tab, pos: tab.readingPosition(), seq: tab.readingPosSeq}
+}
+
+func (w *WindowController) rememberTabPositionOnLeave(snap tabPositionSnapshot) {
+	key := docstore.ReadingPathKey(snap.pos.Path)
+	if key == "" {
+		return
+	}
+	hasOther := false
+	otherNonStart := false
+	var maxOtherSeq uint64
 	for _, pane := range w.Panes {
 		if pane == nil {
 			continue
 		}
-		for _, tab := range pane.Tabs {
-			if tab != nil && tab != exclude && tab.Host != nil && sameFilePathClean(tab.Host.State().Path, path) {
-				return true
+		for _, other := range pane.Tabs {
+			if other == nil || other == snap.tab || other.Host == nil {
+				continue
+			}
+			if docstore.ReadingPathKey(other.Host.State().Path) != key {
+				continue
+			}
+			hasOther = true
+			if !other.readingPosition().AtStart() {
+				otherNonStart = true
+			}
+			if other.readingPosSeq > maxOtherSeq {
+				maxOtherSeq = other.readingPosSeq
 			}
 		}
 	}
-	return false
-}
-
-func (w *WindowController) rememberTabPositionOnLeave(tab *EditorTab, pos docstore.SessionTab) {
-	if pos.Path == "" || w.hasOtherOpenTabForPath(tab, pos.Path) {
-		return
+	if hasOther {
+		if snap.pos.AtStart() && (otherNonStart || snap.seq == 0) {
+			return
+		}
+		if maxOtherSeq > snap.seq {
+			return
+		}
 	}
-	w.rememberReadingPosition(pos)
+	w.rememberReadingPosition(snap.pos)
 }
 
 func (w *WindowController) rememberReadingPosition(pos docstore.SessionTab) {
@@ -94,15 +195,17 @@ func (w *WindowController) sessionForSave() docstore.SessionSnapshot {
 	activePaths := make(map[string]bool)
 	if snap.ActivePane >= 0 && snap.ActivePane < len(snap.Panes) {
 		for _, pos := range snap.Panes[snap.ActivePane].Tabs {
-			if strings.TrimSpace(pos.Path) != "" {
-				activePaths[strings.ToLower(filepath.Clean(pos.Path))] = true
+			if key := docstore.ReadingPathKey(pos.Path); key != "" {
+				activePaths[key] = true
 			}
 		}
 	}
 	for pi, pane := range snap.Panes {
 		for _, pos := range pane.Tabs {
-			if pi != snap.ActivePane && strings.TrimSpace(pos.Path) != "" && activePaths[strings.ToLower(filepath.Clean(pos.Path))] {
-				continue
+			if pi != snap.ActivePane {
+				if key := docstore.ReadingPathKey(pos.Path); key != "" && activePaths[key] {
+					continue
+				}
 			}
 			w.rememberReadingPosition(pos)
 		}
@@ -138,6 +241,12 @@ func (w *WindowController) restoreReadingPosition(tab *EditorTab) {
 }
 
 func (tab *EditorTab) restorePosition(pos docstore.SessionTab) {
+	if pos.Path == "" && tab.Host != nil {
+		pos.Path = tab.Host.State().Path
+	}
+	tab.lastReadingPos = pos
+	tab.readingPosSeq = 0
+	tab.pdfRestorePending = tab.IsPDF && (pos.HasPDFPos || pos.PDFPage > 0)
 	if tab.IsPDF {
 		if pos.HasPDFPos || pos.PDFPage > 0 {
 			tab.PDF.RestorePosition(pos.PDFPage, pos.PDFPageOffset)
@@ -165,4 +274,7 @@ func (tab *EditorTab) restoreEditorScroll() {
 	}
 	ed.SetScrollY(y)
 	tab.restoreScrollFrames--
+	if tab.restoreScrollFrames == 0 {
+		tab.lastReadingPos = tab.readingPosition()
+	}
 }

@@ -26,7 +26,12 @@ type ReadingHistory struct {
 	dirty     bool
 }
 
-func readingKey(path string) string {
+// ReadingPathKey normalizes a document path using OS case-sensitivity rules.
+func ReadingPathKey(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
 	path = filepath.Clean(path)
 	if runtime.GOOS == "windows" {
 		return strings.ToLower(path)
@@ -57,42 +62,69 @@ func OpenReadingHistory(settingsPath string) *ReadingHistory {
 		return h
 	}
 	for _, pos := range entries {
-		if pos.Path != "" {
-			key := readingKey(pos.Path)
-			h.seq++
-			h.entrySeq[key] = h.seq
-			h.positions[key] = pos
+		key := ReadingPathKey(pos.Path)
+		if key == "" {
+			continue
 		}
+		h.seq++
+		h.entrySeq[key] = h.seq
+		h.positions[key] = pos
 	}
 	h.trimOldestLocked()
 	return h
 }
 
 func (h *ReadingHistory) trimOldestLocked() {
-	for len(h.positions) > maxReadingHistoryEntries {
+	excess := len(h.positions) - maxReadingHistoryEntries
+	if excess <= 0 {
+		return
+	}
+	if excess == 1 {
 		var oldestKey string
 		var oldestSeq uint64
 		first := true
 		for k := range h.positions {
 			s := h.entrySeq[k]
-			if first || s < oldestSeq {
+			if first || s < oldestSeq || (s == oldestSeq && k < oldestKey) {
 				oldestKey = k
 				oldestSeq = s
 				first = false
 			}
 		}
-		if first {
-			break
+		if !first {
+			delete(h.positions, oldestKey)
+			delete(h.entrySeq, oldestKey)
 		}
-		delete(h.positions, oldestKey)
-		delete(h.entrySeq, oldestKey)
+		return
+	}
+	type keySeq struct {
+		key string
+		seq uint64
+	}
+	items := make([]keySeq, 0, len(h.positions))
+	for k := range h.positions {
+		items = append(items, keySeq{key: k, seq: h.entrySeq[k]})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].seq != items[j].seq {
+			return items[i].seq < items[j].seq
+		}
+		return items[i].key < items[j].key
+	})
+	for _, item := range items[:excess] {
+		delete(h.positions, item.key)
+		delete(h.entrySeq, item.key)
 	}
 }
 
 func (h *ReadingHistory) Lookup(path string) (SessionTab, bool) {
+	key := ReadingPathKey(path)
+	if key == "" {
+		return SessionTab{}, false
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	pos, ok := h.positions[readingKey(path)]
+	pos, ok := h.positions[key]
 	return pos, ok
 }
 
@@ -102,12 +134,12 @@ func (pos SessionTab) AtStart() bool {
 
 // Remember 只保存有偏移的位置，主动回到文首会清除旧记录。
 func (h *ReadingHistory) Remember(pos SessionTab) {
-	if pos.Path == "" {
+	key := ReadingPathKey(pos.Path)
+	if key == "" {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	key := readingKey(pos.Path)
 	prev, exists := h.positions[key]
 	if pos.AtStart() {
 		if !exists {
@@ -146,8 +178,7 @@ func (h *ReadingHistory) RemapPaths(remap func(string) (string, bool)) {
 		}
 	}
 	for _, m := range moved {
-		if m.pos.Path != "" {
-			key := readingKey(m.pos.Path)
+		if key := ReadingPathKey(m.pos.Path); key != "" {
 			h.positions[key] = m.pos
 			h.entrySeq[key] = m.seq
 		}
@@ -195,7 +226,7 @@ func (h *ReadingHistory) Flush() error {
 		if ordered[i].seq != ordered[j].seq {
 			return ordered[i].seq < ordered[j].seq
 		}
-		return readingKey(ordered[i].pos.Path) < readingKey(ordered[j].pos.Path)
+		return ReadingPathKey(ordered[i].pos.Path) < ReadingPathKey(ordered[j].pos.Path)
 	})
 	entries := make([]SessionTab, len(ordered))
 	for i, item := range ordered {

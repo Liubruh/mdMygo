@@ -1,6 +1,7 @@
 package docstore
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -110,6 +111,48 @@ func TestReadingHistoryMalformedBackupAndBoundedOrder(t *testing.T) {
 	}
 	if string(firstBytes) != string(secondBytes) {
 		t.Fatal("expected deterministic serialized order across flushes")
+	}
+}
+
+func TestOpenReadingHistoryTrimsLargeLegacyFileQuickly(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	historyPath := filepath.Join(dir, "reading-positions.json")
+	entries := make([]SessionTab, 0, 10001)
+	for i := range 10000 {
+		entries = append(entries, SessionTab{
+			Path:    filepath.Join(dir, fmt.Sprintf("doc-%05d.md", i)),
+			TopLine: i + 2,
+		})
+	}
+	revisited := filepath.Join(dir, "doc-00010.md")
+	entries = append(entries, SessionTab{
+		Path:    revisited,
+		TopLine: 555,
+	})
+	data, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(historyPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	h := OpenReadingHistory(settings)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("OpenReadingHistory took too long to trim 10k legacy entries: %v", elapsed)
+	}
+	if len(h.positions) != maxReadingHistoryEntries {
+		t.Fatalf("expected %d entries after trim, got %d", maxReadingHistoryEntries, len(h.positions))
+	}
+	if _, ok := h.Lookup(filepath.Join(dir, "doc-00000.md")); ok {
+		t.Fatal("expected oldest entry doc-00000.md to be evicted")
+	}
+	if pos, ok := h.Lookup(revisited); !ok || pos.TopLine != 555 {
+		t.Fatalf("expected revisited doc-00010.md preserved at TopLine=555, got ok=%v pos=%+v", ok, pos)
+	}
+	if pos, ok := h.Lookup(filepath.Join(dir, "doc-09999.md")); !ok || pos.TopLine != 10001 {
+		t.Fatalf("expected newest entry doc-09999.md preserved at TopLine=10001, got ok=%v pos=%+v", ok, pos)
 	}
 }
 

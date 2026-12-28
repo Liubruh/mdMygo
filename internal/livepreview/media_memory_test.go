@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -170,8 +171,11 @@ func TestVisibleImagesOverSoftBudgetDoNotThrashAndEvictAfterScroll(t *testing.T)
 	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 120, 80))); err != nil {
 		t.Fatal(err)
 	}
+	BeginImageFrame()
 	var md strings.Builder
 	paths := make([]string, 5)
+	seeded := make(map[string]*cachedImage, 5)
+	now := time.Now()
 	for i := range 5 {
 		name := fmt.Sprintf("vis-%d.png", i)
 		p := filepath.Join(dir, name)
@@ -179,16 +183,29 @@ func TestVisibleImagesOverSoftBudgetDoNotThrashAndEvictAfterScroll(t *testing.T)
 		if err := os.WriteFile(p, pngData.Bytes(), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		entry := &cachedImage{
+			src:           bmp,
+			width:         120,
+			height:        80,
+			bytes:         11 << 20,
+			renderedFrame: imgRenderFrame,
+			renderedAt:    now,
+			checkedAt:     now,
+		}
+		seeded[p] = entry
 		imgCacheMu.Lock()
-		putImgCacheLocked(p, &cachedImage{
-			src: bmp, width: 120, height: 80, bytes: 11 << 20, checkedAt: time.Now(),
-		})
+		putImgCacheLocked(p, entry)
 		imgCacheMu.Unlock()
 		fmt.Fprintf(&md, "![img%d](%s)\n\n", i, name)
 	}
 	md.WriteString(strings.Repeat("filler line\n", 120))
 	st := &editor.State{Buffer: editor.NewBuffer(md.String())}
-	opts := Options{BaseDir: dir, ViewportWidth: 800}
+	var asyncReloads atomic.Int64
+	opts := Options{
+		BaseDir:       dir,
+		ViewportWidth: 800,
+		OnAssetLoaded: func() { asyncReloads.Add(1) },
+	}
 	refresh := func() {
 		dec := Compute(st, opts)
 		st.SetReplacements(dec.Replacements)
@@ -203,23 +220,51 @@ func TestVisibleImagesOverSoftBudgetDoNotThrashAndEvictAfterScroll(t *testing.T)
 	view.Frame()
 	view.Frame()
 
-	// Re-inserting each visible entry at 11 MiB (55 MiB > 48 MiB soft cap) must not evict visible peers.
-	for _, p := range paths {
+	assertVisibleDecoded := func(phase string) {
+		t.Helper()
 		imgCacheMu.Lock()
-		putImgCacheLocked(p, &cachedImage{
-			src: bmp, width: 120, height: 80, bytes: 11 << 20, checkedAt: time.Now(),
-		})
-		imgCacheMu.Unlock()
-		view.Frame()
-	}
-	imgCacheMu.Lock()
-	for _, p := range paths {
-		if imgCache[p] == nil {
-			imgCacheMu.Unlock()
-			t.Fatalf("visible image %s was evicted under soft budget pressure", p)
+		defer imgCacheMu.Unlock()
+		for _, q := range paths {
+			got := imgCache[q]
+			if got == nil || got != seeded[q] || got.loading || got.src != bmp || got.bytes != 11<<20 {
+				t.Fatalf("%s: visible image %s lost decoded identity (got=%+v want=%p)", phase, q, got, seeded[q])
+			}
+		}
+		if imgCacheBytes != 5*(11<<20) {
+			t.Fatalf("%s: imgCacheBytes = %d, want %d", phase, imgCacheBytes, 5*(11<<20))
 		}
 	}
-	imgCacheMu.Unlock()
+	assertVisibleDecoded("after initial frames")
+	if n := asyncReloads.Load(); n != 0 {
+		t.Fatalf("expected 0 async reloads after initial frames, got %d", n)
+	}
+
+	// Re-inserting each visible entry at 11 MiB (55 MiB > 48 MiB soft cap) must not evict visible peers.
+	for i, p := range paths {
+		next := &cachedImage{
+			src: bmp, width: 120, height: 80, bytes: 11 << 20, checkedAt: time.Now(),
+		}
+		imgCacheMu.Lock()
+		putImgCacheLocked(p, next)
+		seeded[p] = next
+		for _, q := range paths {
+			got := imgCache[q]
+			if got == nil || got != seeded[q] || got.loading || got.src != bmp || got.bytes != 11<<20 {
+				imgCacheMu.Unlock()
+				t.Fatalf("insert %d (%s): visible image %s lost decoded identity (got=%+v want=%p)", i, p, q, got, seeded[q])
+			}
+		}
+		if imgCacheBytes != 5*(11<<20) {
+			gotBytes := imgCacheBytes
+			imgCacheMu.Unlock()
+			t.Fatalf("insert %d (%s): imgCacheBytes = %d, want %d", i, p, gotBytes, 5*(11<<20))
+		}
+		imgCacheMu.Unlock()
+		view.Frame()
+		if n := asyncReloads.Load(); n != 0 {
+			t.Fatalf("insert %d (%s): unexpected async reload count %d", i, p, n)
+		}
+	}
 
 	// Scroll well past all 5 images and render 2 frames so they are no longer pinned.
 	st.SetScrollY(st.LineTop(st.Buffer.LineCount() - 1))
@@ -231,9 +276,21 @@ func TestVisibleImagesOverSoftBudgetDoNotThrashAndEvictAfterScroll(t *testing.T)
 		src: bmp, width: 120, height: 80, bytes: 11 << 20, checkedAt: time.Now(),
 	})
 	totalBytes := imgCacheBytes
+	remaining := 0
+	for _, p := range paths {
+		if imgCache[p] != nil {
+			remaining++
+		}
+	}
 	imgCacheMu.Unlock()
 	if totalBytes > imgCacheMaxBytes {
 		t.Fatalf("expected offscreen images evicted back <= %d bytes, got %d", imgCacheMaxBytes, totalBytes)
+	}
+	if remaining >= len(paths) {
+		t.Fatalf("expected at least one offscreen image evicted, %d/%d remain", remaining, len(paths))
+	}
+	if n := asyncReloads.Load(); n != 0 {
+		t.Fatalf("expected 0 leaked async reloads before cache restore, got %d", n)
 	}
 }
 
