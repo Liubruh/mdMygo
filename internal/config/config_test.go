@@ -583,3 +583,56 @@ func TestAIConfigDefaultsLegacyAndNormalize(t *testing.T) {
 		t.Fatalf("unexpected normalized DeepSeek AI config: %+v", cfgDS.AI)
 	}
 }
+
+func TestEmptyWorkspaceDoesNotFallbackToStaleLastWorkspace(t *testing.T) {
+	libDir := filepath.Join(t.TempDir(), "mdMygo Library")
+	p1 := filepath.Join(t.TempDir(), "projA")
+
+	cfg := Default()
+	cfg.SetActiveLibrary(libDir)
+	emptyWS := cfg.CreateWorkspace("Empty", nil)
+	if cfg.LastWorkspace != "" {
+		t.Fatalf("expected LastWorkspace cleared on creating empty workspace, got %q", cfg.LastWorkspace)
+	}
+	if !cfg.SwitchWorkspace(emptyWS.ID) {
+		t.Fatal("expected SwitchWorkspace to succeed")
+	}
+	if cfg.LastWorkspace != "" {
+		t.Fatalf("expected LastWorkspace cleared on switching to empty workspace, got %q", cfg.LastWorkspace)
+	}
+	if roots := cfg.ActiveWorkspaceRoots(); len(roots) != 0 {
+		t.Fatalf("expected no fallback roots for empty active workspace, got %v", roots)
+	}
+
+	wsWithRoot := cfg.CreateWorkspace("NonEmpty", []string{p1})
+	if !cfg.SwitchWorkspace(wsWithRoot.ID) {
+		t.Fatal("expected SwitchWorkspace to non-empty workspace to succeed")
+	}
+	cfg.LastWorkspace = libDir
+	if !cfg.RemoveWorkspaceRoot(p1) {
+		t.Fatal("expected RemoveWorkspaceRoot to remove p1")
+	}
+	if cfg.LastWorkspace != "" || len(cfg.ActiveWorkspaceRoots()) != 0 {
+		t.Fatalf("expected LastWorkspace and roots cleared after removing last root, last=%q roots=%v", cfg.LastWorkspace, cfg.ActiveWorkspaceRoots())
+	}
+
+	if !cfg.DeleteWorkspace(wsWithRoot.ID) {
+		t.Fatal("expected DeleteWorkspace(wsWithRoot) to succeed")
+	}
+	if cfg.LastWorkspace != "" {
+		t.Fatalf("expected LastWorkspace cleared when switching to empty workspace on delete, got %q", cfg.LastWorkspace)
+	}
+	if !cfg.DeleteWorkspace(emptyWS.ID) {
+		t.Fatal("expected DeleteWorkspace(emptyWS) to succeed")
+	}
+	if cfg.ActiveWorkspaceID != "" || cfg.LastWorkspace != "" {
+		t.Fatalf("expected ActiveWorkspaceID and LastWorkspace cleared after deleting last workspace, id=%q last=%q", cfg.ActiveWorkspaceID, cfg.LastWorkspace)
+	}
+
+	// Legacy config without named workspaces still falls back to LastWorkspace.
+	legacy := Default()
+	legacy.LastWorkspace = libDir
+	if roots := legacy.ActiveWorkspaceRoots(); len(roots) != 1 || roots[0] != filepath.Clean(libDir) {
+		t.Fatalf("expected legacy LastWorkspace fallback, got %v", roots)
+	}
+}

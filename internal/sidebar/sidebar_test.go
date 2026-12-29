@@ -828,3 +828,208 @@ func TestSidebarHeaderSettingsButtonAndBadges(t *testing.T) {
 		t.Fatalf("expected settings button with danger health tooltip, ok=%v bounds=%+v", ok, dangerBtn.Bounds)
 	}
 }
+
+func TestSidebarMissingRootShowsRecoveryCardInsteadOfLoading(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(config.LangZH))
+	defer i18n.Set(string(prevLang))
+
+	missingDir := filepath.Join(t.TempDir(), "missing-lib")
+	validDir := filepath.Join(t.TempDir(), "valid-proj")
+	if err := os.MkdirAll(validDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(validDir, "hello.md"), []byte("# Hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st := New()
+	st.SetProjectRoots([]string{missingDir})
+	st.MarkRootLoading(missingDir)
+	st.ApplyIndex(nil, os.ErrNotExist)
+	if st.FailedRoots[normRootKey(missingDir)] == "" {
+		t.Fatalf("expected ApplyIndex to record FailedRoots for %q, got %+v", missingDir, st.FailedRoots)
+	}
+
+	roots := []string{missingDir}
+	glass := false
+	draft := "a"
+	needFocus := true
+	switched, inited, retried := 0, 0, 0
+	removedRoot := ""
+	const sbW = float32(280)
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			ui.Box(c).FillWidth().Height(480).Children(func() {
+				st.View(c, Props{
+					ActiveTab:             config.SidebarFiles,
+					WorkspaceName:         "我的项目",
+					WorkspaceRoots:        roots,
+					GlassMode:             glass,
+					OnOpenFolder:          func() { switched++ },
+					OnInitDefaultLibrary:  func() { inited++ },
+					OnRefreshDir:          func() { retried++ },
+					OnRemoveProjectFolder: func(root string) { removedRoot = root },
+				})
+			})
+			in := ui.TextInput(c.Key("err-focus-sentinel"), &draft).FillWidth().Height(32)
+			if needFocus {
+				in.Focus()
+				needFocus = false
+			}
+		})
+	}, int(sbW), 560)
+
+	for _, g := range []bool{false, true} {
+		glass = g
+		tester.Frame()
+		if tester.HasText("正在加载目录…") {
+			t.Fatalf("glass=%v: must not show stuck loading text on failed root, texts=%v", g, tester.Texts())
+		}
+		if !tester.HasText("目录不存在或已移动") {
+			t.Fatalf("glass=%v: expected missing folder recovery title, texts=%v", g, tester.Texts())
+		}
+		if tester.HasText("读取失败：") {
+			t.Fatalf("glass=%v: expected top 读取失败 banner suppressed when inline card is shown, texts=%v", g, tester.Texts())
+		}
+		for _, label := range []string{"切换文件夹…", "初始化默认库", "重试"} {
+			info, ok := tester.AccessByRole(ui.RoleButton, label)
+			if !ok || info.Bounds.H <= 0 || info.Bounds.X < 0 || info.Bounds.X+info.Bounds.W > sbW {
+				t.Fatalf("glass=%v: button %q out of bounds or missing, ok=%v bounds=%+v", g, label, ok, info.Bounds)
+			}
+		}
+	}
+
+	glass = false
+	tester.Frame()
+	for _, tc := range []struct {
+		label string
+		check func() bool
+	}{
+		{"切换文件夹…", func() bool { return switched == 1 }},
+		{"初始化默认库", func() bool { return inited == 1 }},
+		{"重试", func() bool { return retried == 1 }},
+	} {
+		info, ok := tester.AccessByRole(ui.RoleButton, tc.label)
+		if !ok {
+			t.Fatalf("missing button %q", tc.label)
+		}
+		tester.ClickAt(info.Bounds.X+info.Bounds.W*0.5, info.Bounds.Y+info.Bounds.H*0.5)
+		tester.Frame()
+		if !tc.check() {
+			t.Fatalf("expected button %q callback invoked", tc.label)
+		}
+	}
+	tester.Type("b")
+	tester.Frame()
+	if draft != "ab" {
+		t.Fatalf("expected KeepFocus on error card buttons to preserve typing, got draft=%q", draft)
+	}
+
+	// Multi-root mode: valid root renders normally while missing root offers removal.
+	roots = []string{validDir, missingDir}
+	st.SetProjectRoots(roots)
+	if err := st.LoadFolder(validDir); err != nil {
+		t.Fatal(err)
+	}
+	st.ApplyProjectIndex(missingDir, nil, false, os.ErrNotExist)
+	tester.Frame()
+	if tester.HasText("正在加载目录…") {
+		t.Fatalf("multi-root: must not show stuck loading text, texts=%v", tester.Texts())
+	}
+	if !tester.HasText("hello.md") || !tester.HasText("目录不存在或已移动") {
+		t.Fatalf("multi-root: expected valid file and missing recovery card, texts=%v", tester.Texts())
+	}
+	rmInfo, ok := tester.AccessByRole(ui.RoleButton, "从工作区移除")
+	if !ok || rmInfo.Bounds.H <= 0 || rmInfo.Bounds.X+rmInfo.Bounds.W > sbW {
+		t.Fatalf("multi-root: expected 从工作区移除 button within bounds, ok=%v bounds=%+v", ok, rmInfo.Bounds)
+	}
+	tester.ClickAt(rmInfo.Bounds.X+rmInfo.Bounds.W*0.5, rmInfo.Bounds.Y+rmInfo.Bounds.H*0.5)
+	tester.Frame()
+	if !sameFilePath(removedRoot, missingDir) {
+		t.Fatalf("expected removedRoot=%q, got %q", missingDir, removedRoot)
+	}
+
+	st.SetProjectRoots([]string{validDir})
+	if len(st.FailedRoots) != 0 || st.LastError != "" {
+		t.Fatalf("expected FailedRoots and LastError cleared after removing missing root, failed=%+v err=%q", st.FailedRoots, st.LastError)
+	}
+
+	// Stale async completion for a removed root must not repopulate FailedRoots or LastError.
+	st.MarkProjectLoading(missingDir, false)
+	st.ApplyProjectIndex(missingDir, nil, false, os.ErrNotExist)
+	if len(st.FailedRoots) != 0 || st.LastError != "" || st.LoadingRoots[normRootKey(missingDir)] {
+		t.Fatalf("expected stale ApplyProjectIndex ignored after removal, failed=%+v err=%q loading=%+v", st.FailedRoots, st.LastError, st.LoadingRoots)
+	}
+
+	// Refreshing an already-loaded root that is subsequently deleted must clear stale s.Tree and show recovery card.
+	roots = []string{validDir}
+	st.InvalidateCaches()
+	if st.Tree != nil || st.LoadingRoot != "" {
+		t.Fatalf("expected InvalidateCaches to clear Tree and LoadingRoot, tree=%v loadingRoot=%q", st.Tree, st.LoadingRoot)
+	}
+	st.ApplyProjectIndex(validDir, nil, false, os.ErrNotExist)
+	tester.Frame()
+	if tester.HasText("hello.md") || !tester.HasText("目录不存在或已移动") || tester.HasText("读取失败：") {
+		t.Fatalf("expected recovery card instead of stale tree or duplicate banner after refresh failure, texts=%v", tester.Texts())
+	}
+
+	// SetPendingRoot must prune stale LoadingRoots/FailedRoots/LastError even when s.Tree is nil.
+	st.MarkProjectLoading(validDir, false)
+	otherDir := filepath.Join(t.TempDir(), "other-proj")
+	st.SetPendingRoot(otherDir)
+	if len(st.FailedRoots) != 0 || len(st.LoadingRoots) != 0 || st.LastError != "" {
+		t.Fatalf("expected SetPendingRoot to prune stale state when s.Tree is nil, failed=%+v loading=%+v err=%q", st.FailedRoots, st.LoadingRoots, st.LastError)
+	}
+
+	// Reopening a previously cached root that fails to load must clear ProjectTrees via ApplyIndex without InvalidateCaches.
+	roots = []string{validDir}
+	st.SetProjectRoots(roots)
+	if err := st.LoadFolder(validDir); err != nil {
+		t.Fatal(err)
+	}
+	st.SetPendingRoot(otherDir)
+	st.SetPendingRoot(validDir)
+	st.MarkRootLoading(validDir)
+	st.ApplyIndex(nil, os.ErrNotExist)
+	if st.Tree != nil || st.ProjectTrees[normRootKey(validDir)] != nil {
+		t.Fatalf("expected ApplyIndex error to clear Tree and ProjectTrees, tree=%v cached=%v", st.Tree, st.ProjectTrees[normRootKey(validDir)])
+	}
+	tester.Frame()
+	if tester.HasText("hello.md") || !tester.HasText("目录不存在或已移动") || tester.HasText("读取失败：") {
+		t.Fatalf("expected recovery card after ApplyIndex error without InvalidateCaches, texts=%v", tester.Texts())
+	}
+
+	// ApplyProjectIndex errors without InvalidateCaches must clear both ProjectTrees and ProjectAllTrees.
+	if err := st.LoadFolder(validDir); err != nil {
+		t.Fatal(err)
+	}
+	st.ApplyProjectIndex(validDir, st.Tree, true, nil)
+	st.ApplyProjectIndex(validDir, nil, false, os.ErrNotExist)
+	st.ApplyProjectIndex(validDir, nil, true, os.ErrNotExist)
+	if st.ProjectTrees[normRootKey(validDir)] != nil || st.ProjectAllTrees[normRootKey(validDir)] != nil {
+		t.Fatalf("expected ApplyProjectIndex errors to delete cached docs/all trees, docs=%v all=%v", st.ProjectTrees[normRootKey(validDir)], st.ProjectAllTrees[normRootKey(validDir)])
+	}
+	tester.Frame()
+	if tester.HasText("hello.md") || !tester.HasText("目录不存在或已移动") || tester.HasText("读取失败：") {
+		t.Fatalf("expected recovery card after ApplyProjectIndex error without InvalidateCaches, texts=%v", tester.Texts())
+	}
+
+	// ApplyProjectReadmes ignores removed roots and SetProjectRoots prunes LoadingReadmes.
+	st.MarkProjectReadmesLoading(missingDir)
+	st.SetProjectRoots([]string{validDir})
+	if st.LoadingReadmes[normRootKey(missingDir)] {
+		t.Fatalf("expected SetProjectRoots to prune LoadingReadmes for removed root, loadingReadmes=%+v", st.LoadingReadmes)
+	}
+	st.ApplyProjectReadmes(missingDir, nil)
+	if _, exists := st.ProjectReadmes[normRootKey(missingDir)]; exists {
+		t.Fatalf("expected ApplyProjectReadmes to ignore removed root, readmes=%+v", st.ProjectReadmes)
+	}
+
+	// InvalidateCaches increments CacheGen.
+	prevGen := st.CacheGen
+	st.InvalidateCaches()
+	if st.CacheGen != prevGen+1 {
+		t.Fatalf("expected InvalidateCaches to increment CacheGen from %d to %d, got %d", prevGen, prevGen+1, st.CacheGen)
+	}
+}

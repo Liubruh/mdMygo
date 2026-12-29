@@ -14,6 +14,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
+	"github.com/Liubruh/mdMygo/internal/sidebar"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -761,5 +762,80 @@ func TestImportEmptyFolderToLibraryShowsSuccessAndAppearsInSidebar(t *testing.T)
 	}
 	if ctrl.pendingNotice.kind != "info" || ctrl.pendingNotice.desc != "所选内容已在文档库中或不受支持" {
 		t.Fatalf("unexpected notice for in-library folder: %+v", ctrl.pendingNotice)
+	}
+}
+
+func TestEnsureInitialLibraryRecreatesMissingDefaultButNotCustom(t *testing.T) {
+	extRoot := t.TempDir()
+	annotstore.SetExternalRoot(extRoot)
+	t.Cleanup(func() {
+		annotstore.SetExternalRoot(appTestExternalRoot)
+		annotstore.SetLibraryRoot("")
+	})
+
+	store, err := config.LoadStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultLib := filepath.Join(t.TempDir(), "mdMygo Library")
+	got := EnsureInitialLibrary(store, defaultLib)
+	if !sameFilePathClean(got, defaultLib) {
+		t.Fatalf("expected initial default library %q, got %q", defaultLib, got)
+	}
+	if err := os.RemoveAll(defaultLib); err != nil {
+		t.Fatal(err)
+	}
+	got2 := EnsureInitialLibrary(store, defaultLib)
+	if !sameFilePathClean(got2, defaultLib) {
+		t.Fatalf("expected default library retained %q, got %q", defaultLib, got2)
+	}
+	if _, err := os.Stat(filepath.Join(defaultLib, ".mdmygo", "library.json")); err != nil {
+		t.Fatalf("expected missing default library recreated with marker: %v", err)
+	}
+
+	customMissing := filepath.Join(t.TempDir(), "custom-removed-lib")
+	if err := store.Update(func(c *config.Config) {
+		c.SetActiveLibrary(customMissing)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	EnsureInitialLibrary(store, defaultLib)
+	if _, err := os.Stat(customMissing); !os.IsNotExist(err) {
+		t.Fatalf("expected custom missing library NOT to be silently recreated, stat err=%v", err)
+	}
+}
+
+func TestSidebarScanGenInvalidatesStaleScans(t *testing.T) {
+	w := &WindowController{Sidebar: sidebar.New()}
+	rootA := filepath.Join(t.TempDir(), "projA")
+	rootB := filepath.Join(t.TempDir(), "projB")
+
+	docsA1 := w.nextSidebarScanGen("docs", rootA)
+	allA1 := w.nextSidebarScanGen("all", rootA)
+	readmeA1 := w.nextSidebarScanGen("readme", rootA)
+	docsB1 := w.nextSidebarScanGen("docs", rootB)
+
+	if !w.isCurrentSidebarScanGen("docs", rootA, docsA1) ||
+		!w.isCurrentSidebarScanGen("all", rootA, allA1) ||
+		!w.isCurrentSidebarScanGen("readme", rootA, readmeA1) ||
+		!w.isCurrentSidebarScanGen("docs", rootB, docsB1) {
+		t.Fatal("expected distinct (kind, root) scan generations to be independently current")
+	}
+
+	docsA2 := w.nextSidebarScanGen("docs", rootA)
+	if w.isCurrentSidebarScanGen("docs", rootA, docsA1) {
+		t.Fatal("expected superseded docs scan generation for rootA to be invalid")
+	}
+	if !w.isCurrentSidebarScanGen("docs", rootA, docsA2) ||
+		!w.isCurrentSidebarScanGen("all", rootA, allA1) ||
+		!w.isCurrentSidebarScanGen("readme", rootA, readmeA1) ||
+		!w.isCurrentSidebarScanGen("docs", rootB, docsB1) {
+		t.Fatal("expected bumping docs gen for rootA not to invalidate other kinds or roots")
+	}
+
+	prevCacheGen := w.Sidebar.CacheGen
+	w.Sidebar.InvalidateCaches()
+	if w.Sidebar.CacheGen <= prevCacheGen {
+		t.Fatalf("expected InvalidateCaches to bump CacheGen from %d, got %d", prevCacheGen, w.Sidebar.CacheGen)
 	}
 }

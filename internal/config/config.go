@@ -640,15 +640,18 @@ func (c *Config) ActiveWorkspace() *WorkspaceProfile {
 	return nil
 }
 
-// ActiveWorkspaceRoots 返回当前工作区全部项目根目录（兼容未建工作区时的单目录 LastWorkspace）。
+// ActiveWorkspaceRoots 返回当前工作区全部项目根目录（无命名工作区时兼容单目录 LastWorkspace）。
 func (c *Config) ActiveWorkspaceRoots() []string {
-	if ws := c.ActiveWorkspace(); ws != nil && len(ws.Roots) > 0 {
+	if ws := c.ActiveWorkspace(); ws != nil {
+		if len(ws.Roots) == 0 {
+			return nil
+		}
 		out := make([]string, len(ws.Roots))
 		copy(out, ws.Roots)
 		return out
 	}
-	if strings.TrimSpace(c.LastWorkspace) != "" {
-		return []string{filepath.Clean(c.LastWorkspace)}
+	if lw := filepath.Clean(strings.TrimSpace(c.LastWorkspace)); lw != "" && lw != "." {
+		return []string{lw}
 	}
 	return nil
 }
@@ -712,7 +715,7 @@ func (c *Config) RemoveWorkspaceRoot(dir string) bool {
 	ws.Roots = out
 	if len(out) > 0 {
 		c.LastWorkspace = out[0]
-	} else if samePathFold(filepath.Clean(c.LastWorkspace), cleaned) {
+	} else {
 		c.LastWorkspace = ""
 	}
 	return true
@@ -741,6 +744,8 @@ func (c *Config) CreateWorkspace(name string, roots []string) WorkspaceProfile {
 	c.ActiveWorkspaceID = ws.ID
 	if len(ws.Roots) > 0 {
 		c.LastWorkspace = ws.Roots[0]
+	} else {
+		c.LastWorkspace = ""
 	}
 	return ws
 }
@@ -752,6 +757,8 @@ func (c *Config) SwitchWorkspace(id string) bool {
 			c.ActiveWorkspaceID = id
 			if len(c.Workspaces[i].Roots) > 0 {
 				c.LastWorkspace = c.Workspaces[i].Roots[0]
+			} else {
+				c.LastWorkspace = ""
 			}
 			return true
 		}
@@ -794,9 +801,12 @@ func (c *Config) DeleteWorkspace(id string) bool {
 			c.ActiveWorkspaceID = out[0].ID
 			if len(out[0].Roots) > 0 {
 				c.LastWorkspace = out[0].Roots[0]
+			} else {
+				c.LastWorkspace = ""
 			}
 		} else {
 			c.ActiveWorkspaceID = ""
+			c.LastWorkspace = ""
 		}
 	}
 	return true
