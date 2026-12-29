@@ -112,6 +112,8 @@ type EditorTab struct {
 	pendingRestore          docstore.SessionTab
 	restoreScrollFrames     int
 	lastReadingPos          docstore.SessionTab
+	outlinePos              outlinePosition
+	outlineState            sidebar.OutlineState
 	readingPosSeq           uint64
 	pdfRestorePending       bool
 	lastDecFindSig          string
@@ -3132,20 +3134,15 @@ func (w *WindowController) activeSectionForTab(tab *EditorTab) (string, int) {
 	if tab == nil || tab.Editor == nil || tab != w.activeTab() || len(w.cachedHeadings) == 0 {
 		return "", -1
 	}
-	curLn := tab.Editor.CursorPos().Line
-	title := ""
-	line := -1
+	curLn := tab.outlineLine()
+	current := w.cachedHeadings[0]
 	for _, h := range w.cachedHeadings {
-		if h.Line <= curLn {
-			title = h.Title
-			line = h.Line
+		if h.Line > curLn {
+			break
 		}
+		current = h
 	}
-	if title == "" {
-		title = w.cachedHeadings[0].Title
-		line = w.cachedHeadings[0].Line
-	}
-	return title, line
+	return current.Title, current.Line
 }
 
 func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Config, tb ui.TitleBar, paneIdx int, tab *EditorTab, hasTabBar bool, paneAvailW float32) {
@@ -3469,7 +3466,7 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 			_, onShelf := cfg.FindReadingShelfItem(docPath)
 			starGold := ui.RGB(229, 169, 60)
 
-			// 计算当前光标所在的实时章节标题（用于顶栏章节面包屑胶囊）
+			// 顶栏和左侧大纲使用相同的当前章节。
 			activeSectionTitle, activeSectionLine := w.activeSectionForTab(tab)
 
 			headerBar.Children(func() {
@@ -4439,6 +4436,8 @@ func (w *WindowController) replaceTabContent(tab *EditorTab, text, fileNameOrPat
 	tab.Editor.Select(initOff, initOff)
 	tab.restoreScrollFrames = 0
 	tab.lastReadingPos = docstore.SessionTab{}
+	tab.outlinePos = outlinePosition{}
+	tab.outlineState = sidebar.OutlineState{}
 	tab.readingPosSeq = 0
 	tab.pdfRestorePending = false
 	tab.Editor.SetScrollY(0)
@@ -5338,7 +5337,7 @@ func (w *WindowController) jumpToAnchorInActiveDoc(anchor string) bool {
 	if w.Editor == nil || w.Editor.Buffer == nil {
 		return false
 	}
-	headings := outline.Extract(w.Editor.Buffer.String())
+	headings := bodyHeadings(w.Editor.Buffer, outline.Extract(w.Editor.Buffer.String()))
 	h, ok := outline.MatchAnchor(headings, anchor)
 	if !ok {
 		return false

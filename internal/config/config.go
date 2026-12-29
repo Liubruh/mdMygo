@@ -157,6 +157,7 @@ type Config struct {
 	// 模块容错特性开关
 	EnableLivePreview bool `json:"enableLivePreview"` // 启用 Typora 即时渲染引擎
 	EnableOutline     bool `json:"enableOutline"`     // 启用大纲自动解析
+	ShowOutlineLevels bool `json:"showOutlineLevels"` // 在大纲标题前显示 H1–H6 标识
 	EnableStats       bool `json:"enableStats"`       // 启用底部实时字数统计
 
 	// 应用内自动更新设置（GitHub Releases）

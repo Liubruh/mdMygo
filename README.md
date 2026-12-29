@@ -103,6 +103,7 @@ https://github.com/user-attachments/assets/REPLACE_WITH_YOUR_VIDEO_ASSET_ID
 ### 4. 多项目工作区、README 阅读架 & 开放生态
 - **多项目工作区 & 三档视图**：同一工作区挂载多个项目并配固定色标，一键切换「全部 / 文档 / README」三档视图（平铺全部子项目 README 并提取 H1 消歧），支持左右/上下分屏与多标签页。
 - **自动续读**　重新打开本地 Markdown、文本或 PDF 文件时，自动回到上次阅读的行或 PDF 页内位置，无需加入阅读架。通过标题链接、页码链接或搜索结果打开时，优先定位到指定位置。文件路径和阅读位置保存在本机配置目录的 `reading-positions.json` 中。
+- **文档大纲**　滚动正文时，大纲会高亮当前章节。点击标题跳转，点击箭头单独折叠或展开，悬停在截断的标题上可查看全文。在「显示层级」里选择展开深度或开启 H1–H6 标识。右侧两个按钮可全部展开或折叠。拖动侧栏右边缘调整宽度，松开后自动保存，双击恢复默认宽度。
 - **跨工作区阅读架与快搜**　用 `Ctrl+Alt+D` 收藏到「在读 / 参考」阅读架，用 `Ctrl+P` 跨项目快搜（支持 `@项目名` 与仅 README 过滤）。另支持 `Ctrl+Shift+F` 工作区并发全文检索、`[[WikiLink]]` 双链与反向链接。
 - **离线导出、VS Code 主题 & 跨语言插件**：`Ctrl+Shift+E` 导出自包含单文件 HTML（MathML Core + 内联 Mermaid SVG + TOC + Base64 图）、`Ctrl+Shift+D` 无头导出 PDF；支持导入 VS Code 配色与图标主题、JSON-over-stdio 跨语言社区插件（内置 Zotero 引用与 Markdown 翻译）、Hot Exit 崩溃草稿恢复及 `safeguard` 模块级故障隔离。
 
