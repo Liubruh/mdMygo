@@ -26,7 +26,7 @@ func TestBlankLineSpacingControl(t *testing.T) {
 	}, 1080, 950)
 	tester.Frame()
 	tester.Frame()
-	for _, label := range []string{"紧凑", "标准"} {
+	for _, label := range []string{"标准", "紧凑"} {
 		if err := tester.Click(label); err != nil {
 			t.Fatal(err)
 		}

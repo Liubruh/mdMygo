@@ -507,7 +507,7 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 	fullWidth := cfg.ContentMaxWidth == 0
 	sliderVal := float64(cfg.ContentMaxWidth)
 	if sliderVal < 480 {
-		sliderVal = 800
+		sliderVal = float64(config.Default().ContentMaxWidth)
 	}
 	ui.Column(c).FillWidth().Padding(10, 0).Gap(10).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.65)).Children(func() {
@@ -528,7 +528,7 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 						if fw {
 							x.ContentMaxWidth = 0
 						} else {
-							x.ContentMaxWidth = 800
+							x.ContentMaxWidth = config.Default().ContentMaxWidth
 						}
 					})
 				}
@@ -665,7 +665,7 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 	})
 
 	settingRow(c, l.T("正文行高", "Line Height"), l.T("段落行距倍率，推荐 1.60 ~ 1.75", "Paragraph line-height multiplier, 1.60 ~ 1.75 recommended"), fs, func() {
-		vals := []float32{1.45, 1.60, 1.75, 1.90, 2.10}
+		vals := []float32{1.45, 1.60, 1.70, 1.85, 2.00}
 		segs := make([]segOption, 0, len(vals))
 		for _, v := range vals {
 			lh := v

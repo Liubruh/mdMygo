@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Liubruh/mdMygo/internal/annotations"
+	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/mathfmt"
 
@@ -1301,5 +1302,161 @@ func TestAdaptiveCompactNoteMathAndTableWidth(t *testing.T) {
 	tblTester.Frame()
 	if uiState.CompactBlockHeights[0] <= 0 {
 		t.Fatalf("expected compactNoteTableBlock to record CompactBlockHeights[0] > 0, got %+v", uiState.CompactBlockHeights)
+	}
+}
+
+func TestP0TypographyHeadingRhythmAndFontStack(t *testing.T) {
+	if ProseFont != fonts.DefaultProseStack {
+		t.Fatalf("expected ProseFont to reuse fonts.DefaultProseStack, got %q vs %q", ProseFont, fonts.DefaultProseStack)
+	}
+
+	const baseSize float32 = 15
+	want := []struct {
+		level  int
+		scale  float32
+		weight int
+		lh     float32
+		topGap float32
+	}{
+		{1, 1.75, 700, 1.25, 18},
+		{2, 1.38, 700, 1.30, 14},
+		{3, 1.18, 600, 1.35, 10},
+		{4, 1.06, 600, 1.40, 8},
+		{5, 1.00, 600, 1.45, 6},
+		{6, 1.00, 600, 1.45, 6},
+	}
+
+	doc := "# H1\n\n## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n\n正文"
+	st := &editor.State{Buffer: editor.NewBuffer(doc)}
+	dec := Compute(st, Options{BaseFontSize: baseSize, CompactBlankLines: true})
+
+	stylesByLine := map[int]editor.LineStyle{}
+	for _, ls := range dec.LineStyles {
+		stylesByLine[ls.Line] = ls
+	}
+	spacersByLine := map[int]editor.Block{}
+	for _, blk := range dec.Blocks {
+		if strings.Contains(blk.Label, "标题分割线") || strings.Contains(blk.Label, "Heading Divider") {
+			t.Fatalf("unexpected heading divider block emitted: %+v", blk)
+		}
+		if blk.Above {
+			spacersByLine[blk.Line] = blk
+		}
+	}
+
+	for _, w := range want {
+		ln := (w.level - 1) * 2
+		ls, ok := stylesByLine[ln]
+		if !ok {
+			t.Fatalf("missing LineStyle for H%d (line %d)", w.level, ln)
+		}
+		if ls.Font.Size != baseSize*w.scale || ls.Font.Weight != w.weight || ls.LineHeight != w.lh {
+			t.Fatalf("H%d style mismatch: got size=%v weight=%d lh=%v, want size=%v weight=%d lh=%v",
+				w.level, ls.Font.Size, ls.Font.Weight, ls.LineHeight, baseSize*w.scale, w.weight, w.lh)
+		}
+		blk, hasSpacer := spacersByLine[ln]
+		if ln == 0 {
+			if hasSpacer {
+				t.Fatalf("first-line heading (line 0) must not emit top spacer block, got %+v", blk)
+			}
+		} else if !hasSpacer || blk.Height != w.topGap || blk.Interactive {
+			t.Fatalf("H%d top spacer mismatch: ok=%v blk=%+v wantHeight=%v", w.level, hasSpacer, blk, w.topGap)
+		}
+	}
+
+	for _, mode := range []struct {
+		name string
+		opts Options
+	}{
+		{"CompactNote", Options{BaseFontSize: baseSize, CompactNote: true}},
+		{"SubEditor", Options{BaseFontSize: baseSize, SubEditor: true}},
+		{"InlineOnly", Options{BaseFontSize: baseSize, InlineOnly: true}},
+	} {
+		modeDec := Compute(st, mode.opts)
+		for _, blk := range modeDec.Blocks {
+			if blk.Above {
+				t.Fatalf("%s must not emit heading top spacer block, got %+v", mode.name, blk)
+			}
+		}
+	}
+
+	// HTML heading without alignment falls through to headingStyle and must emit stable spacer without divider.
+	htmlDoc := "前一段\n\n<h2>HTML 二级标题</h2>\n\n后一段"
+	htmlSt := &editor.State{Buffer: editor.NewBuffer(htmlDoc)}
+	htmlDec := Compute(htmlSt, Options{BaseFontSize: baseSize, CompactBlankLines: true})
+	var htmlHasSpacer bool
+	for _, blk := range htmlDec.Blocks {
+		if strings.Contains(blk.Label, "标题分割线") || strings.Contains(blk.Label, "Heading Divider") {
+			t.Fatalf("HTML heading must not emit divider block: %+v", blk)
+		}
+		if blk.Line == 2 && blk.Above && blk.Height == 14 {
+			htmlHasSpacer = true
+		}
+	}
+	if !htmlHasSpacer {
+		t.Fatalf("expected HTML H2 on line 2 to emit Above spacer of 14px, blocks=%+v", htmlDec.Blocks)
+	}
+
+	// Aligned heading inside a SubEditor must keep compact 4px top padding (no extra heading topGap).
+	alignedDoc := "<div align=\"center\">\n# Centered H1\n</div>"
+	alignedSt := &editor.State{Buffer: editor.NewBuffer(alignedDoc)}
+	alignedSubDec := Compute(alignedSt, Options{BaseFontSize: baseSize, SubEditor: true})
+	var sawAlignedSub bool
+	for _, blk := range alignedSubDec.Blocks {
+		if blk.Line == 1 && strings.HasPrefix(blk.Label, "H1:") {
+			sawAlignedSub = true
+			fontSize, _, lh, _ := headingMetrics(1, baseSize)
+			wantEst := fontSize*lh + 4 + 6
+			if blk.Height != wantEst {
+				t.Fatalf("expected SubEditor aligned H1 Height=%.2f (4px topPad), got %.2f", wantEst, blk.Height)
+			}
+		}
+	}
+	if !sawAlignedSub {
+		t.Fatalf("expected aligned H1 block in SubEditor, blocks=%+v", alignedSubDec.Blocks)
+	}
+
+	// Real geometry check: gapAbove > gapBelow and caret moving into heading does not shift heading Y.
+	const proseDoc = "前一段\n\n## 二级标题\n\n后一段"
+	geoSt := &editor.State{
+		Buffer:     editor.NewBuffer(proseDoc),
+		Font:       ui.Font{Family: ProseFont, Size: baseSize},
+		LineHeight: 1.70,
+		SoftWrap:   true,
+	}
+	applyDec := func() {
+		d := Compute(geoSt, Options{BaseFontSize: baseSize, CompactBlankLines: true})
+		geoSt.SetReplacements(d.Replacements)
+		geoSt.SetBlocks(d.Blocks)
+		geoSt.SetLineStyles(d.LineStyles)
+	}
+	tester := ui.NewTester(func(c *ui.Context) { editor.View(c, geoSt).Fill() }, 800, 480)
+	off := func(ln int) int { return geoSt.Buffer.Offset(editor.Pos{Line: ln}) }
+
+	geoSt.Select(off(0), off(0))
+	applyDec()
+	tester.Frame()
+	tester.Frame()
+
+	prevR, ok0 := geoSt.Rect(off(0))
+	headR, ok2 := geoSt.Rect(off(2))
+	nextR, ok4 := geoSt.Rect(off(4))
+	if !ok0 || !ok2 || !ok4 {
+		t.Fatalf("expected valid rects for prose/heading/prose: ok0=%v ok2=%v ok4=%v", ok0, ok2, ok4)
+	}
+	gapAbove := headR.Y - (prevR.Y + prevR.H)
+	gapBelow := nextR.Y - (headR.Y + headR.H)
+	if gapAbove <= gapBelow {
+		t.Fatalf("expected heading proximity (gapAbove > gapBelow), got gapAbove=%.2f gapBelow=%.2f (prev=%+v head=%+v next=%+v)",
+			gapAbove, gapBelow, prevR, headR, nextR)
+	}
+
+	geoSt.Select(off(2)+3, off(2)+3)
+	applyDec()
+	tester.Frame()
+	tester.Frame()
+	headRAfter, ok2After := geoSt.Rect(off(2))
+	if !ok2After || headRAfter.Y != headR.Y {
+		t.Fatalf("moving caret into heading must not shift Y: before=%+v after=%+v (ok=%v)", headR, headRAfter, ok2After)
 	}
 }

@@ -15,17 +15,18 @@ func TestDiscoverSystemFonts(t *testing.T) {
 }
 
 func TestBuildFontStackAndResolveFontChain(t *testing.T) {
-	// 1. 首选 + 回退列表 + 兜底栈拼接与大小写不敏感去重
+	// 1. 首选 + 回退列表 + 兜底栈拼接与大小写不敏感去重，且西文字体位于中文字体之前
 	stack := BuildFontStack(`"NonExistentFont", Consolas`, []string{"consolas", "Segoe UI"}, DefaultProseStack)
-	want := "NonExistentFont, Consolas, Segoe UI, Microsoft YaHei, PingFang SC, sans-serif"
+	want := "NonExistentFont, Consolas, Segoe UI, Inter, Segoe UI Variable Text, SF Pro Text, PingFang SC, Microsoft YaHei UI, Microsoft YaHei, sans-serif"
 	if stack != want {
 		t.Fatalf("BuildFontStack mismatch:\n got: %q\nwant: %q", stack, want)
 	}
 
-	// 2. 空首选时回退至自定义列表与默认兜底栈
+	// 2. 空首选时回退至自定义列表与默认兜底栈（西文优先于中文）
 	emptyPrimaryStack := BuildFontStack("", []string{"Arial"}, DefaultProseStack)
-	if emptyPrimaryStack != "Arial, Microsoft YaHei, PingFang SC, Segoe UI, sans-serif" {
-		t.Fatalf("unexpected stack with empty primary: %q", emptyPrimaryStack)
+	wantEmpty := "Arial, " + DefaultProseStack
+	if emptyPrimaryStack != wantEmpty {
+		t.Fatalf("unexpected stack with empty primary:\n got: %q\nwant: %q", emptyPrimaryStack, wantEmpty)
 	}
 
 	// 3. 首选字体与第一回退均未安装时，ResolveFontChain 自动顺延并标记首个命中的字体

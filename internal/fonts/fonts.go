@@ -14,8 +14,8 @@ import (
 	"golang.org/x/image/font/sfnt"
 )
 
-// DefaultProseStack 是跨平台正文/UI 兜底无衬线字体栈。
-const DefaultProseStack = "Microsoft YaHei, PingFang SC, Segoe UI, sans-serif"
+// DefaultProseStack 是跨平台西文前置的无衬线正文/UI 兜底字体栈。
+const DefaultProseStack = "Inter, Segoe UI Variable Text, Segoe UI, SF Pro Text, PingFang SC, Microsoft YaHei UI, Microsoft YaHei, sans-serif"
 
 // FontInfo 描述本机或已热注册的一个可用字体族。
 type FontInfo struct {

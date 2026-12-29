@@ -2746,7 +2746,7 @@ func (w *WindowController) paletteItems() []palette.Item {
 					Items: func() []palette.Item {
 						cur := w.currentConfig().LineHeight
 						var out []palette.Item
-						for _, v := range []float32{1.45, 1.60, 1.75, 1.90, 2.10} {
+						for _, v := range []float32{1.45, 1.60, 1.70, 1.85, 2.00} {
 							lh := v
 							tag := ""
 							if math.Abs(float64(cur-lh)) < 0.04 {

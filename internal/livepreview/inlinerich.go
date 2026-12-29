@@ -20,6 +20,7 @@ type inlineRichOpts struct {
 	CodeBg                ui.Color
 	AccentColor           ui.Color
 	BoldBase              bool
+	BaseWeight            int
 	Align                 ui.Align
 	LineHeight            float32
 	FixedLineHeight       float32     // 以 DIP 为单位的固定行高（用于与子编辑器对齐）
@@ -580,7 +581,12 @@ func buildInlineRichSpans(src string, opts inlineRichOpts) ([]ui.Span, string) {
 			firstURL = seg.url
 		}
 		w := 0
-		if opts.BoldBase || seg.bold {
+		if opts.BaseWeight > 0 {
+			w = opts.BaseWeight
+		} else if opts.BoldBase {
+			w = 700
+		}
+		if seg.bold {
 			w = 700
 		}
 		exact := !seg.nonExact

@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Liubruh/mdMygo/internal/annotations"
+	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/mathfmt"
@@ -32,8 +33,8 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// ProseFont 是 Typora 风格的中文/英文无衬线正文排版字体栈。
-const ProseFont = "Microsoft YaHei, PingFang SC, Segoe UI, sans-serif"
+// ProseFont 复用 fonts.DefaultProseStack 作为西文前置的默认正文排版字体栈。
+const ProseFont = fonts.DefaultProseStack
 
 // MonoFont 是代码块使用的等宽字体栈。
 const MonoFont = "Cascadia Code, JetBrains Mono, Consolas, monospace"
@@ -787,12 +788,14 @@ func Compute(st *editor.State, opts Options) Decorations {
 							End:   endOff,
 						})
 						lineFinds := findMatchesInRange(startOff, endOff, start+hOpenE)
-						out.Blocks = append(out.Blocks, alignedHeadingBlock(st, i, lvl, hInner, resolvedAlign, fontFamily, baseSize, opts.ThemeSpec, opts.OnOpenLink, lineFinds))
+						out.Blocks = append(out.Blocks, alignedHeadingBlock(st, i, lvl, hInner, resolvedAlign, fontFamily, baseSize, opts.ThemeSpec, opts.OnOpenLink, lineFinds, opts.SubEditor))
 						continue
 					}
 					out.LineStyles = append(out.LineStyles, headingStyle(i, lvl, baseSize, fontFamily))
-					if lvl <= 2 && !caretTouchesRange(sels, start+hOpenS, start+hOpenE) {
-						out.Blocks = append(out.Blocks, headingUnderlineBlock(i, opts.ThemeSpec))
+					if !opts.SubEditor && i > 0 {
+						if _, _, _, topGap := headingMetrics(lvl, baseSize); topGap > 0 {
+							out.Blocks = append(out.Blocks, headingTopSpacerBlock(i, topGap))
+						}
 					}
 					if !caretTouchesRange(sels, start+hOpenS, start+hOpenE) {
 						out.Replacements = append(out.Replacements, editor.Replacement{Start: start + hOpenS, End: start + hOpenE})
@@ -815,7 +818,7 @@ func Compute(st *editor.State, opts Options) Decorations {
 							End:   endOff,
 						})
 						lineFinds := findMatchesInRange(startOff, endOff, start+m[1])
-						out.Blocks = append(out.Blocks, alignedHeadingBlock(st, i, level, titleText, activeAlign, fontFamily, baseSize, opts.ThemeSpec, opts.OnOpenLink, lineFinds))
+						out.Blocks = append(out.Blocks, alignedHeadingBlock(st, i, level, titleText, activeAlign, fontFamily, baseSize, opts.ThemeSpec, opts.OnOpenLink, lineFinds, opts.SubEditor))
 						continue
 					}
 				}
@@ -828,8 +831,10 @@ func Compute(st *editor.State, opts Options) Decorations {
 					out.LineStyles = append(out.LineStyles, noteHeadingStyle(i, level, baseSize, fontFamily))
 				} else {
 					out.LineStyles = append(out.LineStyles, headingStyle(i, level, baseSize, fontFamily))
-					if level <= 2 && !caretTouchesRange(sels, start, start+m[1]) {
-						out.Blocks = append(out.Blocks, headingUnderlineBlock(i, opts.ThemeSpec))
+					if !opts.SubEditor && i > 0 {
+						if _, _, _, topGap := headingMetrics(level, baseSize); topGap > 0 {
+							out.Blocks = append(out.Blocks, headingTopSpacerBlock(i, topGap))
+						}
 					}
 				}
 			}
@@ -1143,8 +1148,7 @@ func Compute(st *editor.State, opts Options) Decorations {
 					}
 					t := c.Theme()
 					e.Children(func() {
-						ui.Column(c).FillWidth().Padding(18, 0, 0, 0).Gap(8).Children(func() {
-							ui.Box(c).FillWidth().Height(1).Background(t.Border.Alpha(0.45)).Shrink(0)
+						ui.Column(c).FillWidth().Padding(22, 0, 0, 0).Children(func() {
 							ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Children(func() {
 								btn := ui.Row(c.Key("doc-end-stats")).Role(ui.RoleButton).KeepFocus().Shrink(0).
 									Label(i18n.T("点击查看详细字数与段落统计", "Click for detailed word and paragraph stats")).
@@ -1502,20 +1506,33 @@ func activeCaretLines(st *editor.State) map[int]bool {
 	return carets
 }
 
-func headingStyle(line, level int, baseSize float32, fontFamily string) editor.LineStyle {
-	scales := [...]float32{1.0, 1.82, 1.42, 1.20, 1.08, 1.02, 1.0}
-	scale := float32(1.0)
-	if level >= 1 && level < len(scales) {
-		scale = scales[level]
+func headingMetrics(level int, baseSize float32) (fontSize float32, weight int, lineHeight float32, topGap float32) {
+	switch level {
+	case 1:
+		return baseSize * 1.75, 700, 1.25, 18
+	case 2:
+		return baseSize * 1.38, 700, 1.30, 14
+	case 3:
+		return baseSize * 1.18, 600, 1.35, 10
+	case 4:
+		return baseSize * 1.06, 600, 1.40, 8
+	case 5, 6:
+		return baseSize * 1.00, 600, 1.45, 6
+	default:
+		return baseSize, 600, 1.45, 0
 	}
+}
+
+func headingStyle(line, level int, baseSize float32, fontFamily string) editor.LineStyle {
+	fontSize, weight, lineHeight, _ := headingMetrics(level, baseSize)
 	return editor.LineStyle{
 		Line: line,
 		Font: ui.Font{
 			Family: fontFamily,
-			Size:   baseSize * scale,
-			Weight: 700,
+			Size:   fontSize,
+			Weight: weight,
 		},
-		LineHeight: 1.45,
+		LineHeight: lineHeight,
 	}
 }
 
@@ -1543,20 +1560,13 @@ func noteHeadingStyle(line, level int, baseSize float32, fontFamily string) edit
 	}
 }
 
-func headingUnderlineBlock(line int, spec themes.Spec) editor.Block {
+func headingTopSpacerBlock(line int, height float32) editor.Block {
 	return editor.Block{
 		Line:   line,
-		Height: 6,
-		Label:  i18n.T("标题分割线", "Heading Divider"),
+		Above:  true,
+		Height: height,
 		Content: func(c *ui.Context, e ui.Element, _ editor.Block) {
-			t := c.Theme()
-			borderCol := spec.HeadingBorder
-			if borderCol.A == 0 {
-				borderCol = t.Border.Alpha(0.75)
-			}
-			e.Padding(2, 0, 3, 0).Children(func() {
-				ui.Box(c).FillWidth().Height(1).Background(borderCol)
-			})
+			e.Height(height)
 		},
 	}
 }
