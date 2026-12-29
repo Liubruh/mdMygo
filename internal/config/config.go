@@ -387,7 +387,15 @@ func (c *Config) Normalize() {
 	case "yellow", "green", "blue", "pink", "purple":
 		c.AnnotationColor = strings.ToLower(strings.TrimSpace(c.AnnotationColor))
 	default:
-		c.AnnotationColor = "yellow"
+		raw := strings.TrimPrefix(strings.TrimSpace(c.AnnotationColor), "#")
+		if len(raw) == 3 {
+			raw = strings.Repeat(raw[:1], 2) + strings.Repeat(raw[1:2], 2) + strings.Repeat(raw[2:], 2)
+		}
+		if len(raw) == 6 && strings.Trim(raw, "0123456789abcdefABCDEF") == "" {
+			c.AnnotationColor = "#" + strings.ToUpper(raw)
+		} else {
+			c.AnnotationColor = "yellow"
+		}
 	}
 	if c.PDFToolbarScale <= 0 {
 		c.PDFToolbarScale = 1.0

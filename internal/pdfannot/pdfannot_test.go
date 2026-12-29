@@ -271,3 +271,31 @@ func TestPDFAnnotationsMoveCopyAndPageEditsPersistence(t *testing.T) {
 		t.Fatalf("expected legacy PDF fallback, got err=%v state=%+v", err, loadedLegacy)
 	}
 }
+
+func TestCustomHexColorAndExportLabel(t *testing.T) {
+	if got := NormalizeColor(" #12abef "); got != "#12ABEF" {
+		t.Fatalf("expected #12ABEF, got %q", got)
+	}
+	r, g, b := ColorRGB("#12abef")
+	if r != 0x12 || g != 0xAB || b != 0xEF {
+		t.Fatalf("unexpected ColorRGB: (%d,%d,%d)", r, g, b)
+	}
+	if got := colorLabel("#12abef"); got != "#12ABEF" {
+		t.Fatalf("expected custom hex export label, got %q", got)
+	}
+	if got := NormalizeColor("bogus"); got != ColorYellow {
+		t.Fatalf("expected fallback yellow, got %q", got)
+	}
+	dir := t.TempDir()
+	pdfPath := filepath.Join(dir, "custom.pdf")
+	if err := os.WriteFile(pdfPath, []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(pdfPath, DocumentState{Items: []Annotation{{ID: "c1", PageUID: "pg-0", Type: AnnHighlight, Color: "#12abef", Quote: "hi"}}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(pdfPath)
+	if err != nil || len(loaded.Items) != 1 || loaded.Items[0].Color != "#12ABEF" {
+		t.Fatalf("expected custom hex PDF color round-trip, err=%v loaded=%+v", err, loaded)
+	}
+}

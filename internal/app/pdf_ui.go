@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Liubruh/mdMygo/internal/annotbar"
+	"github.com/Liubruh/mdMygo/internal/colorpicker"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
@@ -782,7 +784,7 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 							} else if cardHovered {
 								card.Background(hoverBg)
 							}
-							if editing && !w.pdfNoteNeedFocus && card.PressedOutside() {
+							if editing && !w.pdfNoteNeedFocus && !(w.pdfColorPicker.Open && w.pdfColorPopID == it.ID) && card.PressedOutside() {
 								w.commitPDFNoteEdit(tab)
 								editing = false
 								for _, cur := range ts.Annot.Items {
@@ -803,19 +805,50 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 								ui.Column(c).Grow(1).MinWidth(0).Padding(11, 13, 5, 12).Gap(5).Children(func() {
 									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Height(24).Children(func() {
 										dotBtn := ui.Button(c.Key("pdf-dot-"+it.ID), "").KeepFocus().
-											Label(i18n.T("切换批注颜色", "Cycle Annotation Color")).Tooltip(i18n.T("点击切换高亮颜色", "Click to cycle color")).
+											Label(i18n.T("切换批注颜色", "Change Annotation Color")).Tooltip(i18n.T("点击切换高亮颜色", "Click to change color")).
 											Size(20, 20).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
 											Border(0, ui.Transparent).Background(ui.Transparent)
-										dotBtn.Children(func() { ui.Box(c).Size(8.5, 8.5).Radius(999).Background(accent) })
-										if dotBtn.Clicked() {
-											nextColor := pdfannot.AllColors[0]
-											for idx, cn := range pdfannot.AllColors {
-												if cn == pdfannot.NormalizeColor(it.Color) {
-													nextColor = pdfannot.AllColors[(idx+1)%len(pdfannot.AllColors)]
-													break
-												}
+										dotBtn.Children(func() {
+											sz := float32(8.5)
+											if dotBtn.Hovered() {
+												sz = 10.5
 											}
-											ts.SetAnnotationColor(it.ID, nextColor)
+											ui.Box(c).Size(sz, sz).Radius(999).Background(accent)
+										})
+										if dotBtn.Clicked() {
+											if w.pdfColorPicker.Open && w.pdfColorPopID == it.ID {
+												w.pdfColorPicker.Reset()
+												w.pdfColorPopID = ""
+											} else {
+												w.pdfColorPopID = it.ID
+												w.pdfColorPicker.Open = true
+												w.pdfColorPicker.SyncColor(accent)
+											}
+										}
+										if w.pdfColorPicker.Open && w.pdfColorPopID == it.ID {
+											annID := it.ID
+											normCol := pdfannot.NormalizeColor(it.Color)
+											colorpicker.RenderPopover(c, dotBtn, &w.pdfColorPicker, colorpicker.Options{
+												Key:           "pdf-cp-" + annID,
+												Title:         i18n.T("批注颜色", "Highlight Color"),
+												CurrentValue:  normCol,
+												CurrentColor:  accent,
+												Swatches:      annotbar.PresetSwatches(),
+												CloseOnSwatch: true,
+												GlassEffect:   cfg.GlassEffect,
+												DarkSurface:   t.Dark,
+												OnCommit: func(val string, _ ui.Color, hex string) {
+													next := val
+													if next == "" {
+														next = hex
+													}
+													ts.SetAnnotationColor(annID, next)
+													if annotbar.IsPresetColor(next) {
+														w.pdfColorPicker.Reset()
+														w.pdfColorPopID = ""
+													}
+												},
+											})
 										}
 
 										typeLabel := pdfAnnTypeName(it)

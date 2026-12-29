@@ -1402,6 +1402,32 @@ func TestMarkdownAnnotationStylesAndPopoverSwitching(t *testing.T) {
 	if tab.Notes[0].Style != annotations.StyleUnderline {
 		t.Fatalf("expected drawer style switch to underline, got %q", tab.Notes[0].Style)
 	}
+
+	// 验证原位批注浮层中点击自定义取色触发器打开 DiceUI 面板且不误关下方批注浮层
+	ctrl.AnnotationColorPopOpen = false
+	ctrl.AnnotationColorPopID = ""
+	ctrl.AnnotationPanelOpen = false
+	ctrl.OpenMarkdownNotePopover(tab, tab.Notes[0].ID)
+	tester.Frame()
+	tester.Frame()
+	if err := tester.Click("自定义批注颜色"); err != nil {
+		t.Fatalf("clicking custom color trigger in popover failed: %v", err)
+	}
+	tester.Frame()
+	if !ctrl.mdNotePopColorPicker.Open || ctrl.mdNotePopAnnID == "" {
+		t.Fatalf("expected custom color picker open without dismissing note popover, cpOpen=%v popID=%q", ctrl.mdNotePopColorPicker.Open, ctrl.mdNotePopAnnID)
+	}
+	area, ok := tester.Access("颜色选择区域")
+	if !ok || area.Bounds.W <= 0 || area.Bounds.H <= 0 {
+		t.Fatalf("expected spectrum area visible inside popover, ok=%v info=%+v", ok, area)
+	}
+	tester.Press(area.Bounds.X+area.Bounds.W*0.3, area.Bounds.Y+area.Bounds.H*0.2)
+	tester.Move(area.Bounds.X+area.Bounds.W*0.8, area.Bounds.Y+area.Bounds.H*0.25)
+	tester.Release(area.Bounds.X+area.Bounds.W*0.8, area.Bounds.Y+area.Bounds.H*0.25)
+	tester.Frame()
+	if ctrl.mdNotePopAnnID == "" || !strings.HasPrefix(tab.Notes[0].Color, "#") {
+		t.Fatalf("expected note popover kept open and custom hex color saved, popID=%q color=%q", ctrl.mdNotePopAnnID, tab.Notes[0].Color)
+	}
 }
 
 func TestTallNoteInPlaceEditPreservesScrollPosition(t *testing.T) {

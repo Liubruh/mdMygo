@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -111,7 +112,7 @@ type Annotation struct {
 // PageEditOp 描述单页逻辑编排（原页映射、旋转角度或插入的空白/横线/点阵笔记页）。
 type PageEditOp struct {
 	PageUID    string `json:"pageUid"`
-	SourcePage int    `json:"sourcePage"` // 0-based 原 PDF 页码；-1 表示插入的笔记页
+	SourcePage int    `json:"sourcePage"`        // 0-based 原 PDF 页码；-1 表示插入的笔记页
 	PaperBg    string `json:"paperBg,omitempty"` // blank | lined | grid
 	Rotation   int    `json:"rotation"`          // 0 | 90 | 180 | 270
 }
@@ -137,14 +138,51 @@ func NewID(prefix string) string {
 	return prefix + "-" + hex.EncodeToString(b[:])
 }
 
-// NormalizeColor 规范化批注色名，非法值回退为经典黄色。
+// NormalizeColor 规范化批注色名，支持 5 种预设色名或 #RGB/#RRGGBB 自定义十六进制色，非法值回退为经典黄色。
 func NormalizeColor(c string) string {
-	switch strings.ToLower(strings.TrimSpace(c)) {
+	trimmed := strings.ToLower(strings.TrimSpace(c))
+	switch trimmed {
 	case ColorYellow, ColorGreen, ColorBlue, ColorPink, ColorPurple:
-		return strings.ToLower(strings.TrimSpace(c))
-	default:
-		return ColorYellow
+		return trimmed
 	}
+	if hex, ok := normalizeHexColor(trimmed); ok {
+		return hex
+	}
+	return ColorYellow
+}
+
+// ColorRGB returns the 8-bit sRGB channels for a preset name or custom #RRGGBB annotation color.
+func ColorRGB(c string) (r, g, b uint8) {
+	norm := NormalizeColor(c)
+	if strings.HasPrefix(norm, "#") && len(norm) == 7 {
+		rv, _ := strconv.ParseUint(norm[1:3], 16, 8)
+		gv, _ := strconv.ParseUint(norm[3:5], 16, 8)
+		bv, _ := strconv.ParseUint(norm[5:7], 16, 8)
+		return uint8(rv), uint8(gv), uint8(bv)
+	}
+	switch norm {
+	case ColorGreen:
+		return 78, 173, 117
+	case ColorBlue:
+		return 91, 141, 239
+	case ColorPink:
+		return 223, 107, 147
+	case ColorPurple:
+		return 155, 123, 234
+	default:
+		return 229, 169, 60
+	}
+}
+
+func normalizeHexColor(s string) (string, bool) {
+	hex := strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if len(hex) == 3 {
+		hex = strings.Repeat(hex[:1], 2) + strings.Repeat(hex[1:2], 2) + strings.Repeat(hex[2:], 2)
+	}
+	if len(hex) != 6 || strings.Trim(hex, "0123456789abcdefABCDEF") != "" {
+		return "", false
+	}
+	return "#" + strings.ToUpper(hex), true
 }
 
 // NormalizeStyle 规范化文本标记样式。

@@ -1074,7 +1074,9 @@ func (ts *TabState) HandleShortcuts(c *ui.Context, blockPlainKeys bool) bool {
 	}
 	if c.Shortcut(0, ui.KeyEscape) {
 		ts.PendingSel = nil
-		ts.EditPopAnn = ""
+		ts.CloseEditPopover()
+		ts.SubToolbarColorPicker.Reset()
+		ts.subToolbarColorTarget = ""
 		ts.resetDragState()
 		ts.Tool = ToolSelect
 		return true
@@ -1096,9 +1098,13 @@ func (ts *TabState) HandleShortcuts(c *ui.Context, blockPlainKeys bool) bool {
 	for _, kt := range keyTools {
 		if c.Shortcut(0, kt.key) {
 			ts.resetDragState()
+			if ts.Tool != kt.tool {
+				ts.SubToolbarColorPicker.Reset()
+				ts.subToolbarColorTarget = ""
+			}
 			ts.Tool = kt.tool
 			ts.PendingSel = nil
-			ts.EditPopAnn = ""
+			ts.CloseEditPopover()
 			return true
 		}
 	}

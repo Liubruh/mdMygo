@@ -16,6 +16,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/ai"
 	"github.com/Liubruh/mdMygo/internal/annotations"
 	"github.com/Liubruh/mdMygo/internal/annotstore"
+	"github.com/Liubruh/mdMygo/internal/colorpicker"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/docstore"
 	"github.com/Liubruh/mdMygo/internal/fonts"
@@ -202,6 +203,13 @@ type WindowController struct {
 	AnnotationColorPopOpen  bool      // 色点微浮层开关
 	SelBarCopiedUntil       time.Time // 划选悬浮条「复制摘录」绿色 ✓ 提示截止时间
 	textColorPicker         textColorPicker
+	annColorPicker          colorpicker.State
+	annColorPickerSel       editor.Selection
+	annColorPickerTabID     uint64
+	mdNotePopColorPicker    colorpicker.State
+	mdDrawerColorPicker     colorpicker.State
+	pdfColorPopID           string
+	pdfColorPicker          colorpicker.State
 	annDrawerDragActive     bool    // 正在拖拽右侧批注抽屉左边界调宽
 	annDrawerDragStartW     float32 // 拖拽起始抽屉宽度
 	annDrawerDragAccum      float32 // 本次拖拽累计水平位移（窗口坐标）

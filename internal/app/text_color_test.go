@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Liubruh/mdMygo/internal/config"
+	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -120,5 +121,47 @@ func TestSelectionTextColorGuards(t *testing.T) {
 	view.Frame()
 	if _, ok := view.Access("字体颜色"); ok {
 		t.Fatal("read-only selection offered a document edit")
+	}
+}
+
+func TestSelectionTextColorFormatSwitchAndApply(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	ctrl, _, _ := newTestController(t)
+	tab := ctrl.activeTab()
+	const src = "Alpha target beta"
+	ctrl.replaceTabContent(tab, src, "sample.md")
+	start := strings.Index(src, "target")
+	tab.Editor.Select(start, start+len("target"))
+	view := ui.NewTester(ctrl.View, 1000, 680)
+	frame := func() { view.Frame(); view.Frame() }
+	frame()
+	if err := view.Click("字体颜色"); err != nil {
+		t.Fatal(err)
+	}
+	frame()
+	if err := view.Click("切换颜色格式"); err != nil {
+		t.Fatal(err)
+	}
+	frame()
+	if ctrl.textColorPicker.state.Format != "RGB" {
+		t.Fatalf("expected format RGB after toggle, got %q", ctrl.textColorPicker.state.Format)
+	}
+	area, ok := view.Access("颜色选择区域")
+	if !ok || area.Bounds.W <= 0 || area.Bounds.H <= 0 {
+		t.Fatalf("expected spectrum area visible, ok=%v info=%+v", ok, area)
+	}
+	view.Press(area.Bounds.X+area.Bounds.W*0.3, area.Bounds.Y+area.Bounds.H*0.3)
+	view.Move(area.Bounds.X+area.Bounds.W*0.8, area.Bounds.Y+area.Bounds.H*0.2)
+	view.Release(area.Bounds.X+area.Bounds.W*0.8, area.Bounds.Y+area.Bounds.H*0.2)
+	frame()
+	if err := view.Click("应用"); err != nil {
+		t.Fatal(err)
+	}
+	frame()
+	if !strings.Contains(tab.Editor.Buffer.String(), `<span style="color:#`) {
+		t.Fatalf("expected custom dragged color applied, got %q", tab.Editor.Buffer.String())
 	}
 }

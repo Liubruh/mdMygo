@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Liubruh/mdMygo/internal/annotbar"
+	"github.com/Liubruh/mdMygo/internal/colorpicker"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
@@ -25,35 +26,29 @@ var inkPaletteHex = []string{
 	"#E5A93C",
 }
 
-// HighlightAccentColor 返回 5 色批注体系的柔雅纸感强调色。
+// HighlightAccentColor 返回 5 色批注体系的柔雅纸感强调色或自定义 #RRGGBB 色。
 func HighlightAccentColor(colorName string) ui.Color {
-	switch pdfannot.NormalizeColor(colorName) {
-	case pdfannot.ColorGreen:
-		return ui.Hex("#4EAD75")
-	case pdfannot.ColorBlue:
-		return ui.Hex("#5B8DEF")
-	case pdfannot.ColorPink:
-		return ui.Hex("#DF6B93")
-	case pdfannot.ColorPurple:
-		return ui.Hex("#9B7BEA")
-	default:
-		return ui.Hex("#E5A93C")
-	}
+	return annotbar.AccentColor(colorName)
 }
 
 func highlightFillColor(colorName string, darkPaper bool, active bool) ui.Color {
 	var base ui.Color
-	switch pdfannot.NormalizeColor(colorName) {
-	case pdfannot.ColorGreen:
-		base = ui.Hex("#4ADE80")
-	case pdfannot.ColorBlue:
-		base = ui.Hex("#60A5FA")
-	case pdfannot.ColorPink:
-		base = ui.Hex("#F472B6")
-	case pdfannot.ColorPurple:
-		base = ui.Hex("#C084FC")
-	default:
-		base = ui.Hex("#FACC15")
+	norm := pdfannot.NormalizeColor(colorName)
+	if strings.HasPrefix(norm, "#") {
+		base = ui.Hex(norm)
+	} else {
+		switch norm {
+		case pdfannot.ColorGreen:
+			base = ui.Hex("#4ADE80")
+		case pdfannot.ColorBlue:
+			base = ui.Hex("#60A5FA")
+		case pdfannot.ColorPink:
+			base = ui.Hex("#F472B6")
+		case pdfannot.ColorPurple:
+			base = ui.Hex("#C084FC")
+		default:
+			base = ui.Hex("#FACC15")
+		}
 	}
 	alpha := float32(0.28)
 	if darkPaper {
@@ -149,6 +144,10 @@ func (ts *TabState) renderFloatingToolbar(c *ui.Context, fs float32, glassOn boo
 							ts.CommitFreeText()
 							ts.CloseEditPopover()
 							ts.resetDragState()
+							if ts.Tool != it.tool {
+								ts.SubToolbarColorPicker.Reset()
+								ts.subToolbarColorTarget = ""
+							}
 							ts.Tool = it.tool
 							ts.PendingSel = nil
 						}
@@ -287,13 +286,74 @@ func (ts *TabState) renderFloatingToolbar(c *ui.Context, fs float32, glassOn boo
 
 			// 上下文次级属性条（仅创建/编辑类工具激活时显示）
 			if ts.Tool == ToolPen || ts.Tool == ToolMarkup || ts.Tool == ToolArea || ts.Tool == ToolPin || ts.Tool == ToolShape || ts.Tool == ToolText || ts.Tool == ToolEraser {
-				ts.renderSubToolbar(c, fs, pal)
+				ts.renderSubToolbar(c, fs, pal, glassOn)
 			}
 		})
 	})
 }
 
-func (ts *TabState) renderSubToolbar(c *ui.Context, fs float32, pal toolbarPalette) {
+func inkPaletteSwatches() []colorpicker.Swatch {
+	out := make([]colorpicker.Swatch, 0, len(inkPaletteHex))
+	for _, hx := range inkPaletteHex {
+		out = append(out, colorpicker.Swatch{Value: hx, Color: ui.Hex(hx), Label: hx})
+	}
+	return out
+}
+
+func containsHex(list []string, target string) bool {
+	for _, hx := range list {
+		if strings.EqualFold(hx, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (ts *TabState) renderSubToolbarColorPicker(
+	c *ui.Context, targetKey, curValue string, curColor ui.Color, isPreset bool,
+	swatches []colorpicker.Swatch, title string, pal toolbarPalette, glassOn bool, onSelect func(string),
+) {
+	trig := colorpicker.RenderTrigger(c, "pdf-sub-cp-trig-"+targetKey, colorpicker.TriggerOptions{
+		Active:    !isPreset,
+		Color:     curColor,
+		Label:     i18n.T("自定义颜色", "Custom Color"),
+		Size:      19,
+		DotSize:   12,
+		RingColor: pal.fg,
+		HoverBg:   pal.hoverBg,
+		OnClick: func() {
+			if ts.SubToolbarColorPicker.Open && ts.subToolbarColorTarget == targetKey {
+				ts.SubToolbarColorPicker.Reset()
+				ts.subToolbarColorTarget = ""
+				return
+			}
+			ts.subToolbarColorTarget = targetKey
+			ts.SubToolbarColorPicker.Open = true
+			ts.SubToolbarColorPicker.SyncColor(curColor)
+		},
+	})
+	if ts.SubToolbarColorPicker.Open && ts.subToolbarColorTarget == targetKey {
+		colorpicker.RenderPopover(c, trig, &ts.SubToolbarColorPicker, colorpicker.Options{
+			Key:           "pdf-sub-cp-" + targetKey,
+			Title:         title,
+			CurrentValue:  curValue,
+			CurrentColor:  curColor,
+			Swatches:      swatches,
+			CloseOnSwatch: true,
+			GlassEffect:   glassOn,
+			DarkSurface:   pal.darkSurface,
+			OnCommit: func(val string, _ ui.Color, hex string) {
+				next := val
+				if next == "" {
+					next = hex
+				}
+				onSelect(next)
+			},
+		})
+	}
+}
+
+func (ts *TabState) renderSubToolbar(c *ui.Context, fs float32, pal toolbarPalette, glassOn bool) {
 	t := c.Theme()
 	ui.Row(c.Key("pdf-sub-toolbar")).Height(30).Padding(0, 9).Gap(6).AlignItems(ui.Center).
 		Radius(8).Background(pal.bg).Border(1, pal.line).Shadow(0, 4, 14, 0, pal.shadow).Children(func() {
@@ -335,9 +395,13 @@ func (ts *TabState) renderSubToolbar(c *ui.Context, fs float32, pal toolbarPalet
 					}
 				})
 				if sw.Clicked() {
+					ts.SubToolbarColorPicker.Reset()
 					ts.InkColor = hx
 				}
 			}
+			ts.renderSubToolbarColorPicker(c, "pen", ts.InkColor, ui.Hex(ts.InkColor), containsHex(inkPaletteHex, ts.InkColor), inkPaletteSwatches(), i18n.T("画笔颜色", "Ink Color"), pal, glassOn, func(v string) {
+				ts.InkColor = v
+			})
 			ui.Box(c).Width(1).Height(14).Background(pal.line)
 			for _, w := range []float32{2, 3.5, 6, 10} {
 				ww := w
@@ -395,12 +459,20 @@ func (ts *TabState) renderSubToolbar(c *ui.Context, fs float32, pal toolbarPalet
 					}
 				})
 				if sw.Clicked() {
+					ts.SubToolbarColorPicker.Reset()
 					ts.MarkupColor = colName
 					if ts.OnMarkupColorChange != nil {
 						ts.OnMarkupColorChange(colName)
 					}
 				}
 			}
+			normMC := pdfannot.NormalizeColor(ts.MarkupColor)
+			ts.renderSubToolbarColorPicker(c, "markup", normMC, HighlightAccentColor(normMC), annotbar.IsPresetColor(normMC), annotbar.PresetSwatches(), i18n.T("批注颜色", "Highlight Color"), pal, glassOn, func(v string) {
+				ts.MarkupColor = v
+				if ts.OnMarkupColorChange != nil {
+					ts.OnMarkupColorChange(v)
+				}
+			})
 
 		case ToolShape:
 			shapes := []struct{ id, lbl string }{
@@ -433,9 +505,13 @@ func (ts *TabState) renderSubToolbar(c *ui.Context, fs float32, pal toolbarPalet
 					}
 				})
 				if sw.Clicked() {
+					ts.SubToolbarColorPicker.Reset()
 					ts.InkColor = hx
 				}
 			}
+			ts.renderSubToolbarColorPicker(c, "shape", ts.InkColor, ui.Hex(ts.InkColor), containsHex(inkPaletteHex, ts.InkColor), inkPaletteSwatches(), i18n.T("图形颜色", "Shape Color"), pal, glassOn, func(v string) {
+				ts.InkColor = v
+			})
 
 		case ToolText:
 			ui.Text(c, i18n.T("点击页面插入文字：", "Click page to insert text:")).FontSize(fs - 0.8).TextColor(pal.idle)
@@ -450,9 +526,13 @@ func (ts *TabState) renderSubToolbar(c *ui.Context, fs float32, pal toolbarPalet
 					}
 				})
 				if sw.Clicked() {
+					ts.SubToolbarColorPicker.Reset()
 					ts.TextColor = hx
 				}
 			}
+			ts.renderSubToolbarColorPicker(c, "text", ts.TextColor, ui.Hex(ts.TextColor), containsHex(inkPaletteHex, ts.TextColor), inkPaletteSwatches(), i18n.T("文字颜色", "Text Color"), pal, glassOn, func(v string) {
+				ts.TextColor = v
+			})
 			ui.Box(c).Width(1).Height(14).Background(pal.line)
 			for _, sz := range []float32{12, 14, 16, 20} {
 				s := sz
@@ -562,22 +642,14 @@ func (ts *TabState) anchorToViewport(pageUID string, normX, normY float32) (vx, 
 
 func (ts *TabState) renderSelectionBar(c *ui.Context, fs float32, glassOn bool, viewW, viewH float32) {
 	if ts.PendingSel == nil || len(ts.PendingSel.Rects) == 0 {
+		ts.SelColorPicker.Reset()
 		return
 	}
 	ax, ay, ok := ts.anchorToViewport(ts.PendingSel.PageUID, ts.PendingSel.AnchorNormX, ts.PendingSel.AnchorNormY)
 	if !ok {
+		ts.SelColorPicker.Reset()
 		return
 	}
-	estW := annotbar.EstimateWidth(4, 3)
-	maxBarW := max(float32(180), viewW-24)
-	barW := min(estW, maxBarW)
-	const barH = float32(32)
-	px := max(12, min(viewW-barW-12, ax-barW*0.5))
-	py := ay - barH - 8
-	if py < 50 {
-		py = min(viewH-barH-8, ay+24)
-	}
-
 	activeCol := pdfannot.NormalizeColor(ts.MarkupColor)
 	applyMarkup := func(style string) {
 		sel := ts.PendingSel
@@ -585,17 +657,16 @@ func (ts *TabState) renderSelectionBar(c *ui.Context, fs float32, glassOn bool, 
 			return
 		}
 		ts.PendingSel = nil
+		ts.SelColorPicker.Reset()
 		ts.AddHighlight(sel.PageUID, activeCol, style, sel.Quote, sel.Rects)
 	}
 
-	annotbar.Render(c, annotbar.Options{
+	opts := annotbar.Options{
 		Key:         "pdf-sel-bar",
-		Left:        px,
-		Top:         py,
-		MaxWidth:    maxBarW,
 		GlassEffect: glassOn,
 		DarkSurface: ts.PaperFilter == pdfannot.PaperDarkPaper || c.Theme().Dark,
 		ActiveColor: activeCol,
+		ColorPicker: &ts.SelColorPicker,
 		OnSelectColor: func(colName string) {
 			ts.MarkupColor = colName
 			if ts.OnMarkupColorChange != nil {
@@ -619,6 +690,7 @@ func (ts *TabState) renderSelectionBar(c *ui.Context, fs float32, glassOn bool, 
 						return
 					}
 					ts.PendingSel = nil
+					ts.SelColorPicker.Reset()
 					if added := ts.AddHighlight(sel.PageUID, activeCol, pdfannot.StyleHighlight, sel.Quote, sel.Rects); added != nil && ts.OnStartEditID != nil {
 						ts.OnStartEditID(added.ID)
 					}
@@ -638,6 +710,7 @@ func (ts *TabState) renderSelectionBar(c *ui.Context, fs float32, glassOn bool, 
 						c.WriteClipboard(ts.PendingSel.Quote)
 					}
 					ts.PendingSel = nil
+					ts.SelColorPicker.Reset()
 				},
 			},
 			{
@@ -651,13 +724,27 @@ func (ts *TabState) renderSelectionBar(c *ui.Context, fs float32, glassOn bool, 
 						return
 					}
 					ts.PendingSel = nil
+					ts.SelColorPicker.Reset()
 					if ts.OnQuoteToMD != nil {
 						ts.OnQuoteToMD(ts.Path, sel.PageIdx+1, sel.Quote, "")
 					}
 				},
 			},
 		},
-	})
+	}
+	maxBarW := max(float32(180), viewW-24)
+	barW := min(opts.Width(), maxBarW)
+	const barH = float32(32)
+	px := max(12, min(viewW-barW-12, ax-barW*0.5))
+	py := ay - barH - 8
+	if py < 50 {
+		py = min(viewH-barH-8, ay+24)
+	}
+	opts.Left = px
+	opts.Top = py
+	opts.MaxWidth = maxBarW
+
+	annotbar.Render(c, opts)
 }
 
 func (ts *TabState) renderEditPopover(c *ui.Context, fs float32, glassOn bool, viewW, viewH float32) {
@@ -697,15 +784,16 @@ func (ts *TabState) renderEditPopover(c *ui.Context, fs float32, glassOn bool, v
 		DarkSurface:     ts.PaperFilter == pdfannot.PaperDarkPaper || t.Dark,
 		Editing:         editingNote,
 		HasBody:         hasBody,
-		SuppressDismiss: ts.PopNoteNeedFocus,
+		SuppressDismiss: ts.PopNoteNeedFocus || ts.EditPopColorPicker.Open,
 		OnDismiss:       ts.CloseEditPopover,
 		RenderHeader: func(c *ui.Context, line, fg, idle, hoverBg ui.Color) bool {
 			popClosed := false
 			ui.Row(c.Key("pdf-ep-bar")).FillWidth().Height(36).Padding(0, 8).Gap(2).AlignItems(ui.Center).Children(func() {
+				normCol := pdfannot.NormalizeColor(target.Color)
 				for _, cn := range pdfannot.AllColors {
 					colName := cn
 					dotCol := HighlightAccentColor(colName)
-					selected := target.Color == colName
+					selected := normCol == colName
 					cTip := annotbar.ColorLabel(colName)
 					sw := ui.Button(c.Key("pdf-ep-c-"+colName), "").KeepFocus().Shrink(0).Label(cTip).Tooltip(cTip).
 						Size(22, 22).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
@@ -726,10 +814,45 @@ func (ts *TabState) renderEditPopover(c *ui.Context, fs float32, glassOn bool, v
 						}
 					})
 					if sw.Clicked() {
+						ts.EditPopColorPicker.Reset()
 						ts.SetAnnotationColor(target.ID, colName)
 						target.Color = colName
+						normCol = colName
 					}
 				}
+				pdfTrig := colorpicker.RenderTrigger(c, "pdf-ep-c-custom", colorpicker.TriggerOptions{
+					Active:    !annotbar.IsPresetColor(normCol),
+					Color:     HighlightAccentColor(normCol),
+					Label:     i18n.T("自定义批注颜色", "Custom Highlight Color"),
+					Size:      22,
+					DotSize:   12,
+					RingColor: fg,
+					HoverBg:   hoverBg,
+					OnClick: func() {
+						ts.EditPopColorPicker.Open = !ts.EditPopColorPicker.Open
+						if ts.EditPopColorPicker.Open {
+							ts.EditPopColorPicker.SyncColor(HighlightAccentColor(normCol))
+						}
+					},
+				})
+				colorpicker.RenderPopover(c, pdfTrig, &ts.EditPopColorPicker, colorpicker.Options{
+					Key:           "pdf-ep-cp",
+					Title:         i18n.T("批注颜色", "Highlight Color"),
+					CurrentValue:  normCol,
+					CurrentColor:  HighlightAccentColor(normCol),
+					Swatches:      annotbar.PresetSwatches(),
+					CloseOnSwatch: true,
+					GlassEffect:   glassOn,
+					DarkSurface:   ts.PaperFilter == pdfannot.PaperDarkPaper || t.Dark,
+					OnCommit: func(val string, _ ui.Color, hex string) {
+						next := val
+						if next == "" {
+							next = hex
+						}
+						ts.SetAnnotationColor(target.ID, next)
+						target.Color = next
+					},
+				})
 
 				if target.Type == pdfannot.AnnHighlight {
 					ui.Box(c).Width(1).Height(14).Margin(0, 4).Background(line).Shrink(0)

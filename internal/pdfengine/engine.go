@@ -107,9 +107,9 @@ type RegionRenderer interface {
 }
 
 // Open 打开指定路径的 PDF 文档：
-//   1. 若系统已配置原生 PDFium 动态库，优先使用；
-//   2. 否则自动启用内置零配置 WASM PDFium 引擎（完整矢量/公式/CJK 渲染与文本坐标提取）；
-//   3. 若前两者均失败，降级为纯 Go 轻量解析引擎。
+//  1. 若系统已配置原生 PDFium 动态库，优先使用；
+//  2. 否则自动启用内置零配置 WASM PDFium 引擎（完整矢量/公式/CJK 渲染与文本坐标提取）；
+//  3. 若前两者均失败，降级为纯 Go 轻量解析引擎。
 func Open(path string, pdfiumHint string) (Document, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("empty pdf path")
@@ -285,16 +285,6 @@ func colorToRGBA(c string, translucent bool) (r, g, b, a uint8) {
 	if translucent {
 		a = 95
 	}
-	switch pdfannot.NormalizeColor(c) {
-	case pdfannot.ColorGreen:
-		return 78, 173, 117, a
-	case pdfannot.ColorBlue:
-		return 91, 141, 239, a
-	case pdfannot.ColorPink:
-		return 223, 107, 147, a
-	case pdfannot.ColorPurple:
-		return 155, 123, 234, a
-	default:
-		return 229, 169, 60, a
-	}
+	r, g, b = pdfannot.ColorRGB(c)
+	return r, g, b, a
 }
