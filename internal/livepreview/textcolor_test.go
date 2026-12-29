@@ -200,6 +200,10 @@ func TestTextColorDoesNotSplitEscapesOrEntities(t *testing.T) {
 		{`A &amp; B`, `A &am`, false, `A &amp; B`},
 		{`&amp;`, `&amp;`, true, `<span style="color:#FF0000">&amp;</span>`},
 		{`foo\`, `foo\`, false, `foo\`},
+		{`**b`, `*`, false, `**b`},
+		{`__b`, `_`, false, `__b`},
+		{`~~b`, `~`, false, `~~b`},
+		{`a **b`, `**`, true, `a <span style="color:#FF0000">**</span>b`},
 	} {
 		st := &editor.State{Buffer: editor.NewBuffer(tc.src)}
 		selectText(st, tc.sel)
@@ -276,6 +280,25 @@ func TestTextColorResetAndRecolorWithMarkdownFormatting(t *testing.T) {
 		if !SetSelectionTextColor(st, tc.color) || st.Buffer.String() != tc.want {
 			t.Fatalf("in=%q sel=%q color=%q: got %q, want %q", tc.in, tc.sel, tc.color, st.Buffer.String(), tc.want)
 		}
+	}
+
+	const litStars = red + `a <u>x</u> **b</span>`
+	stStar := &editor.State{Buffer: editor.NewBuffer(litStars)}
+	selectText(stStar, `*`)
+	if SetSelectionTextColor(stStar, "") || stStar.Buffer.String() != litStars {
+		t.Fatalf("splitting literal ** delimiter must be rejected: %q", stStar.Buffer.String())
+	}
+	var parsed strings.Builder
+	for _, seg := range parseInlineMarkdownSegs(stStar.Buffer.String()) {
+		parsed.WriteString(seg.text)
+	}
+	if parsed.String() != "a x **b" {
+		t.Fatalf("expected parsed text %q, got %q", "a x **b", parsed.String())
+	}
+	selectText(stStar, `**b`)
+	wantStarsReset := red + `a </span><u><span style="color:#FF0000">x</span></u> **b`
+	if !SetSelectionTextColor(stStar, "") || stStar.Buffer.String() != wantStarsReset {
+		t.Fatalf("resetting full **b failed: got %q, want %q", stStar.Buffer.String(), wantStarsReset)
 	}
 }
 

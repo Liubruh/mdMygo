@@ -195,6 +195,17 @@ func inlineAtomicTokens(line string, start, end int) [][2]int {
 				}
 			}
 		}
+		if line[i] == '*' || line[i] == '_' || line[i] == '~' {
+			j := i + 1
+			for j < end && line[j] == line[i] {
+				j++
+			}
+			if j-i >= 2 {
+				tokens = append(tokens, [2]int{i, j})
+				i = j
+				continue
+			}
+		}
 		i++
 	}
 	return tokens
@@ -208,8 +219,8 @@ func endsWithOddBackslashes(line string, start, pos int) bool {
 	return count%2 == 1
 }
 
-// Reject edits that would insert HTML inside an escape sequence, <br> tag, or entity,
-// or immediately after an unescaped backslash where '<' would be escaped.
+// Reject edits that would insert HTML inside an escape sequence, <br> tag, entity,
+// literal delimiter run, or immediately after an unescaped backslash where '<' would be escaped.
 func splitsAtomicToken(line string, segStart, lo, hi int, tokens [][2]int, insertAtLo, insertAtHi bool) bool {
 	for _, tok := range tokens {
 		if insertAtLo && tok[0] < lo && lo < tok[1] {
