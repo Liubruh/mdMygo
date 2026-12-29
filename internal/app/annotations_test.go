@@ -596,7 +596,7 @@ func TestTableColumnAndRowDragResizeWithoutSnapBack(t *testing.T) {
 		t.Fatalf("expected rendered table cells in tester: okA=%v okB=%v okC=%v okR=%v", okA, okB, okC, okR)
 	}
 
-	// 1. 拖拽第 0 列右边框（cellBox 左 padding=14，命中带位于 rColB.X-19 .. rColB.X-9）：仅第 0 列加宽，其余列宽不变、整体右移
+	// 1. 第 0 列加宽 90px，后两列等量右移，宽度保持不变。
 	colDivX := rColB.X - 14
 	colDivY := rColB.Y + rColB.H*0.5
 	tester.Move(colDivX, colDivY)
@@ -617,13 +617,19 @@ func TestTableColumnAndRowDragResizeWithoutSnapBack(t *testing.T) {
 	if lay.ColWidths[1] != 0 {
 		t.Fatalf("expected col 1 width untouched (0=auto), got ColWidths=%v", lay.ColWidths)
 	}
+	rColB2, _ := tester.Find("列乙")
 	rColC2, _ := tester.Find("列丙")
-	if rColC2.X-rColC.X < 80 {
-		t.Fatalf("expected downstream col 丙 to shift right by ~90px when col 0 widened, before=%.1f after=%.1f", rColC.X, rColC2.X)
+	if delta := rColB2.X - rColB.X; math.Abs(float64(delta-90)) > 1 {
+		t.Fatalf("expected dragged divider to move 90px, moved %.1f", delta)
+	}
+	if delta := rColC2.X - rColC.X; math.Abs(float64(delta-90)) > 1 || rColB2.W != rColB.W {
+		t.Fatalf("the second column should move without resizing, before=%+v after=%+v, next divider moved %.1f", rColB, rColB2, delta)
+	}
+	if math.Abs(float64(lay.Scroll.MaxX-90)) > 1 {
+		t.Fatalf("the table should grow by 90px without squeezing the last column, overflow=%.1f", lay.Scroll.MaxX)
 	}
 
 	// 2. 双击第 0 列右边框应将第 0 列列宽贴合内容宽度
-	rColB2, _ := tester.Find("列乙")
 	dblX := rColB2.X - 14
 	dblY := rColB2.Y + rColB2.H*0.5
 	tester.ClickAt(dblX, dblY)
@@ -634,10 +640,16 @@ func TestTableColumnAndRowDragResizeWithoutSnapBack(t *testing.T) {
 	if lay.ColWidths[0] <= 0 || lay.ColWidths[0] >= 140 {
 		t.Fatalf("expected double-click on col divider to fit width to content (<140), got ColWidths=%v", lay.ColWidths)
 	}
+	fittedB, _ := tester.Find("列乙")
+	fittedC, _ := tester.Find("列丙")
+	if fittedB.W != rColB.W || fittedC.W != rColC.W || lay.Scroll.MaxX != 0 {
+		t.Fatalf("fitting one column changed the others: B=%+v C=%+v", fittedB, fittedC)
+	}
 
 	// 3. 定位表头行底部的横向行高分割线（位于表头文字底与第一行数据文字顶之间的中点）
 	rColA2, _ := tester.Find("列甲")
 	rRow02, _ := tester.Find("数据一")
+	headerH, firstH, secondH := lay.MeasuredRowH[-1], lay.MeasuredRowH[0], lay.MeasuredRowH[1]
 	rowDivX := rColA2.X + 20
 	rowDivY := (rColA2.Y + rColA2.H + rRow02.Y) * 0.5
 	tester.Move(rowDivX, rowDivY)
@@ -648,8 +660,11 @@ func TestTableColumnAndRowDragResizeWithoutSnapBack(t *testing.T) {
 	tester.Frame()
 	tester.Frame()
 
-	if lay.RowHeights[-1] < 90 {
-		t.Fatalf("expected header row height increased after vertical drag without snap-back, got RowHeights=%v", lay.RowHeights)
+	if lay.MeasuredRowH[-1] != headerH+70 || lay.MeasuredRowH[0] != firstH || lay.MeasuredRowH[1] != secondH || len(lay.RowHeights) != 1 {
+		t.Fatalf("only the header should grow by 70px, measured=%v manual=%v", lay.MeasuredRowH, lay.RowHeights)
+	}
+	if b, _ := tester.Find("列乙"); b.X != fittedB.X || b.W != fittedB.W {
+		t.Fatalf("row drag changed column layout: before=%+v after=%+v", fittedB, b)
 	}
 }
 

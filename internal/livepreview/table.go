@@ -3,6 +3,7 @@ package livepreview
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -723,6 +724,120 @@ func measureTableCellSingleLineW(c *ui.Context, text, fontFamily string, fontSiz
 	return maxW
 }
 
+const (
+	minAutoColW       float32 = 60
+	minCellPadH       float32 = 8 // 与原地编辑器的左侧留白一致
+	tableMeasureSlack float32 = 8
+)
+
+// 窄列尽量给常见的四字表头留出单行空间。
+func tableLabelWidth(cellFont float32) float32 {
+	return 4 * float32(math.Ceil(float64(cellFont)))
+}
+
+// expandTableColumns 将多余的空间按实际文字宽度分给自动列，留白不参与加权。
+// widths 是当前布局的副本，不能直接传入内容测量缓存。
+func expandTableColumns(widths, manual []float32, extra, inset float32) {
+	if extra <= 0 {
+		return
+	}
+	var weight float32
+	for i, w := range widths {
+		if i >= len(manual) || manual[i] <= 0 {
+			weight += max(1, w-inset)
+		}
+	}
+	for i, w := range widths {
+		if i < len(manual) && manual[i] > 0 {
+			continue
+		}
+		part := max(1, w-inset)
+		// 最后一列接收取整后的余量，保证表格右边缘和正文对齐。
+		share := extra
+		if part < weight {
+			share = min(extra, float32(math.Round(float64(extra*part/weight))))
+		}
+		widths[i] += share
+		extra -= share
+		weight -= part
+	}
+}
+
+// fitTableColumns 先扣除用户指定的列宽，再按单行内容宽度分配剩余空间。
+// 每次从原始测量值计算，避免反复缩放时列宽漂移。
+func fitTableColumns(natural, manual []float32, available, cellFont, padH float32) []float32 {
+	fixed := func(i int) bool { return i < len(manual) && manual[i] > 0 }
+	widths := make([]float32, len(natural))
+	var total float32
+	auto := 0
+	for i, w := range natural {
+		if fixed(i) {
+			widths[i] = manual[i]
+			available -= manual[i]
+			continue
+		}
+		widths[i] = w
+		total += w
+		auto++
+	}
+	if auto == 0 {
+		return widths
+	}
+	inset := padH*2 + tableMeasureSlack
+	if total <= available {
+		expandTableColumns(widths, manual, available-total, inset)
+		return widths
+	}
+
+	// 窄屏优先收紧留白，尽量保留四个汉字的空间。宽屏给长列预留平均宽度的 3/4。
+	minTotal := float32(auto) * minAutoColW
+	available = max(minTotal, available)
+	avg := float32(math.Floor(float64(available) / float64(auto)))
+	labelW := tableLabelWidth(cellFont)
+	trim := clampFloat32(labelW+inset-avg, 0, inset-2*minCellPadH)
+	base := max(minAutoColW, labelW+2*minCellPadH, float32(math.Floor(float64(avg)*0.75)))
+	var baseTotal, demand float32
+	for i, w := range natural {
+		if fixed(i) {
+			continue
+		}
+		widths[i] = clampFloat32(w-trim, minAutoColW, base)
+		baseTotal += widths[i]
+		// 限制极长的 URL 或段落对其他列的影响。
+		demand += min(w, available) - widths[i]
+	}
+	// 空间充足时按未容纳的内容分配余量，否则各列按比例收缩到最小宽度为止。
+	tight := baseTotal > available
+	remaining := available - baseTotal
+	if tight {
+		demand = baseTotal - minTotal
+		remaining = available - minTotal
+	}
+	if demand <= 0 {
+		return widths
+	}
+
+	// 按累计位置取整，避免逐列舍入后最后一列溢出。
+	var used, allocated float32
+	for i, w := range natural {
+		if fixed(i) {
+			continue
+		}
+		lo, hi := widths[i], min(w, available)
+		if tight {
+			lo, hi = minAutoColW, widths[i]
+		}
+		used += hi - lo
+		next := remaining
+		if used < demand {
+			next = min(remaining, float32(math.Round(float64(remaining*used/demand))))
+		}
+		widths[i] = lo + next - allocated
+		allocated = next
+	}
+	return widths
+}
+
 func resolveTableColumnWidths(c *ui.Context, td TableData, availW float32, fontFamily string, cellFont, padH float32, lay *TableLayout, bufVer uint64, lineIdx int) (colWidths []float32, fitWidths []float32) {
 	cols := len(td.Headers)
 	if cols == 0 {
@@ -741,7 +856,7 @@ func resolveTableColumnWidths(c *ui.Context, td TableData, availW float32, fontF
 	} else {
 		rawW = make([]float32, cols)
 		fitW = make([]float32, cols)
-		extraPad := padH*2 + 8
+		extraPad := padH*2 + tableMeasureSlack
 		for j := 0; j < cols; j++ {
 			maxW := measureTableCellSingleLineW(c, td.Headers[j], fontFamily, cellFont, true) + extraPad
 			for _, row := range td.Rows {
@@ -751,60 +866,33 @@ func resolveTableColumnWidths(c *ui.Context, td TableData, availW float32, fontF
 					}
 				}
 			}
-			if maxW < 60 {
-				maxW = 60
-			}
-			rawW[j] = float32(math.Ceil(float64(maxW)))
-			fitW[j] = clampFloat32(rawW[j], 60, 560)
+			rawW[j] = max(minAutoColW, float32(math.Ceil(float64(maxW))))
+			fitW[j] = min(rawW[j], 560)
 		}
 		if lay != nil {
+			// 编辑表格外的文字也会改变文档版本。仅当列结构或实际内容宽度变化时重排。
+			if lay.autoSig == "" || !slices.Equal(lay.autoRawWidths, rawW) {
+				lay.autoWidths = nil
+			}
 			lay.autoRawWidths = rawW
 			lay.autoFitWidths = fitW
 			lay.autoSig = sig
 		}
 	}
 
-	sumRaw := float32(0)
-	for _, w := range rawW {
-		sumRaw += w
+	if lay == nil {
+		return fitTableColumns(rawW, nil, availW, cellFont, padH), fitW
 	}
-	autoW := make([]float32, cols)
-	if sumRaw <= availW {
-		copy(autoW, rawW)
-	} else {
-		maxAuto := clampFloat32(availW*0.44, 200, 320)
-		sumCapped := float32(0)
-		sumExcess := float32(0)
-		for j := 0; j < cols; j++ {
-			cw := rawW[j]
-			if cw > maxAuto {
-				cw = maxAuto
-				sumExcess += rawW[j] - maxAuto
-			}
-			autoW[j] = cw
-			sumCapped += cw
-		}
-		if sumCapped < availW && sumExcess > 0 {
-			slack := availW - sumCapped
-			for j := 0; j < cols; j++ {
-				if rawW[j] > autoW[j] {
-					extra := slack * (rawW[j] - autoW[j]) / sumExcess
-					if autoW[j]+extra > rawW[j] {
-						autoW[j] = rawW[j]
-					} else {
-						autoW[j] += extra
-					}
-				}
-			}
-		}
+	if len(lay.autoWidths) != cols || lay.autoAvailW != availW {
+		lay.autoWidths = fitTableColumns(rawW, lay.ColWidths, availW, cellFont, padH)
+		lay.autoAvailW = availW
 	}
 
-	colWidths = make([]float32, cols)
-	for j := 0; j < cols; j++ {
-		if lay != nil && j < len(lay.ColWidths) && lay.ColWidths[j] > 0 {
-			colWidths[j] = lay.ColWidths[j]
-		} else {
-			colWidths[j] = autoW[j]
+	// 手动调宽或调窄只覆盖指定列。总宽随之改变，其他列保留上次排版的宽度。
+	colWidths = slices.Clone(lay.autoWidths)
+	for i, w := range lay.ColWidths {
+		if i < cols && w > 0 {
+			colWidths[i] = w
 		}
 	}
 	return colWidths, fitW
@@ -1487,7 +1575,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 				padRight       = float32(6)
 				padBottom      = float32(4)
 				cellPadV       = float32(10)
-				cellPadH       = float32(14)
+				maxCellPadH    = float32(14)
 				minColW        = float32(56)
 				maxColW        = float32(900)
 			)
@@ -1882,9 +1970,15 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 
 						// 2. 中间内容自适应横向滚动表格区
 						scrollWrap := ui.Box(c.Key(fmt.Sprintf("nt-scrollwrap-%d", blk.Line))).Grow(1).MinWidth(0)
-						availW := scrollWrap.LayoutBounds().W - padLeft - padRight
-						if availW < 180 {
-							availW = 660
+						wrapW := scrollWrap.LayoutBounds().W
+						availW := wrapW - padLeft - padRight
+						if wrapW <= 0 && liveLay != nil && liveLay.autoAvailW > 0 {
+							// 表格滚回视口时先沿用原布局，避免首帧的窗口估值触发意外重排。
+							availW = liveLay.autoAvailW
+						} else if wrapW <= 0 {
+							// 首帧尚无布局数据，先按窗口估算，绘制后即按实际正文宽度排版。
+							windowW, _ := c.Size()
+							availW = windowW - leftRailW - padLeft - padRight
 						}
 
 						var bufVer uint64
@@ -1892,7 +1986,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 							bufVer = st.Buffer.Version()
 						}
 						var colWidths []float32
-						colWidths, fitWidths = resolveTableColumnWidths(c, td, availW, fontFamily, cellFont, cellPadH, liveLay, bufVer, blk.Line)
+						colWidths, fitWidths = resolveTableColumnWidths(c, td, availW, fontFamily, cellFont, maxCellPadH, liveLay, bufVer, blk.Line)
 						cols := len(colWidths)
 						colLeftX := make([]float32, cols)
 						colRightX := make([]float32, cols)
@@ -1943,6 +2037,9 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 											Border(0, ui.Transparent).Background(ui.Transparent).
 											AlignItems(ui.Start).Justify(alignToUI(al)).Clip().
 											Transition(uianim.ColorFade())
+										// 列宽受限时先让出内边距，原地编辑态和阅读态共用同一文本起点。
+										textW := min(fitWidths[colIdx]-2*maxCellPadH-tableMeasureSlack, tableLabelWidth(cellFont))
+										cellPadH := clampFloat32((colWidths[colIdx]-textW)/2, minCellPadH, maxCellPadH)
 										if useInlineEd {
 											// editor.View 无行号槽时内置 textX=8px 与右侧 4px 留白，扣减后与阅读态严格 0px 对齐
 											cellBox.Padding(cellPadV, max(0, cellPadH-4), cellPadV, max(0, cellPadH-8))
@@ -2450,22 +2547,19 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 												uiState.Rev++
 											} else if held {
 												if uiState.DragHandleKey != rdivKey {
-													initH := liveLay.RowHeights[rowIdx]
-													if initH < 32 {
-														initH = refH
-													}
 													uiState.DragTableLine = blk.Line
 													uiState.DragKind = "row"
 													uiState.DragIndex = rowIdx
 													uiState.DragHandleKey = rdivKey
 													uiState.DragAccum = 0
-													uiState.DragStartA = initH
-													uiState.DragLivePx = int(math.Round(float64(initH)))
+													// 自动换行后的实际行高可能高于之前设置的最小行高。
+													uiState.DragStartA = refH
+													uiState.DragLivePx = int(math.Round(float64(refH)))
 													isTableDragging = true
 												}
 												if dy != 0 {
 													uiState.DragAccum += dy
-													nextH := clampFloat32(uiState.DragStartA+uiState.DragAccum, 32, 360)
+													nextH := clampFloat32(uiState.DragStartA+uiState.DragAccum, 32, max(360, uiState.DragStartA))
 													liveLay.RowHeights[rowIdx] = nextH
 													uiState.DragLivePx = int(math.Round(float64(nextH)))
 													c.AnimationFrame()
@@ -2519,7 +2613,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 												}
 												if dx != 0 {
 													uiState.DragAccum += dx
-													nextW := clampFloat32(uiState.DragStartA+uiState.DragAccum, minColW, maxColW)
+													nextW := clampFloat32(uiState.DragStartA+uiState.DragAccum, minColW, max(maxColW, uiState.DragStartA))
 													if len(liveLay.ColWidths) != cols {
 														liveLay.ColWidths = make([]float32, cols)
 													}
@@ -2672,6 +2766,11 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 														if renderMacMenuItem("cm-fit", i18n.T("自适应列宽", "Fit Width to Content"), false, false) {
 															doFitColWidth(cNum)
 														}
+														if renderMacMenuItem("cm-auto-widths", i18n.T("恢复整表自适应", "Restore Automatic Widths"), false, false) {
+															liveLay.resetColumnWidths()
+															uiState.CloseTableEditor()
+															c.AnimationFrame()
+														}
 														if renderMacMenuItem("cm-copy-col", i18n.T("复制整列", "Copy Column"), false, false) {
 															doCopyCol(cNum)
 														}
@@ -2802,6 +2901,10 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 
 							// 横向溢出时左右边缘平滑渐隐提示
 							scrollWrap.DrawOver(func(p *ui.Painter, r ui.Rect) {
+								// LayoutBounds 返回上一帧尺寸。分屏、侧栏或窗口改变后主动重排一次。
+								if r.W > 0 && r.W != wrapW {
+									p.AnimationFrame()
+								}
 								if scrollState == nil || scrollState.MaxX <= 2 || r.W <= 32 {
 									return
 								}
