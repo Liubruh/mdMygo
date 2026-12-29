@@ -402,6 +402,8 @@ type inlineHTMLSpan struct {
 func lineHasStyledInlineHTML(line string, mathSpans, codeSpans [][2]int) bool {
 	n := len(line)
 	remaining := maxInlineColorRunes
+	var mdLinkBounds [][2]int
+	mdLinksComputed := false
 	for i := 0; i < n; {
 		if line[i] == '\\' && i+1 < n {
 			i += 2
@@ -420,11 +422,17 @@ func lineHasStyledInlineHTML(line string, mathSpans, codeSpans [][2]int) bool {
 				return true
 			}
 			if tagName, openLen, _, sc, ok := parseInlineHTMLOpenTag(line[i:]); ok && !sc {
-				if closeStart, _, found := findMatchingHTMLCloseTag(line, i+openLen, tagName); found {
-					// 纯文字颜色在主编辑器内直接渲染，避免整行变成不可划选的富文本卡片。
-					if _, ok := inlineTextColor(line[i:i+openLen], line[i+openLen:closeStart], &remaining); ok {
-						i += openLen
-						continue
+				if closeStart, closeEnd, found := findMatchingHTMLCloseTag(line, i+openLen, tagName); found {
+					if !mdLinksComputed {
+						mdLinkBounds = markdownLinkExcludeBounds(line, mathSpans)
+						mdLinksComputed = true
+					}
+					// Only treat plain color wrappers as inline when Compute's HTML scanner will not exclude them.
+					if !overlapsAny(i, closeEnd, mathSpans) && !overlapsAny(i, closeEnd, codeSpans) && !overlapsAny(i, closeEnd, mdLinkBounds) {
+						if _, ok := inlineTextColor(line[i:i+openLen], line[i+openLen:closeStart], &remaining); ok {
+							i += openLen
+							continue
+						}
 					}
 					return true
 				}

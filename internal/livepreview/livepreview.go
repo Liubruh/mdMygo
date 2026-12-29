@@ -975,12 +975,11 @@ func Compute(st *editor.State, opts Options) Decorations {
 
 		// 11. 链接 [label](url) 隐藏括号与目标地址（支持含成对括号的维基百科 URL 与本地文件名），
 		//     并在末尾呈现精致可点击跳转微图标（同时支持 Ctrl+点击链接任意位置跳转）
-		var mdLinkBounds [][2]int
+		mdLinkBounds := markdownLinkExcludeBounds(line, mathSpans)
 		for _, lk := range findMarkdownLinks(line) {
 			if lk.isImage || overlapsAny(lk.start, lk.end, mathSpans) {
 				continue
 			}
-			mdLinkBounds = append(mdLinkBounds, [2]int{lk.openStart, lk.openEnd}, [2]int{lk.tailStart, lk.tailEnd})
 			if caretTouchesRange(sels, start+lk.start, start+lk.end) {
 				continue
 			}
@@ -1051,18 +1050,13 @@ func Compute(st *editor.State, opts Options) Decorations {
 			markBg = ui.RGBA(250, 204, 21, 0.28)
 			kbdBg = ui.RGBA(255, 255, 255, 0.12)
 		}
+		htmlSpans := findInlineHTMLSpans(line, htmlExclude)
+		handledEntity := make([]bool, len(htmlSpans))
 		remaining := maxInlineColorRunes
-		for _, hs := range findInlineHTMLSpans(line, htmlExclude) {
+		for idx, hs := range htmlSpans {
 			if hs.openEnd < hs.closeStart {
 				if color, ok := inlineTextColor(line[hs.start:hs.openEnd], line[hs.openEnd:hs.closeStart], &remaining); ok {
-					for pos := hs.openEnd; pos < hs.closeStart; {
-						_, size := utf8.DecodeRuneInString(line[pos:hs.closeStart])
-						end := pos + size
-						out.Replacements = append(out.Replacements, editor.Replacement{
-							Start: start + pos, End: start + end, Text: line[pos:end], Color: color,
-						})
-						pos = end
-					}
+					appendInlineColoredReplacements(&out.Replacements, line, start, hs, color, htmlSpans, idx, handledEntity, sels)
 				}
 				switch {
 				case hs.isCode:
@@ -1101,6 +1095,9 @@ func Compute(st *editor.State, opts Options) Decorations {
 				continue
 			}
 			if hs.tag == "entity" {
+				if handledEntity[idx] {
+					continue
+				}
 				out.Replacements = append(out.Replacements, editor.Replacement{
 					Start: start + hs.start,
 					End:   start + hs.end,
