@@ -66,6 +66,7 @@ Most modern Markdown desktop editors wrap Chromium via Electron or WebView. **md
 ### 1. Distraction-Free Live Preview & Interactive Tables
 - Frameless paper-like canvas with Typora-style live preview, one-key source toggle (`Ctrl+/`), two-phase progressive mounting for large files, Zen / Typewriter / Focus modes, and built-in **Zed-style GPU cursor trail animations**.
 - Minimalist GFM tables (`Ctrl+Shift+T`) with floating icon toolbar, 6-dot row/column handles, drag-to-resize column widths and row heights across every border, multiline cell editing, sorting, and source alignment.
+- **Tables fill the editor pane** by default. Longer columns get more space, and text wraps as the pane narrows. Dragging a divider resizes only that column or row. Wider tables scroll horizontally. Right-click any header and choose **Restore Automatic Widths** to reset column widths while keeping custom row heights.
 
 ### 2. Native GPU LaTeX Math, Mermaid & Full-Format Images
 - Pure-Go LaTeX parser and vector GPU renderer supporting 100+ symbols, `aligned`/`cases`, scalable `\sqrt`, and matrix environments with centered layout and smooth vertical caret skipping.

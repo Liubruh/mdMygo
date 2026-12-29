@@ -52,6 +52,8 @@ type TableLayout struct {
 	autoRawWidths []float32       // 缓存各列单行自然内容宽度
 	autoFitWidths []float32       // 缓存各列双击/Fit Width 适应内容宽度 [60, 560]
 	autoSig       string          // 内容与字体测量缓存签名
+	autoWidths    []float32       // 最近一次整表自适应的列宽，手动拖拽不修改这份布局
+	autoAvailW    float32         // 本次自适应使用的正文宽度
 }
 
 // InsertCol 在指定列位置插入默认权重与自适应列宽，保持其余列宽不变。
@@ -206,23 +208,27 @@ func (l *TableLayout) DuplicateRow(pos int) {
 	l.RowHeights = next
 }
 
+// resetColumnWidths 恢复整表自动分配列宽，保留手动设置的行高与内容测量缓存。
+func (l *TableLayout) resetColumnWidths() {
+	for i := range l.ColWeights {
+		l.ColWeights[i] = 1.0
+	}
+	clear(l.ColWidths)
+	l.autoWidths = nil
+	l.TableWidth = 0
+	if l.Scroll != nil {
+		l.Scroll.X = 0
+	}
+}
+
 // Reset 将列宽、行高与总宽度全部恢复为默认自适应状态。
 func (l *TableLayout) Reset() {
 	if l == nil {
 		return
 	}
-	for i := range l.ColWeights {
-		l.ColWeights[i] = 1.0
-	}
-	for i := range l.ColWidths {
-		l.ColWidths[i] = 0
-	}
+	l.resetColumnWidths()
 	l.RowHeights = make(map[int]float32)
-	l.TableWidth = 0
 	l.autoSig = ""
-	if l.Scroll != nil {
-		l.Scroll.X = 0
-	}
 }
 
 // InteractiveState 保存所有交互式块（Notion 风格表格、Typedown 风格原地语法高亮代码块、Mermaid 图表、Notion 数学公式浮层）的持久 UI 状态，
