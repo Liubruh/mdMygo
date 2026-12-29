@@ -578,6 +578,17 @@ func (w *WindowController) isCurrentSidebarScanGen(kind, root string, gen uint64
 	return w.sidebarScanGen[sidebarScanKey(kind, root)] == gen
 }
 
+func (w *WindowController) completeWorkspaceRootScan(target string, cacheGen, gen uint64, idx *workspace.TreeIndex, err error) {
+	if w.Sidebar.CacheGen != cacheGen || !w.isCurrentSidebarScanGen("docs", target, gen) {
+		return
+	}
+	if strings.EqualFold(filepath.Clean(w.Sidebar.PendingRoot), filepath.Clean(target)) {
+		w.Sidebar.ApplyIndex(idx, err)
+	} else {
+		w.Sidebar.ApplyProjectIndex(target, idx, false, err)
+	}
+}
+
 func (w *WindowController) loadWorkspaceRootAsync(root string) {
 	if root == "" {
 		return
@@ -603,10 +614,7 @@ func (w *WindowController) loadWorkspaceRootAsync(root string) {
 			return e
 		})
 		w.runOnUI(func() {
-			if w.Sidebar.CacheGen == cacheGen && w.isCurrentSidebarScanGen("docs", target, gen) &&
-				strings.EqualFold(filepath.Clean(w.Sidebar.PendingRoot), filepath.Clean(target)) {
-				w.Sidebar.ApplyIndex(idx, err)
-			}
+			w.completeWorkspaceRootScan(target, cacheGen, gen, idx, err)
 		})
 	}(root)
 }
@@ -615,6 +623,7 @@ func (w *WindowController) loadWorkspaceSubDirAsync(dir string) {
 	if dir == "" {
 		return
 	}
+	cacheGen := w.Sidebar.CacheGen
 	if w.Win == nil {
 		var entries []workspace.Entry
 		err := w.Guard.RunWithError("sidebar", func() error {
@@ -633,7 +642,9 @@ func (w *WindowController) loadWorkspaceSubDirAsync(dir string) {
 			return e
 		})
 		w.runOnUI(func() {
-			w.Sidebar.ApplyDirEntries(target, entries, err)
+			if w.Sidebar.CacheGen == cacheGen {
+				w.Sidebar.ApplyDirEntries(target, entries, err)
+			}
 		})
 	}(dir)
 }

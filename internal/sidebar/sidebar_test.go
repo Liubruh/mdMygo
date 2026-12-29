@@ -982,18 +982,36 @@ func TestSidebarMissingRootShowsRecoveryCardInsteadOfLoading(t *testing.T) {
 		t.Fatalf("expected SetPendingRoot to prune stale state when s.Tree is nil, failed=%+v loading=%+v err=%q", st.FailedRoots, st.LoadingRoots, st.LastError)
 	}
 
-	// Reopening a previously cached root that fails to load must clear ProjectTrees via ApplyIndex without InvalidateCaches.
+	// Removing a root via SetProjectRoots drops its cached trees and READMEs so re-adding reloads cleanly.
 	roots = []string{validDir}
 	st.SetProjectRoots(roots)
 	if err := st.LoadFolder(validDir); err != nil {
 		t.Fatal(err)
 	}
-	st.SetPendingRoot(otherDir)
-	st.SetPendingRoot(validDir)
+	st.ApplyProjectIndex(validDir, st.Tree, true, nil)
+	st.ApplyProjectReadmes(validDir, nil)
+	st.SetProjectRoots([]string{otherDir})
+	vk := normRootKey(validDir)
+	if st.ProjectTrees[vk] != nil || st.ProjectAllTrees[vk] != nil {
+		t.Fatalf("expected SetProjectRoots to drop removed root tree caches, docs=%v all=%v", st.ProjectTrees[vk], st.ProjectAllTrees[vk])
+	}
+	if _, exists := st.ProjectReadmes[vk]; exists {
+		t.Fatalf("expected SetProjectRoots to drop removed root README cache, readmes=%+v", st.ProjectReadmes)
+	}
+	st.SetProjectRoots([]string{validDir})
+	needTrees, _ := st.NeedsProjectLoads(config.FileViewDocs)
+	if len(needTrees) != 1 || !sameFilePath(needTrees[0], validDir) {
+		t.Fatalf("expected re-added root to require reload after removal cleared cache, needTrees=%v", needTrees)
+	}
+
+	// Failing to load an active cached root must clear ProjectTrees via ApplyIndex without InvalidateCaches.
+	if err := st.LoadFolder(validDir); err != nil {
+		t.Fatal(err)
+	}
 	st.MarkRootLoading(validDir)
 	st.ApplyIndex(nil, os.ErrNotExist)
-	if st.Tree != nil || st.ProjectTrees[normRootKey(validDir)] != nil {
-		t.Fatalf("expected ApplyIndex error to clear Tree and ProjectTrees, tree=%v cached=%v", st.Tree, st.ProjectTrees[normRootKey(validDir)])
+	if st.Tree != nil || st.ProjectTrees[vk] != nil {
+		t.Fatalf("expected ApplyIndex error to clear Tree and ProjectTrees, tree=%v cached=%v", st.Tree, st.ProjectTrees[vk])
 	}
 	tester.Frame()
 	if tester.HasText("hello.md") || !tester.HasText("目录不存在或已移动") || tester.HasText("读取失败：") {

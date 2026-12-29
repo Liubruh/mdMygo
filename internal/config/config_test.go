@@ -615,6 +615,11 @@ func TestEmptyWorkspaceDoesNotFallbackToStaleLastWorkspace(t *testing.T) {
 	if cfg.LastWorkspace != "" || len(cfg.ActiveWorkspaceRoots()) != 0 {
 		t.Fatalf("expected LastWorkspace and roots cleared after removing last root, last=%q roots=%v", cfg.LastWorkspace, cfg.ActiveWorkspaceRoots())
 	}
+	cfg.LastWorkspace = libDir
+	if roots := cfg.ActiveWorkspaceRoots(); len(roots) != 0 {
+		t.Fatalf("expected empty active workspace to ignore stale LastWorkspace, got %v", roots)
+	}
+	cfg.LastWorkspace = ""
 
 	if !cfg.DeleteWorkspace(wsWithRoot.ID) {
 		t.Fatal("expected DeleteWorkspace(wsWithRoot) to succeed")

@@ -130,6 +130,21 @@ func (s *State) SetProjectRoots(roots []string) {
 			delete(s.LoadingReadmes, rk)
 		}
 	}
+	for k := range s.ProjectTrees {
+		if !seen[k] {
+			delete(s.ProjectTrees, k)
+		}
+	}
+	for k := range s.ProjectAllTrees {
+		if !seen[k] {
+			delete(s.ProjectAllTrees, k)
+		}
+	}
+	for k := range s.ProjectReadmes {
+		if !seen[k] {
+			delete(s.ProjectReadmes, k)
+		}
+	}
 	if len(s.FailedRoots) == 0 {
 		s.LastError = ""
 	}

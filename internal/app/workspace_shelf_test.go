@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
 	"github.com/Liubruh/mdMygo/internal/sidebar"
+	"github.com/Liubruh/mdMygo/internal/workspace"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -803,6 +805,19 @@ func TestEnsureInitialLibraryRecreatesMissingDefaultButNotCustom(t *testing.T) {
 	if _, err := os.Stat(customMissing); !os.IsNotExist(err) {
 		t.Fatalf("expected custom missing library NOT to be silently recreated, stat err=%v", err)
 	}
+
+	if runtime.GOOS != "windows" {
+		caseVariant := filepath.Join(filepath.Dir(defaultLib), "mdmygo Library")
+		if err := store.Update(func(c *config.Config) {
+			c.SetActiveLibrary(caseVariant)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		EnsureInitialLibrary(store, defaultLib)
+		if _, err := os.Stat(caseVariant); !os.IsNotExist(err) {
+			t.Fatalf("expected case-variant custom library %q NOT to be recreated on %s, stat err=%v", caseVariant, runtime.GOOS, err)
+		}
+	}
 }
 
 func TestSidebarScanGenInvalidatesStaleScans(t *testing.T) {
@@ -831,6 +846,34 @@ func TestSidebarScanGenInvalidatesStaleScans(t *testing.T) {
 		!w.isCurrentSidebarScanGen("readme", rootA, readmeA1) ||
 		!w.isCurrentSidebarScanGen("docs", rootB, docsB1) {
 		t.Fatal("expected bumping docs gen for rootA not to invalidate other kinds or roots")
+	}
+
+	// Non-primary active root completing with current docs generation must apply via ApplyProjectIndex.
+	if err := os.MkdirAll(rootA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rootB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	idxA, err := workspace.NewShallowIndex(rootA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Sidebar.SetProjectRoots([]string{rootB, rootA})
+	w.Sidebar.MarkProjectLoading(rootA, false)
+	genA := w.nextSidebarScanGen("docs", rootA)
+	cacheGen := w.Sidebar.CacheGen
+	w.Sidebar.SetProjectRoots([]string{rootB, rootA})
+	w.completeWorkspaceRootScan(rootA, cacheGen, genA, idxA, nil)
+	keyA := strings.ToLower(filepath.Clean(rootA))
+	if w.Sidebar.LoadingRoots[keyA] {
+		t.Fatalf("expected LoadingRoots cleared for non-primary rootA, loading=%+v", w.Sidebar.LoadingRoots)
+	}
+	if w.Sidebar.ProjectTrees[keyA] != idxA {
+		t.Fatalf("expected ProjectTrees populated for non-primary rootA, got %v", w.Sidebar.ProjectTrees[keyA])
+	}
+	if !sameFilePathClean(w.Sidebar.PendingRoot, rootB) {
+		t.Fatalf("expected PendingRoot to stay rootB=%q, got %q", rootB, w.Sidebar.PendingRoot)
 	}
 
 	prevCacheGen := w.Sidebar.CacheGen

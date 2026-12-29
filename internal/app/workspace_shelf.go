@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -82,6 +83,18 @@ func (w *WindowController) isExternalFileForLibrary(cfg config.Config, docPath s
 	return !isSubPath(lib, docPath)
 }
 
+func sameDefaultLibraryPath(a, b string) bool {
+	ca := filepath.Clean(strings.TrimSpace(a))
+	cb := filepath.Clean(strings.TrimSpace(b))
+	if ca == "" || cb == "" || ca == "." || cb == "." {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
 // EnsureInitialLibrary ensures existing/first-time configs initialize a single default library once,
 // while respecting users who explicitly switched back to legacy compatibility workspaces.
 func EnsureInitialLibrary(store *config.Store, defaultLibDir string) string {
@@ -98,7 +111,7 @@ func EnsureInitialLibrary(store *config.Store, defaultLibDir string) string {
 	cfg := store.Get()
 	if lib := cfg.ActiveLibraryRoot(); lib != "" {
 		// Only auto-recreate mdMygo's own default library; missing custom paths stay explicit for user recovery.
-		if defaultLib != "" && sameFilePathClean(lib, defaultLib) {
+		if defaultLib != "" && sameDefaultLibraryPath(lib, defaultLib) {
 			if _, err := os.Stat(lib); os.IsNotExist(err) {
 				if os.MkdirAll(lib, 0o755) == nil {
 					_ = annotstore.EnsureLibraryMarker(lib)
@@ -1106,6 +1119,7 @@ func (w *WindowController) loadProjectSubDirAsync(root, dir string, allMode bool
 	if dir == "" {
 		return
 	}
+	cacheGen := w.Sidebar.CacheGen
 	listFn := func(target string) ([]workspace.Entry, error) {
 		if allMode {
 			return workspace.ListDirAll(target)
@@ -1130,7 +1144,9 @@ func (w *WindowController) loadProjectSubDirAsync(root, dir string, allMode bool
 			return e
 		})
 		w.runOnUI(func() {
-			w.Sidebar.ApplyProjectDirEntries(r, target, entries, allMode, err)
+			if w.Sidebar.CacheGen == cacheGen {
+				w.Sidebar.ApplyProjectDirEntries(r, target, entries, allMode, err)
+			}
 		})
 	}(root, dir)
 }
