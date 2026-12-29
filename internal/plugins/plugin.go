@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,16 +27,33 @@ const ProtocolVersion = 1
 
 // Manifest 描述单个插件的 plugin.json 元数据与暴露命令。
 type Manifest struct {
-	ID          string        `json:"id"`
-	Name        string        `json:"name"`
-	Version     string        `json:"version"`
-	Author      string        `json:"author"`
-	Description string        `json:"description"`
-	Entry       string        `json:"entry"`               // 可执行命令名或相对路径（如 "python", "node", "./plugin.exe"）
-	Args        []string      `json:"args,omitempty"`      // 传递给 Entry 的固定参数（如 ["main.py"]）
-	TimeoutMs   int           `json:"timeoutMs,omitempty"` // 默认 30000 ms
-	Commands    []Command     `json:"commands"`
-	Settings    []SettingSpec `json:"settings,omitempty"`
+	ID              string          `json:"id"`
+	Name            string          `json:"name"`
+	Version         string          `json:"version"`
+	Author          string          `json:"author"`
+	Description     string          `json:"description"`
+	Entry           string          `json:"entry"`               // 可执行命令名或相对路径（如 "python", "node", "./plugin.exe"）
+	Args            []string        `json:"args,omitempty"`      // 传递给 Entry 的固定参数（如 ["main.py"]）
+	TimeoutMs       int             `json:"timeoutMs,omitempty"` // 默认 30000 ms
+	Commands        []Command       `json:"commands"`
+	Settings        []SettingSpec   `json:"settings,omitempty"`
+	UIContributions UIContributions `json:"uiContributions,omitempty"`
+}
+
+// UIContributions declares optional native UI extension slots provided by a plugin.
+type UIContributions struct {
+	ColorPickers []ColorPickerContribution `json:"colorPickers,omitempty"`
+}
+
+// ColorPickerContribution describes a declarative color picker style contributed by a plugin.
+type ColorPickerContribution struct {
+	ID          string   `json:"id"`
+	Style       string   `json:"style"`
+	GlowRing    bool     `json:"glowRing,omitempty"`
+	Diameter    float32  `json:"diameter,omitempty"`
+	OuterRing   []string `json:"outerRing,omitempty"`
+	InnerRing   []string `json:"innerRing,omitempty"`
+	CenterColor string   `json:"centerColor,omitempty"`
 }
 
 // Command 描述插件向 Quick Pick (Ctrl+Shift+P) 与设置面板注册的一条命令。
@@ -88,12 +107,14 @@ type DocumentContext struct {
 type ActionType string
 
 const (
-	ActionInsertAtCursor   ActionType = "insert_at_cursor"
-	ActionReplaceSelection ActionType = "replace_selection"
-	ActionReplaceDocument  ActionType = "replace_document"
-	ActionAppendDocument   ActionType = "append_document"
-	ActionNotify           ActionType = "notify"
-	ActionOpenFile         ActionType = "open_file"
+	ActionInsertAtCursor     ActionType = "insert_at_cursor"
+	ActionReplaceSelection   ActionType = "replace_selection"
+	ActionReplaceDocument    ActionType = "replace_document"
+	ActionAppendDocument     ActionType = "append_document"
+	ActionNotify             ActionType = "notify"
+	ActionOpenFile           ActionType = "open_file"
+	ActionSetTextColor       ActionType = "set_text_color"
+	ActionSetAnnotationColor ActionType = "set_annotation_color"
 )
 
 // Response 是插件通过 stdout 返回的 JSON 结果。
@@ -101,6 +122,7 @@ type Response struct {
 	OK         bool       `json:"ok"`
 	Action     ActionType `json:"action,omitempty"`
 	Text       string     `json:"text,omitempty"`
+	Color      string     `json:"color,omitempty"`
 	FilePath   string     `json:"filePath,omitempty"`
 	Notice     string     `json:"notice,omitempty"`
 	NoticeType string     `json:"noticeType,omitempty"` // "success" | "info" | "warning" | "error"
@@ -125,7 +147,35 @@ func DefaultPluginsDir() string {
 	return filepath.Join(dir, "mdmygo", "plugins")
 }
 
-// NewManager 创建一个插件管理器；dirs 为空时自动使用 DefaultPluginsDir()。
+// DefaultPluginDirs returns the primary user plugin directory followed by any
+// existing local plugins/ folders next to the executable or working directory.
+func DefaultPluginDirs() []string {
+	dirs := []string{DefaultPluginsDir()}
+	seen := map[string]bool{strings.ToLower(filepath.Clean(dirs[0])): true}
+	addIfDir := func(p string) {
+		if strings.TrimSpace(p) == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		key := strings.ToLower(clean)
+		if seen[key] {
+			return
+		}
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			dirs = append(dirs, clean)
+			seen[key] = true
+		}
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		addIfDir(filepath.Join(filepath.Dir(exe), "plugins"))
+	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		addIfDir(filepath.Join(cwd, "plugins"))
+	}
+	return dirs
+}
+
+// NewManager 创建一个插件管理器；dirs 为空时自动使用 DefaultPluginDirs()。
 func NewManager(dirs ...string) *Manager {
 	cleaned := make([]string, 0, len(dirs)+1)
 	for _, d := range dirs {
@@ -134,7 +184,7 @@ func NewManager(dirs ...string) *Manager {
 		}
 	}
 	if len(cleaned) == 0 {
-		cleaned = append(cleaned, DefaultPluginsDir())
+		cleaned = append(cleaned, DefaultPluginDirs()...)
 	}
 	return &Manager{
 		dirs:     cleaned,
@@ -260,6 +310,60 @@ func (m *Manager) Find(id string) (Plugin, bool) {
 		}
 	}
 	return Plugin{}, false
+}
+
+// ActiveColorPicker returns the first enabled plugin color picker contribution,
+// applying optional user setting overrides for glowRing and diameter.
+func (m *Manager) ActiveColorPicker(pluginSettings map[string]map[string]string) (Plugin, ColorPickerContribution, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, p := range m.plugins {
+		if !p.Enabled || len(p.Manifest.UIContributions.ColorPickers) == 0 {
+			continue
+		}
+		for _, cp := range p.Manifest.UIContributions.ColorPickers {
+			if strings.TrimSpace(cp.Style) == "" {
+				continue
+			}
+			out := cp
+			out.OuterRing = append([]string(nil), cp.OuterRing...)
+			out.InnerRing = append([]string(nil), cp.InnerRing...)
+			effective := make(map[string]string, len(p.Manifest.Settings))
+			for _, spec := range p.Manifest.Settings {
+				if spec.Default != "" {
+					effective[spec.Key] = spec.Default
+				}
+			}
+			for k, v := range pluginSettings[p.Manifest.ID] {
+				effective[k] = v
+			}
+			if raw, ok := effective["glowRing"]; ok {
+				switch strings.ToLower(strings.TrimSpace(raw)) {
+				case "true", "1", "yes", "on":
+					out.GlowRing = true
+				case "false", "0", "no", "off":
+					out.GlowRing = false
+				}
+			}
+			if raw, ok := effective["diameter"]; ok {
+				if v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+					out.Diameter = float32(v)
+				}
+			}
+			if math.IsNaN(float64(out.Diameter)) || math.IsInf(float64(out.Diameter), 0) {
+				out.Diameter = 0
+			}
+			if out.Diameter > 0 {
+				if out.Diameter < 160 {
+					out.Diameter = 160
+				} else if out.Diameter > 280 {
+					out.Diameter = 280
+				}
+			}
+			return p, out, true
+		}
+	}
+	return Plugin{}, ColorPickerContribution{}, false
 }
 
 // Execute 启动指定插件进程，通过 stdin 传入 Request JSON，并从 stdout 解析 Response JSON。

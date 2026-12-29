@@ -39,20 +39,23 @@ type State struct {
 	Ch3      string
 	ChA      string
 
-	draggingArea  bool
-	draggingHue   bool
-	draggingAlpha bool
-	dirty         bool
-	hasSynced     bool
-	lastExtColor  ui.Color
-	syncedColor   ui.Color
-	prevHex       string
-	prevCh1       string
-	prevCh2       string
-	prevCh3       string
-	prevChA       string
-	areaW, areaH  float32
-	hueW, alphaW  float32
+	draggingArea      bool
+	draggingHue       bool
+	draggingAlpha     bool
+	dirty             bool
+	hasSynced         bool
+	lastExtColor      ui.Color
+	syncedColor       ui.Color
+	prevHex           string
+	prevCh1           string
+	prevCh2           string
+	prevCh3           string
+	prevChA           string
+	areaW, areaH      float32
+	hueW, alphaW      float32
+	rosetteHoverPlus1 int
+	rosetteW          float32
+	rosetteH          float32
 }
 
 // Reset closes the popover and clears transient drag state.
@@ -65,6 +68,7 @@ func (s *State) Reset() {
 	s.draggingHue = false
 	s.draggingAlpha = false
 	s.dirty = false
+	s.rosetteHoverPlus1 = 0
 }
 
 // OpenForApply opens the picker initialized to c while keeping HexInput empty
@@ -271,9 +275,14 @@ func RenderPopover(c *ui.Context, anchor ui.Element, st *State, opts Options) ui
 	})
 }
 
-// RenderContent builds the full DiceUI Base Color Picker layout inside panel.
+// RenderContent builds the full DiceUI Base Color Picker layout inside panel,
+// or delegates to the active plugin-contributed rosette picker when registered.
 func RenderContent(c *ui.Context, panel ui.Element, st *State, opts Options) {
 	if st == nil {
+		return
+	}
+	if spec := ActiveRosette(); spec != nil {
+		renderRosetteContent(c, panel, st, opts, spec)
 		return
 	}
 	t := c.Theme()

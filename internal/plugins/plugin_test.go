@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -92,5 +93,64 @@ func TestExecuteCustomPluginJSONStdioProtocol(t *testing.T) {
 	}
 	if !resp.OK || resp.Action != ActionReplaceSelection || !strings.Contains(resp.Text, "HELLO:CUSTOM") {
 		t.Fatalf("unexpected plugin response: %+v", resp)
+	}
+}
+
+func TestDeclarativeColorPickerSlotAndColorActions(t *testing.T) {
+	dir := t.TempDir()
+	plugDir := filepath.Join(dir, "rosette-test")
+	if err := os.MkdirAll(plugDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{
+  "id": "rosette-test",
+  "name": "Rosette Test",
+  "version": "1.0.0",
+  "uiContributions": {
+    "colorPickers": [{
+      "id": "main",
+      "style": "rosette",
+      "glowRing": true,
+      "diameter": 212,
+      "outerRing": ["#FF5A4E", "#4EAD75"],
+      "innerRing": ["#FFE4D6"],
+      "centerColor": "#FFFFFF"
+    }]
+  }
+}`
+	if err := os.WriteFile(filepath.Join(plugDir, "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(dir)
+	if _, err := mgr.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	plug, cp, ok := mgr.ActiveColorPicker(map[string]map[string]string{
+		"rosette-test": {"glowRing": "false", "diameter": "500"},
+	})
+	if !ok || plug.Manifest.ID != "rosette-test" {
+		t.Fatalf("expected active color picker plugin, got ok=%v plug=%+v", ok, plug)
+	}
+	if cp.Style != "rosette" || cp.GlowRing || cp.Diameter != 280 {
+		t.Fatalf("unexpected overrides applied: %+v", cp)
+	}
+	if _, cpNaN, ok := mgr.ActiveColorPicker(map[string]map[string]string{
+		"rosette-test": {"diameter": "NaN"},
+	}); !ok || cpNaN.Diameter != 212 {
+		t.Fatalf("expected NaN diameter ignored, got ok=%v cp=%+v", ok, cpNaN)
+	}
+
+	mgr.SetDisabledList([]string{"rosette-test"})
+	if _, _, ok := mgr.ActiveColorPicker(nil); ok {
+		t.Fatal("disabled plugin must not supply an active color picker")
+	}
+
+	var resp Response
+	if err := json.Unmarshal([]byte(`{"ok":true,"action":"set_text_color","color":"#12ABEF"}`), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Action != ActionSetTextColor || resp.Color != "#12ABEF" {
+		t.Fatalf("unexpected color response: %+v", resp)
 	}
 }
