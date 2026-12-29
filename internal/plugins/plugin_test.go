@@ -154,3 +154,18 @@ func TestDeclarativeColorPickerSlotAndColorActions(t *testing.T) {
 		t.Fatalf("unexpected color response: %+v", resp)
 	}
 }
+
+func TestBundledCozyColorPickerManifestLoads(t *testing.T) {
+	pluginsDir := filepath.Join("..", "..", "plugins")
+	mgr := NewManager(pluginsDir)
+	if _, err := mgr.Reload(); err != nil {
+		t.Fatalf("Reload bundled plugins failed: %v", err)
+	}
+	plug, cp, ok := mgr.ActiveColorPicker(nil)
+	if !ok || plug.Manifest.ID != "cozy-color-picker" || cp.Style != "rosette" {
+		t.Fatalf("expected bundled cozy-color-picker rosette active, got ok=%v plug=%+v cp=%+v", ok, plug, cp)
+	}
+	if len(cp.OuterRing) != 12 || len(cp.InnerRing) != 7 || cp.CenterColor != "#FFFFFF" {
+		t.Fatalf("unexpected rosette ring counts: outer=%d inner=%d center=%q", len(cp.OuterRing), len(cp.InnerRing), cp.CenterColor)
+	}
+}

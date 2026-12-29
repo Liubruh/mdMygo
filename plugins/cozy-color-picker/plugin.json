@@ -1,0 +1,57 @@
+{
+  "id": "cozy-color-picker",
+  "name": "Cozy Rosette 取色器",
+  "version": "1.0.0",
+  "author": "mdMygo Community (inspired by Tobias Renström)",
+  "description": "发光彩虹环包裹的同心花瓣圆形取色器：外圈 12 饱和主色、内圈 7 柔和淡色与中心纯白，悬停放大浮起白边，零文字极简交互",
+  "uiContributions": {
+    "colorPickers": [
+      {
+        "id": "cozy-rosette",
+        "style": "rosette",
+        "glowRing": true,
+        "diameter": 212,
+        "outerRing": [
+          "#FF5B4A",
+          "#FF8C2B",
+          "#FFE135",
+          "#8BE04E",
+          "#2EC46E",
+          "#2ED4C6",
+          "#3B9EFF",
+          "#4A66F5",
+          "#9B5BF5",
+          "#E64CE6",
+          "#FF4F9A",
+          "#D92B4B"
+        ],
+        "innerRing": [
+          "#E8E3E1",
+          "#FFF4BF",
+          "#D3F9E2",
+          "#CEF6F4",
+          "#D4E5FF",
+          "#E8DAFF",
+          "#FFD6E8"
+        ],
+        "centerColor": "#FFFFFF"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "key": "glowRing",
+      "label": "启用外围发光彩虹环",
+      "description": "填入 true / false，切换后立即生效",
+      "default": "true",
+      "placeholder": "true"
+    },
+    {
+      "key": "diameter",
+      "label": "花瓣色盘直径 (160 ~ 280)",
+      "description": "控制弹出色盘的逻辑像素尺寸",
+      "default": "212",
+      "placeholder": "212"
+    }
+  ]
+}
