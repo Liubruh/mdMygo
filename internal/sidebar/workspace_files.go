@@ -119,10 +119,40 @@ func (s *State) SetProjectRoots(roots []string) {
 			delete(s.FailedRoots, fk)
 		}
 	}
+	for lk := range s.LoadingRoots {
+		baseKey := strings.TrimPrefix(lk, "all:")
+		if !seen[baseKey] {
+			delete(s.LoadingRoots, lk)
+		}
+	}
+	for rk := range s.LoadingReadmes {
+		if !seen[rk] {
+			delete(s.LoadingReadmes, rk)
+		}
+	}
+	for k := range s.ProjectTrees {
+		if !seen[k] {
+			delete(s.ProjectTrees, k)
+		}
+	}
+	for k := range s.ProjectAllTrees {
+		if !seen[k] {
+			delete(s.ProjectAllTrees, k)
+		}
+	}
+	for k := range s.ProjectReadmes {
+		if !seen[k] {
+			delete(s.ProjectReadmes, k)
+		}
+	}
+	if len(s.FailedRoots) == 0 {
+		s.LastError = ""
+	}
 	if len(cleaned) == 0 {
 		s.PendingRoot = ""
 		s.Tree = nil
 		s.LoadingRoot = ""
+		s.LastError = ""
 		return
 	}
 	primary := cleaned[0]
@@ -214,6 +244,15 @@ func (s *State) MarkProjectReadmesLoading(root string) {
 	s.LoadingReadmes[normRootKey(root)] = true
 }
 
+func (s *State) hasActiveRoot(root string) bool {
+	for _, ar := range s.ProjectRoots() {
+		if sameFilePath(ar, root) {
+			return true
+		}
+	}
+	return false
+}
+
 // ApplyProjectIndex 应用单个项目的浅扫树索引，同时保持主树 s.Tree 同步。
 func (s *State) ApplyProjectIndex(root string, idx *workspace.TreeIndex, allMode bool, err error) {
 	if s == nil {
@@ -230,7 +269,18 @@ func (s *State) ApplyProjectIndex(root string, idx *workspace.TreeIndex, allMode
 			s.LoadingRoot = ""
 		}
 	}
+	if !s.hasActiveRoot(root) {
+		return
+	}
 	if err != nil {
+		if allMode {
+			delete(s.ProjectAllTrees, k)
+		} else {
+			delete(s.ProjectTrees, k)
+			if s.Tree != nil && sameFilePath(s.Tree.Root, root) {
+				s.Tree = nil
+			}
+		}
 		if failKey != "" {
 			if s.FailedRoots == nil {
 				s.FailedRoots = make(map[string]string)
@@ -258,7 +308,7 @@ func (s *State) ApplyProjectIndex(root string, idx *workspace.TreeIndex, allMode
 		}
 		s.ProjectTrees[k] = idx
 		roots := s.ProjectRoots()
-		if len(roots) == 0 || sameFilePath(roots[0], idx.Root) || sameFilePath(s.PendingRoot, idx.Root) {
+		if (len(roots) > 0 && sameFilePath(roots[0], idx.Root)) || sameFilePath(s.PendingRoot, idx.Root) {
 			s.Tree = idx
 			s.PendingRoot = idx.Root
 		}
@@ -308,6 +358,9 @@ func (s *State) ApplyProjectReadmes(root string, docs []workspace.DocMeta) {
 	}
 	k := normRootKey(root)
 	delete(s.LoadingReadmes, k)
+	if !s.hasActiveRoot(root) {
+		return
+	}
 	if s.ProjectReadmes == nil {
 		s.ProjectReadmes = make(map[string][]workspace.DocMeta)
 	}
@@ -453,10 +506,98 @@ func (s *State) InvalidateCaches() {
 	s.ProjectTrees = make(map[string]*workspace.TreeIndex)
 	s.ProjectAllTrees = make(map[string]*workspace.TreeIndex)
 	s.ProjectReadmes = make(map[string][]workspace.DocMeta)
+	s.Tree = nil
+	s.LoadingRoot = ""
 	s.LoadingRoots = make(map[string]bool)
 	s.FailedRoots = make(map[string]string)
+	s.LastError = ""
 	s.LoadingReadmes = make(map[string]bool)
 	s.LoadingDirs = make(map[string]bool)
+	s.CacheGen++
+}
+
+func (s *State) rootLoadError(root string, allMode bool) string {
+	if s == nil || len(s.FailedRoots) == 0 {
+		return ""
+	}
+	rk := normRootKey(root)
+	if rk == "" {
+		return ""
+	}
+	if allMode {
+		if msg := s.FailedRoots["all:"+rk]; msg != "" {
+			return msg
+		}
+	}
+	return s.FailedRoots[rk]
+}
+
+func isMissingDirError(errMsg string) bool {
+	lower := strings.ToLower(errMsg)
+	return strings.Contains(lower, "no such file") ||
+		strings.Contains(lower, "cannot find the file") ||
+		strings.Contains(lower, "cannot find the path") ||
+		strings.Contains(lower, "does not exist")
+}
+
+func (s *State) renderRootErrorCard(c *ui.Context, p Props, fs float32, root, errMsg string, multiRoot bool) {
+	t := c.Theme()
+	missing := isMissingDirError(errMsg)
+	title := i18n.T("无法读取此目录", "Failed to Read Folder")
+	if missing {
+		title = i18n.T("目录不存在或已移动", "Folder Missing or Moved")
+	}
+	card := ui.Column(c.Key("sb-root-err-"+normRootKey(root))).FillWidth().Margin(4, 2).Padding(12, 10).Gap(8).Radius(10)
+	if p.GlassMode {
+		card.Background(liquidglass.FillSubtle(t.Dark)).Border(1, liquidglass.HairlineBorder(t.Dark))
+	} else {
+		card.Background(t.Surface.Alpha(0.55)).Border(1, t.Border.Alpha(0.65))
+	}
+	card.Children(func() {
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icons.AlertWarning).FontSize(fs + 0.5).TextColor(t.Danger).Shrink(0)
+			ui.Text(c, title).FontSize(fs - 0.5).Bold().TextColor(t.Text).Grow(1).MinWidth(0)
+		})
+		ui.Text(c, root).FontSize(fs - 1.5).TextColor(t.TextMuted).FillWidth()
+		if !missing && strings.TrimSpace(errMsg) != "" {
+			ui.Text(c, errMsg).FontSize(fs - 1.5).TextColor(t.Danger).FillWidth()
+		}
+		ui.Row(c).Gap(6).Wrap().FillWidth().Children(func() {
+			if !multiRoot {
+				if p.OnOpenFolder != nil {
+					if ui.PrimaryButton(c.Key("sb-root-err-switch-"+normRootKey(root)), i18n.T("切换文件夹…", "Switch Folder…")).
+						KeepFocus().Shrink(0).FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+						p.OnOpenFolder()
+					}
+				}
+				if p.OnInitDefaultLibrary != nil {
+					if ui.Button(c.Key("sb-root-err-init-"+normRootKey(root)), i18n.T("初始化默认库", "Init Default Library")).
+						KeepFocus().Shrink(0).FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+						p.OnInitDefaultLibrary()
+					}
+				}
+				if p.OnRefreshDir != nil {
+					if ui.Button(c.Key("sb-root-err-retry-"+normRootKey(root)), i18n.T("重试", "Retry")).
+						KeepFocus().Shrink(0).FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+						p.OnRefreshDir()
+					}
+				}
+				return
+			}
+			if p.OnRemoveProjectFolder != nil {
+				if ui.Button(c.Key("sb-root-err-rm-"+normRootKey(root)), i18n.T("从工作区移除", "Remove from Workspace")).
+					KeepFocus().Shrink(0).FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+					p.OnRemoveProjectFolder(root)
+				}
+			}
+			if p.OnRefreshDir != nil {
+				if ui.Button(c.Key("sb-root-err-retry-"+normRootKey(root)), i18n.T("重试", "Retry")).
+					KeepFocus().Shrink(0).FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+					p.OnRefreshDir()
+				}
+			}
+		})
+	})
 }
 
 func (s *State) projectTreeFor(root string, allMode bool) *workspace.TreeIndex {
@@ -483,9 +624,19 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 	if len(roots) == 0 {
 		roots = s.ProjectRoots()
 	}
+	inlineErrorShown := false
+	for _, r := range roots {
+		if len(roots) > 1 && s.CollapsedProjects[normRootKey(r)] {
+			continue
+		}
+		if s.rootLoadError(r, false) != "" && s.projectTreeFor(r, false) == nil {
+			inlineErrorShown = true
+			break
+		}
+	}
 
 	ui.Column(c).Fill().Children(func() {
-		if s.LastError != "" {
+		if s.LastError != "" && !inlineErrorShown {
 			ui.Text(c, i18n.T("读取失败：", "Read failed: ")+s.LastError).FontSize(fs-1).TextColor(t.Danger).Padding(4, 12)
 		}
 
@@ -1153,6 +1304,10 @@ func (s *State) renderSingleLibraryTree(c *ui.Context, p Props, fs float32, root
 			})
 		}
 		if tree == nil {
+			if errMsg := s.rootLoadError(root, false); errMsg != "" {
+				s.renderRootErrorCard(c, p, fs, root, errMsg, false)
+				return
+			}
 			if creatingHere {
 				ui.Box(c).FillWidth().Padding(1, 0).Children(func() {
 					ui.Box(c).FillWidth().Padding(0, 0, 0, treeBaseStart).Children(func() {
@@ -1301,6 +1456,7 @@ func (s *State) renderProjectBlock(
 	}
 
 	tree := s.projectTreeFor(root, allMode)
+	loadErr := s.rootLoadError(root, allMode)
 	collapsed := s.CollapsedProjects[rk] && len(filterTerms) == 0
 	creatingHere := (s.InlineMode == InlineNewFile || s.InlineMode == InlineNewFolder) &&
 		pathWithinRoot(root, s.InlineTargetDir)
@@ -1308,7 +1464,7 @@ func (s *State) renderProjectBlock(
 	countLabel := ""
 	if tree != nil {
 		countLabel = fmt.Sprintf("%d", len(tree.Children[tree.Root]))
-	} else if s.LoadingRoots[rk] || s.LoadingRoots["all:"+rk] {
+	} else if loadErr == "" && (s.LoadingRoots[rk] || s.LoadingRoots["all:"+rk]) {
 		countLabel = "…"
 	}
 
@@ -1323,6 +1479,10 @@ func (s *State) renderProjectBlock(
 		return 0
 	}
 	if tree == nil {
+		if loadErr != "" {
+			s.renderRootErrorCard(c, p, fs, root, loadErr, multiRoot)
+			return 0
+		}
 		if creatingHere {
 			s.renderInlineTreeRow(c, p, fs, s.InlineMode == InlineNewFolder, "")
 		}

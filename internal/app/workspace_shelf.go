@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -82,38 +83,60 @@ func (w *WindowController) isExternalFileForLibrary(cfg config.Config, docPath s
 	return !isSubPath(lib, docPath)
 }
 
+func sameDefaultLibraryPath(a, b string) bool {
+	ca := filepath.Clean(strings.TrimSpace(a))
+	cb := filepath.Clean(strings.TrimSpace(b))
+	if ca == "" || cb == "" || ca == "." || cb == "." {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
 // EnsureInitialLibrary ensures existing/first-time configs initialize a single default library once,
 // while respecting users who explicitly switched back to legacy compatibility workspaces.
 func EnsureInitialLibrary(store *config.Store, defaultLibDir string) string {
 	if store == nil {
 		return ""
 	}
+	defaultLib := strings.TrimSpace(defaultLibDir)
+	if defaultLib != "" {
+		if abs, err := filepath.Abs(defaultLib); err == nil {
+			defaultLib = abs
+		}
+		defaultLib = filepath.Clean(defaultLib)
+	}
 	cfg := store.Get()
 	if lib := cfg.ActiveLibraryRoot(); lib != "" {
+		// Only auto-recreate mdMygo's own default library; missing custom paths stay explicit for user recovery.
+		if defaultLib != "" && sameDefaultLibraryPath(lib, defaultLib) {
+			if _, err := os.Stat(lib); os.IsNotExist(err) {
+				if os.MkdirAll(lib, 0o755) == nil {
+					_ = annotstore.EnsureLibraryMarker(lib)
+				}
+			}
+		}
 		return lib
 	}
 	if len(cfg.Libraries) > 0 {
 		return ""
 	}
-	libDir := strings.TrimSpace(defaultLibDir)
-	if libDir == "" {
+	if defaultLib == "" {
 		return ""
 	}
-	if abs, err := filepath.Abs(libDir); err == nil {
-		libDir = abs
-	}
-	libDir = filepath.Clean(libDir)
-	if err := os.MkdirAll(libDir, 0o755); err != nil {
+	if err := os.MkdirAll(defaultLib, 0o755); err != nil {
 		return ""
 	}
-	if err := annotstore.EnsureLibraryMarker(libDir); err != nil {
+	if err := annotstore.EnsureLibraryMarker(defaultLib); err != nil {
 		return ""
 	}
-	annotstore.SetLibraryRoot(libDir)
+	annotstore.SetLibraryRoot(defaultLib)
 	_ = store.Update(func(c *config.Config) {
-		c.SetActiveLibrary(libDir)
+		c.SetActiveLibrary(defaultLib)
 	})
-	return libDir
+	return defaultLib
 }
 
 func (w *WindowController) resolveTargetLibraryRoot() (libRoot string, alreadyConfigured bool) {
@@ -1054,6 +1077,12 @@ func (w *WindowController) loadProjectRootAsync(root string, allMode bool) {
 	if root == "" {
 		return
 	}
+	kind := "docs"
+	if allMode {
+		kind = "all"
+	}
+	gen := w.nextSidebarScanGen(kind, root)
+	cacheGen := w.Sidebar.CacheGen
 	w.Sidebar.MarkProjectLoading(root, allMode)
 	scan := func(target string) (*workspace.TreeIndex, error) {
 		if allMode {
@@ -1079,7 +1108,9 @@ func (w *WindowController) loadProjectRootAsync(root string, allMode bool) {
 			return e
 		})
 		w.runOnUI(func() {
-			w.Sidebar.ApplyProjectIndex(target, idx, allMode, err)
+			if w.Sidebar.CacheGen == cacheGen && w.isCurrentSidebarScanGen(kind, target, gen) {
+				w.Sidebar.ApplyProjectIndex(target, idx, allMode, err)
+			}
 		})
 	}(root)
 }
@@ -1088,6 +1119,7 @@ func (w *WindowController) loadProjectSubDirAsync(root, dir string, allMode bool
 	if dir == "" {
 		return
 	}
+	cacheGen := w.Sidebar.CacheGen
 	listFn := func(target string) ([]workspace.Entry, error) {
 		if allMode {
 			return workspace.ListDirAll(target)
@@ -1112,7 +1144,9 @@ func (w *WindowController) loadProjectSubDirAsync(root, dir string, allMode bool
 			return e
 		})
 		w.runOnUI(func() {
-			w.Sidebar.ApplyProjectDirEntries(r, target, entries, allMode, err)
+			if w.Sidebar.CacheGen == cacheGen {
+				w.Sidebar.ApplyProjectDirEntries(r, target, entries, allMode, err)
+			}
 		})
 	}(root, dir)
 }
@@ -1121,6 +1155,8 @@ func (w *WindowController) loadProjectReadmesAsync(root string) {
 	if root == "" {
 		return
 	}
+	gen := w.nextSidebarScanGen("readme", root)
+	cacheGen := w.Sidebar.CacheGen
 	w.Sidebar.MarkProjectReadmesLoading(root)
 	if w.Win == nil {
 		docs := workspace.ScanReadmes(root, 400)
@@ -1130,7 +1166,9 @@ func (w *WindowController) loadProjectReadmesAsync(root string) {
 	go func(target string) {
 		docs := workspace.ScanReadmes(target, 400)
 		w.runOnUI(func() {
-			w.Sidebar.ApplyProjectReadmes(target, docs)
+			if w.Sidebar.CacheGen == cacheGen && w.isCurrentSidebarScanGen("readme", target, gen) {
+				w.Sidebar.ApplyProjectReadmes(target, docs)
+			}
 		})
 	}(root)
 }

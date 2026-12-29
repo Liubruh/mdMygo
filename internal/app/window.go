@@ -179,6 +179,7 @@ type WindowController struct {
 	backlinksRoot      string
 	backlinks          []search.WorkspaceMatch
 	backlinksGen       uint64
+	sidebarScanGen     map[string]uint64
 	backlinksExpanded  bool
 	backlinksBusy      bool
 
@@ -560,10 +561,40 @@ func (w *WindowController) loadFolderInternal(dir string, switchToFilesTab bool)
 	}
 }
 
+func sidebarScanKey(kind, root string) string {
+	return kind + ":" + strings.ToLower(filepath.Clean(strings.TrimSpace(root)))
+}
+
+func (w *WindowController) nextSidebarScanGen(kind, root string) uint64 {
+	if w.sidebarScanGen == nil {
+		w.sidebarScanGen = make(map[string]uint64)
+	}
+	k := sidebarScanKey(kind, root)
+	w.sidebarScanGen[k]++
+	return w.sidebarScanGen[k]
+}
+
+func (w *WindowController) isCurrentSidebarScanGen(kind, root string, gen uint64) bool {
+	return w.sidebarScanGen[sidebarScanKey(kind, root)] == gen
+}
+
+func (w *WindowController) completeWorkspaceRootScan(target string, cacheGen, gen uint64, idx *workspace.TreeIndex, err error) {
+	if w.Sidebar.CacheGen != cacheGen || !w.isCurrentSidebarScanGen("docs", target, gen) {
+		return
+	}
+	if strings.EqualFold(filepath.Clean(w.Sidebar.PendingRoot), filepath.Clean(target)) {
+		w.Sidebar.ApplyIndex(idx, err)
+	} else {
+		w.Sidebar.ApplyProjectIndex(target, idx, false, err)
+	}
+}
+
 func (w *WindowController) loadWorkspaceRootAsync(root string) {
 	if root == "" {
 		return
 	}
+	gen := w.nextSidebarScanGen("docs", root)
+	cacheGen := w.Sidebar.CacheGen
 	w.Sidebar.MarkRootLoading(root)
 	if w.Win == nil {
 		var idx *workspace.TreeIndex
@@ -583,9 +614,7 @@ func (w *WindowController) loadWorkspaceRootAsync(root string) {
 			return e
 		})
 		w.runOnUI(func() {
-			if strings.EqualFold(filepath.Clean(w.Sidebar.PendingRoot), filepath.Clean(target)) {
-				w.Sidebar.ApplyIndex(idx, err)
-			}
+			w.completeWorkspaceRootScan(target, cacheGen, gen, idx, err)
 		})
 	}(root)
 }
@@ -594,6 +623,7 @@ func (w *WindowController) loadWorkspaceSubDirAsync(dir string) {
 	if dir == "" {
 		return
 	}
+	cacheGen := w.Sidebar.CacheGen
 	if w.Win == nil {
 		var entries []workspace.Entry
 		err := w.Guard.RunWithError("sidebar", func() error {
@@ -612,7 +642,9 @@ func (w *WindowController) loadWorkspaceSubDirAsync(dir string) {
 			return e
 		})
 		w.runOnUI(func() {
-			w.Sidebar.ApplyDirEntries(target, entries, err)
+			if w.Sidebar.CacheGen == cacheGen {
+				w.Sidebar.ApplyDirEntries(target, entries, err)
+			}
 		})
 	}(dir)
 }
@@ -3993,10 +4025,21 @@ func (w *WindowController) RefreshWorkspace() {
 	}
 
 	w.Sidebar.InvalidateCaches()
+	w.Sidebar.SetProjectRoots(roots)
+	cacheGen := w.Sidebar.CacheGen
 	w.refreshShelfMetaAsync(true)
 
 	for _, r := range roots {
 		targetRoot := r
+		docsGen := w.nextSidebarScanGen("docs", targetRoot)
+		var allGen uint64
+		if allMode {
+			allGen = w.nextSidebarScanGen("all", targetRoot)
+		}
+		var readmeGen uint64
+		if viewMode == config.FileViewReadme {
+			readmeGen = w.nextSidebarScanGen("readme", targetRoot)
+		}
 		if w.Win == nil {
 			var idx *workspace.TreeIndex
 			err := w.Guard.RunWithError("sidebar", func() error {
@@ -4006,9 +4049,8 @@ func (w *WindowController) RefreshWorkspace() {
 			})
 			w.Sidebar.ApplyProjectIndex(targetRoot, idx, false, err)
 			if allMode {
-				if allIdx, aerr := refreshOne(targetRoot, true); aerr == nil {
-					w.Sidebar.ApplyProjectIndex(targetRoot, allIdx, true, nil)
-				}
+				allIdx, aerr := refreshOne(targetRoot, true)
+				w.Sidebar.ApplyProjectIndex(targetRoot, allIdx, true, aerr)
 			}
 			if viewMode == config.FileViewReadme {
 				w.Sidebar.ApplyProjectReadmes(targetRoot, workspace.ScanReadmes(targetRoot, 400))
@@ -4022,7 +4064,7 @@ func (w *WindowController) RefreshWorkspace() {
 		if viewMode == config.FileViewReadme {
 			w.Sidebar.MarkProjectReadmesLoading(targetRoot)
 		}
-		go func(root string) {
+		go func(root string, dGen, aGen, rGen uint64) {
 			var idx *workspace.TreeIndex
 			err := w.Guard.RunWithError("sidebar", func() error {
 				var e error
@@ -4030,23 +4072,33 @@ func (w *WindowController) RefreshWorkspace() {
 				return e
 			})
 			var allIdx *workspace.TreeIndex
+			var allErr error
 			if allMode {
-				allIdx, _ = refreshOne(root, true)
+				allErr = w.Guard.RunWithError("sidebar", func() error {
+					var e error
+					allIdx, e = refreshOne(root, true)
+					return e
+				})
 			}
 			var readmes []workspace.DocMeta
 			if viewMode == config.FileViewReadme {
 				readmes = workspace.ScanReadmes(root, 400)
 			}
 			w.runOnUI(func() {
-				w.Sidebar.ApplyProjectIndex(root, idx, false, err)
-				if allMode && allIdx != nil {
-					w.Sidebar.ApplyProjectIndex(root, allIdx, true, nil)
+				if w.Sidebar.CacheGen != cacheGen {
+					return
 				}
-				if viewMode == config.FileViewReadme {
+				if w.isCurrentSidebarScanGen("docs", root, dGen) {
+					w.Sidebar.ApplyProjectIndex(root, idx, false, err)
+				}
+				if allMode && w.isCurrentSidebarScanGen("all", root, aGen) {
+					w.Sidebar.ApplyProjectIndex(root, allIdx, true, allErr)
+				}
+				if viewMode == config.FileViewReadme && w.isCurrentSidebarScanGen("readme", root, rGen) {
 					w.Sidebar.ApplyProjectReadmes(root, readmes)
 				}
 			})
-		}(targetRoot)
+		}(targetRoot, docsGen, allGen, readmeGen)
 	}
 }
 

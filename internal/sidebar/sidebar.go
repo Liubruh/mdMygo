@@ -141,6 +141,7 @@ type State struct {
 	LoadingRoots      map[string]bool
 	FailedRoots       map[string]string
 	LoadingReadmes    map[string]bool
+	CacheGen          uint64
 	CollapsedProjects map[string]bool
 	ShelfCollapsed    bool
 	ShelfModTimes     map[string]int64
@@ -223,13 +224,14 @@ func (s *State) SetPendingRoot(root string) {
 		}
 		return
 	}
-	s.PendingRoot = root
-	s.ProjectRootsList = []string{root}
-	if s.Tree != nil && !sameFilePath(s.Tree.Root, root) {
-		s.Tree = nil
+	hadTree := s.Tree != nil
+	prevRoot := s.RootPath()
+	s.SetProjectRoots([]string{root})
+	if s.LoadingRoot != "" && !sameFilePath(s.LoadingRoot, root) {
 		s.LoadingRoot = ""
+	}
+	if s.Tree == nil && (hadTree || prevRoot == "" || !sameFilePath(prevRoot, root)) {
 		s.LoadingDirs = make(map[string]bool)
-		s.LastError = ""
 		s.TreeOutline.Open.Clear()
 		s.TreeOutline.Generation++
 	}
@@ -266,8 +268,25 @@ func (s *State) ApplyIndex(idx *workspace.TreeIndex, err error) {
 	if s == nil {
 		return
 	}
+	targetRoot := s.LoadingRoot
+	if targetRoot == "" {
+		targetRoot = s.PendingRoot
+	}
 	s.LoadingRoot = ""
+	if k := normRootKey(targetRoot); k != "" {
+		delete(s.LoadingRoots, k)
+	}
 	if err != nil {
+		if s.Tree != nil && targetRoot != "" && sameFilePath(s.Tree.Root, targetRoot) {
+			s.Tree = nil
+		}
+		if k := normRootKey(targetRoot); k != "" {
+			delete(s.ProjectTrees, k)
+			if s.FailedRoots == nil {
+				s.FailedRoots = make(map[string]string)
+			}
+			s.FailedRoots[k] = err.Error()
+		}
 		s.LastError = err.Error()
 		return
 	}
@@ -279,11 +298,15 @@ func (s *State) ApplyIndex(idx *workspace.TreeIndex, err error) {
 	if s.ProjectTrees == nil {
 		s.ProjectTrees = make(map[string]*workspace.TreeIndex)
 	}
-	s.ProjectTrees[normRootKey(idx.Root)] = idx
+	rk := normRootKey(idx.Root)
+	s.ProjectTrees[rk] = idx
 	if len(s.ProjectRootsList) == 0 {
 		s.ProjectRootsList = []string{idx.Root}
 	}
-	delete(s.LoadingRoots, normRootKey(idx.Root))
+	delete(s.LoadingRoots, rk)
+	if s.FailedRoots != nil {
+		delete(s.FailedRoots, rk)
+	}
 	s.LoadingDirs = make(map[string]bool)
 	s.LastError = ""
 	s.TreeOutline.Open.Add(idx.Root)
