@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Liubruh/mdMygo/internal/colorpicker"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/notepopover"
 	"github.com/Liubruh/mdMygo/internal/pdfannot"
@@ -110,24 +111,28 @@ type TabState struct {
 	SearchResultRev uint64
 
 	// 文本/框选/手写/图形拖拽临时状态
-	PendingSel       *PendingSelection
-	EditPopAnn       string
-	EditPopPageUID   string
-	EditPopNormX     float32
-	EditPopNormY     float32
-	EditPop          notepopover.State
-	PopNoteEditingID string
-	PopNoteEditor    *editor.State
-	PopNoteNeedFocus bool
-	PopNotePrefix    string
-	PopNoteSuffix    string
-	Laser            []LaserStroke
-	hoverSel         *PendingSelection
-	selDragPage      int
-	selStartIdx      int
-	selStartX        float32
-	selStartY        float32
-	selActive        bool
+	PendingSel            *PendingSelection
+	EditPopAnn            string
+	EditPopPageUID        string
+	EditPopNormX          float32
+	EditPopNormY          float32
+	EditPop               notepopover.State
+	PopNoteEditingID      string
+	PopNoteEditor         *editor.State
+	PopNoteNeedFocus      bool
+	PopNotePrefix         string
+	PopNoteSuffix         string
+	SelColorPicker        colorpicker.State
+	EditPopColorPicker    colorpicker.State
+	SubToolbarColorPicker colorpicker.State
+	subToolbarColorTarget string
+	Laser                 []LaserStroke
+	hoverSel              *PendingSelection
+	selDragPage           int
+	selStartIdx           int
+	selStartX             float32
+	selStartY             float32
+	selActive             bool
 
 	inkDraftPage   int
 	inkDraft       *pdfannot.Annotation
@@ -805,6 +810,9 @@ func (ts *TabState) OpenEditPopover(annID, pageUID string, normX, normY float32)
 	if ts.PopNoteEditingID != "" && ts.PopNoteEditingID != annID {
 		ts.CommitPopoverNoteEdit()
 	}
+	if ts.EditPopAnn != annID {
+		ts.EditPopColorPicker.Reset()
+	}
 	ts.PendingSel = nil
 	ts.ActiveAnnID = annID
 	ts.EditPopAnn = annID
@@ -892,6 +900,7 @@ func (ts *TabState) CloseEditPopover() {
 	}
 	ts.CommitPopoverNoteEdit()
 	ts.EditPopAnn = ""
+	ts.EditPopColorPicker.Reset()
 	ts.EditPop.Reset()
 }
 
@@ -1057,6 +1066,7 @@ func (ts *TabState) DeleteAnnotation(id string) {
 			}
 			if ts.EditPopAnn == id {
 				ts.EditPopAnn = ""
+				ts.EditPopColorPicker.Reset()
 				ts.EditPop.Reset()
 			}
 			ts.commitChange()
@@ -1202,6 +1212,7 @@ func (ts *TabState) Undo() bool {
 	ts.PopNoteNeedFocus = false
 	ts.Annot = prev
 	ts.EditPopAnn = ""
+	ts.EditPopColorPicker.Reset()
 	ts.EditPop.Reset()
 	ts.commitChange()
 	return true
@@ -1226,6 +1237,7 @@ func (ts *TabState) Redo() bool {
 	ts.PopNoteNeedFocus = false
 	ts.Annot = next
 	ts.EditPopAnn = ""
+	ts.EditPopColorPicker.Reset()
 	ts.EditPop.Reset()
 	ts.commitChange()
 	return true
@@ -1520,7 +1532,8 @@ func (ts *TabState) Close() {
 }
 
 func mapInkHexToColorName(hex string) string {
-	switch strings.ToUpper(strings.TrimSpace(hex)) {
+	trimmed := strings.ToUpper(strings.TrimSpace(hex))
+	switch trimmed {
 	case "#E5484D", "#DF6B93":
 		return pdfannot.ColorPink
 	case "#3B82F6", "#5B8DEF":
@@ -1529,7 +1542,12 @@ func mapInkHexToColorName(hex string) string {
 		return pdfannot.ColorGreen
 	case "#9B7BEA":
 		return pdfannot.ColorPurple
+	case "#E5A93C":
+		return pdfannot.ColorYellow
 	default:
+		if norm := pdfannot.NormalizeColor(trimmed); strings.HasPrefix(norm, "#") {
+			return norm
+		}
 		return pdfannot.ColorYellow
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Liubruh/mdMygo/internal/annotations"
 	"github.com/Liubruh/mdMygo/internal/annotbar"
+	"github.com/Liubruh/mdMygo/internal/colorpicker"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
@@ -1010,7 +1011,11 @@ func (w *WindowController) syncNoteEditorDraftLive() {
 }
 
 func annotationColorLabel(colName string) string {
-	switch annotations.NormalizeColor(colName) {
+	norm := annotations.NormalizeColor(colName)
+	if strings.HasPrefix(norm, "#") {
+		return norm
+	}
+	switch norm {
 	case annotations.ColorGreen:
 		return i18n.T("鼠尾草绿", "Sage Green")
 	case annotations.ColorBlue:
@@ -1173,12 +1178,19 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 	}
 	if w.Palette.Open || w.Settings.Open || w.Finding || w.WorkspaceSearchOpen || w.QuickFinderOpen || w.BlockPickerOpen || (w.AI.open && w.AI.target.tab == tab) {
 		w.textColorPicker.open = false
+		w.annColorPicker.Reset()
 		return
 	}
 	sels := tab.Editor.Selections()
 	if len(sels) != 1 || sels[0].End() <= sels[0].Start() {
 		w.textColorPicker.open = false
+		w.annColorPicker.Reset()
 		return
+	}
+	if w.annColorPickerTabID != tab.ID || w.annColorPickerSel != sels[0] {
+		w.annColorPicker.Reset()
+		w.annColorPickerTabID = tab.ID
+		w.annColorPickerSel = sels[0]
 	}
 	canColor := canChangeTextColor(tab)
 	if !cfg.ShowAnnotations && !canColor {
@@ -1305,12 +1317,14 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 		GlassEffect:   cfg.GlassEffect,
 		DarkSurface:   t.Dark,
 		ActiveColor:   activeCol,
+		ColorPicker:   &w.annColorPicker,
 		OnSelectColor: w.setAnnotationColorPreference,
 		StyleActions:  styleActions,
 		ExtraActions:  extraActions,
 	}
 	if !cfg.ShowAnnotations {
 		opts.OnSelectColor = nil
+		opts.ColorPicker = nil
 		opts.StyleActions = nil
 	}
 	if width := opts.Width(); viewW > 0 && px+width > viewW-10 {
@@ -1371,6 +1385,7 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 
 	if !w.AnnotationColorPopOpen && w.AnnotationColorPopID != "" {
 		w.AnnotationColorPopID = ""
+		w.mdDrawerColorPicker.Reset()
 	}
 
 	t := c.Theme()
@@ -1390,14 +1405,10 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 	panelBg := t.Surface
 	line := t.Border
 	hoverBg := t.Border.Alpha(0.32)
-	popBg := t.Background
-	shadowCol := ui.RGBA(15, 23, 42, 0.10)
 	pillTrackBg := t.Border.Alpha(0.38)
 	activePillShadow := ui.RGBA(15, 23, 42, 0.08)
 	if t.Dark {
 		hoverBg = ui.RGBA(255, 255, 255, 0.06)
-		popBg = t.Surface
-		shadowCol = ui.RGBA(0, 0, 0, 0.45)
 		pillTrackBg = t.Background.Alpha(0.55)
 		activePillShadow = ui.RGBA(0, 0, 0, 0.35)
 	}
@@ -1542,71 +1553,70 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 											if w.AnnotationColorPopOpen && w.AnnotationColorPopID == n.ID {
 												w.AnnotationColorPopOpen = false
 												w.AnnotationColorPopID = ""
+												w.mdDrawerColorPicker.Reset()
 											} else {
 												w.AnnotationColorPopID = n.ID
 												w.AnnotationColorPopOpen = true
+												w.mdDrawerColorPicker.Open = true
+												w.mdDrawerColorPicker.SyncColor(livepreview.HighlightAccentColor(n.Color))
 											}
 										}
 										if w.AnnotationColorPopOpen && w.AnnotationColorPopID == n.ID {
 											noteID := n.ID
+											normCol := annotations.NormalizeColor(n.Color)
 											ui.PopoverBase(c, dotBtn, &w.AnnotationColorPopOpen, func(panel ui.Element) {
-												panel.Padding(3, 4).Gap(2)
-												if cfg.GlassEffect {
-													liquidglass.Apply(panel, t, liquidglass.KindStrong, 10)
-												} else {
-													panel.Radius(7).Background(popBg).Border(1, line).Shadow(0, 6, 20, 0, shadowCol)
-												}
-												panel.Children(func() {
-													ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-														for _, cn := range annotations.AllColors {
-															col := cn
-															swCol := livepreview.HighlightAccentColor(col)
-															sw := ui.Button(c.Key("ann-sw-"+noteID+"-"+col), "").KeepFocus().
-																Label(annotationColorLabel(col)).Tooltip(annotationColorLabel(col)).
-																Size(20, 20).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
-																Border(0, ui.Transparent).Background(ui.Transparent)
-															if sw.Hovered() {
-																sw.Background(hoverBg)
-															}
-															sw.Children(func() {
-																bdrCol := ui.RGBA(0, 0, 0, 0.08)
-																bdrW := float32(0.8)
-																if annotations.NormalizeColor(n.Color) == col {
-																	bdrCol = t.Text
-																	bdrW = 1.6
-																}
-																ui.Box(c).Size(11, 11).Radius(999).Background(swCol).Border(bdrW, bdrCol)
-															})
-															if sw.Clicked() {
-																w.setAnnotationColor(tab, noteID, col)
-																w.AnnotationColorPopOpen = false
-																w.AnnotationColorPopID = ""
-															}
-														}
-														if n.Kind == annotations.TargetText {
-															ui.Box(c).Width(1).Height(13).Margin(0, 3).Background(line).Shrink(0)
+												w.mdDrawerColorPicker.Open = w.AnnotationColorPopOpen
+												var footer func(c *ui.Context)
+												if n.Kind == annotations.TargetText {
+													footer = func(c *ui.Context) {
+														ui.Row(c).FillWidth().Gap(3).AlignItems(ui.Center).
+															Padding(6, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(line).Children(func() {
 															curStyle := annotations.NormalizeStyle(n.Style)
 															for _, st := range annotbar.AllStyles {
 																s := st
 																sLbl := annotbar.StyleLabel(s)
-																sb := ui.Button(c.Key("ann-st-"+noteID+"-"+s), "").KeepFocus().
+																sb := ui.Button(c.Key("ann-st-"+noteID+"-"+s), "").KeepFocus().Shrink(0).
 																	Label(sLbl).Tooltip(sLbl).
-																	Size(20, 20).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
+																	Size(24, 24).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
 																	Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
 																if curStyle == s {
 																	sb.Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
 																} else if sb.Hovered() {
 																	sb.Background(hoverBg).TextColor(t.Text)
 																}
-																sb.Children(func() { ui.Icon(c, annotbar.StyleIcon(s)).FontSize(12.5) })
+																sb.Children(func() { ui.Icon(c, annotbar.StyleIcon(s)).FontSize(13.5) })
 																if sb.Clicked() {
 																	w.setAnnotationStyle(tab, noteID, s)
 																	w.AnnotationColorPopOpen = false
 																	w.AnnotationColorPopID = ""
+																	w.mdDrawerColorPicker.Reset()
 																}
 															}
+														})
+													}
+												}
+												colorpicker.RenderContent(c, panel, &w.mdDrawerColorPicker, colorpicker.Options{
+													Key:           "ann-cp-" + noteID,
+													Title:         i18n.T("批注颜色", "Highlight Color"),
+													CurrentValue:  normCol,
+													CurrentColor:  livepreview.HighlightAccentColor(normCol),
+													Swatches:      annotbar.PresetSwatches(),
+													CloseOnSwatch: true,
+													GlassEffect:   cfg.GlassEffect,
+													DarkSurface:   t.Dark,
+													OnCommit: func(val string, _ ui.Color, hex string) {
+														targetCol := val
+														if targetCol == "" {
+															targetCol = hex
 														}
-													})
+														w.setAnnotationColor(tab, noteID, targetCol)
+														if !w.mdDrawerColorPicker.Open || annotbar.IsPresetColor(targetCol) {
+															w.AnnotationColorPopOpen = false
+															w.AnnotationColorPopID = ""
+															w.mdDrawerColorPicker.Reset()
+														}
+													},
+													Footer: footer,
 												})
 											})
 										}
@@ -1763,6 +1773,9 @@ func (w *WindowController) OpenMarkdownNotePopover(tab *EditorTab, noteID string
 	if tab == nil || noteID == "" {
 		return
 	}
+	if w.mdNotePopAnnID != noteID {
+		w.mdNotePopColorPicker.Reset()
+	}
 	if w.mdNotePopEditingID != "" && w.mdNotePopEditingID != noteID {
 		w.commitMarkdownPopoverNoteEdit()
 	}
@@ -1780,6 +1793,7 @@ func (w *WindowController) closeMarkdownNotePopoverNoCommit() {
 	w.mdNotePopEditingID = ""
 	w.mdNotePopEditor = nil
 	w.mdNotePopNeedFocus = false
+	w.mdNotePopColorPicker.Reset()
 	w.mdNotePop.Reset()
 }
 
@@ -1923,15 +1937,16 @@ func (w *WindowController) renderMarkdownNotePopoverForTab(c *ui.Context, cfg co
 		DarkSurface:     t.Dark,
 		Editing:         editingNote,
 		HasBody:         hasBody,
-		SuppressDismiss: w.mdNotePopNeedFocus || lightboxOpen,
+		SuppressDismiss: w.mdNotePopNeedFocus || lightboxOpen || w.mdNotePopColorPicker.Open,
 		OnDismiss:       w.closeMarkdownNotePopover,
 		RenderHeader: func(c *ui.Context, line, fg, idle, hoverBg ui.Color) bool {
 			closed := false
 			ui.Row(c.Key("md-ep-bar")).FillWidth().Height(36).Padding(0, 8).Gap(2).AlignItems(ui.Center).Children(func() {
+				normCol := annotations.NormalizeColor(target.Color)
 				for _, cn := range annotations.AllColors {
 					colName := cn
 					dotCol := livepreview.HighlightAccentColor(colName)
-					selected := annotations.NormalizeColor(target.Color) == colName
+					selected := normCol == colName
 					cTip := annotbar.ColorLabel(colName)
 					sw := ui.Button(c.Key("md-ep-c-"+colName), "").KeepFocus().Shrink(0).Label(cTip).Tooltip(cTip).
 						Size(22, 22).Padding(0).Radius(999).Center().Cursor(ui.CursorPointer).
@@ -1952,10 +1967,45 @@ func (w *WindowController) renderMarkdownNotePopoverForTab(c *ui.Context, cfg co
 						}
 					})
 					if sw.Clicked() {
+						w.mdNotePopColorPicker.Reset()
 						w.setAnnotationColor(tab, target.ID, colName)
 						target.Color = colName
+						normCol = colName
 					}
 				}
+				mdTrig := colorpicker.RenderTrigger(c, "md-ep-c-custom", colorpicker.TriggerOptions{
+					Active:    !annotbar.IsPresetColor(normCol),
+					Color:     livepreview.HighlightAccentColor(normCol),
+					Label:     i18n.T("自定义批注颜色", "Custom Highlight Color"),
+					Size:      22,
+					DotSize:   12,
+					RingColor: fg,
+					HoverBg:   hoverBg,
+					OnClick: func() {
+						w.mdNotePopColorPicker.Open = !w.mdNotePopColorPicker.Open
+						if w.mdNotePopColorPicker.Open {
+							w.mdNotePopColorPicker.SyncColor(livepreview.HighlightAccentColor(normCol))
+						}
+					},
+				})
+				colorpicker.RenderPopover(c, mdTrig, &w.mdNotePopColorPicker, colorpicker.Options{
+					Key:           "md-ep-cp",
+					Title:         i18n.T("批注颜色", "Highlight Color"),
+					CurrentValue:  normCol,
+					CurrentColor:  livepreview.HighlightAccentColor(normCol),
+					Swatches:      annotbar.PresetSwatches(),
+					CloseOnSwatch: true,
+					GlassEffect:   cfg.GlassEffect,
+					DarkSurface:   t.Dark,
+					OnCommit: func(val string, _ ui.Color, hex string) {
+						next := val
+						if next == "" {
+							next = hex
+						}
+						w.setAnnotationColor(tab, target.ID, next)
+						target.Color = next
+					},
+				})
 
 				if target.Kind == annotations.TargetText {
 					ui.Box(c).Width(1).Height(14).Margin(0, 4).Background(line).Shrink(0)
