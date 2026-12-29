@@ -691,6 +691,7 @@ func (w *WindowController) ensurePluginsLoadedAsync() {
 			_ = w.Plugins.EnsureStarterPlugins()
 			_, _ = w.Plugins.Reload()
 		})
+		w.syncActivePluginColorPicker()
 		w.pluginsLoading = false
 		return
 	}
@@ -700,6 +701,7 @@ func (w *WindowController) ensurePluginsLoadedAsync() {
 			_, _ = w.Plugins.Reload()
 		})
 		w.runOnUI(func() {
+			w.syncActivePluginColorPicker()
 			w.pluginsLoading = false
 		})
 	}()
@@ -4459,6 +4461,7 @@ func (w *WindowController) ReloadPlugins() {
 		list, _ := w.Plugins.Reload()
 		count = len(list)
 	})
+	w.syncActivePluginColorPicker()
 	w.notify(i18n.T("已重新扫描插件", "Plugins Rescanned"), i18n.Tf("当前共发现 %d 个插件", "Found %d plugins", count), "success")
 }
 
@@ -4503,6 +4506,7 @@ func (w *WindowController) TogglePluginEnabled(id string, enabled bool) {
 	})
 	if w.Plugins != nil {
 		w.Plugins.SetDisabledList(w.currentConfig().DisabledPlugins)
+		w.syncActivePluginColorPicker()
 	}
 }
 
@@ -4516,6 +4520,39 @@ func (w *WindowController) SetPluginSetting(pluginID, key, value string) {
 		}
 		c.PluginSettings[pluginID][key] = value
 	})
+	w.syncActivePluginColorPicker()
+}
+
+func (w *WindowController) syncActivePluginColorPicker() {
+	if w.Plugins == nil {
+		colorpicker.SetActiveRosette(nil)
+		return
+	}
+	plug, cp, ok := w.Plugins.ActiveColorPicker(w.currentConfig().PluginSettings)
+	if !ok || !strings.EqualFold(cp.Style, "rosette") {
+		colorpicker.SetActiveRosette(nil)
+		return
+	}
+	parseColors := func(list []string) []ui.Color {
+		out := make([]ui.Color, 0, len(list))
+		for _, hx := range list {
+			if col, valid := colorpicker.ParseHex(hx); valid {
+				out = append(out, col)
+			}
+		}
+		return out
+	}
+	spec := &colorpicker.RosetteSpec{
+		PluginID:  plug.Manifest.ID,
+		GlowRing:  cp.GlowRing,
+		Diameter:  cp.Diameter,
+		OuterRing: parseColors(cp.OuterRing),
+		InnerRing: parseColors(cp.InnerRing),
+	}
+	if center, valid := colorpicker.ParseHex(cp.CenterColor); valid {
+		spec.CenterColor = center
+	}
+	colorpicker.SetActiveRosette(spec)
 }
 
 // RunPluginCommand 在后台协程与 safeguard 故障边界中异步执行插件命令，避免阻塞 GPU 主线程。
@@ -4638,7 +4675,7 @@ func (w *WindowController) pluginTargetAlive(t pluginTarget) bool {
 func (w *WindowController) applyPluginResponse(resp plugins.Response, t pluginTarget) {
 	editsDoc := false
 	switch resp.Action {
-	case plugins.ActionReplaceSelection, plugins.ActionInsertAtCursor, plugins.ActionReplaceDocument, plugins.ActionAppendDocument:
+	case plugins.ActionReplaceSelection, plugins.ActionInsertAtCursor, plugins.ActionReplaceDocument, plugins.ActionAppendDocument, plugins.ActionSetTextColor:
 		editsDoc = true
 	}
 	if editsDoc {
@@ -4707,6 +4744,20 @@ func (w *WindowController) applyPluginResponse(resp plugins.Response, t pluginTa
 				w.notify(i18n.T("插件打开文件失败", "Plugin Failed to Open File"), err.Error(), "error")
 				return
 			}
+		}
+	case plugins.ActionSetTextColor:
+		if hex, ok := livepreview.NormalizeTextColor(resp.Color); ok && t.editor != nil {
+			s, e := clamp(t.selStart), clamp(t.selEnd)
+			if e > s {
+				t.editor.Select(s, e)
+				if livepreview.SetSelectionTextColor(t.editor, hex) {
+					afterEdit()
+				}
+			}
+		}
+	case plugins.ActionSetAnnotationColor:
+		if strings.TrimSpace(resp.Color) != "" {
+			w.setAnnotationColorPreference(resp.Color)
 		}
 	}
 
