@@ -16,6 +16,27 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestBlankLineSpacingControl(t *testing.T) {
+	st := New()
+	st.Open = true
+	st.ActiveTab = TabTypography
+	cfg := config.Default()
+	tester := ui.NewTester(func(c *ui.Context) {
+		st.View(c, Props{Config: cfg, OnUpdateConfig: func(fn func(*config.Config)) { fn(&cfg) }})
+	}, 1080, 950)
+	tester.Frame()
+	tester.Frame()
+	for _, label := range []string{"紧凑", "标准"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+		if cfg.CompactBlankLines != (label == "紧凑") {
+			t.Fatalf("wrong blank line mode after %q", label)
+		}
+	}
+}
+
 func TestSettingsViewRenderAndTabs(t *testing.T) {
 	st := New()
 	st.Open = true

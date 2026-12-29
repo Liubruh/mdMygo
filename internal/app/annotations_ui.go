@@ -1168,14 +1168,20 @@ func (w *WindowController) setAnnotationColorPreference(colName string) {
 }
 
 func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg config.Config, tab *EditorTab, viewW, viewH, minTop float32) {
-	if !cfg.ShowAnnotations || tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
+	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
 		return
 	}
 	if w.Palette.Open || w.Settings.Open || w.Finding || w.WorkspaceSearchOpen || w.QuickFinderOpen || w.BlockPickerOpen || (w.AI.open && w.AI.target.tab == tab) {
+		w.textColorPicker.open = false
 		return
 	}
 	sels := tab.Editor.Selections()
 	if len(sels) != 1 || sels[0].End() <= sels[0].Start() {
+		w.textColorPicker.open = false
+		return
+	}
+	canColor := canChangeTextColor(tab)
+	if !cfg.ShowAnnotations && !canColor {
 		return
 	}
 	selText := strings.TrimSpace(tab.Editor.Buffer.Slice(sels[0].Start(), sels[0].End()))
@@ -1183,6 +1189,16 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 		return
 	}
 	cr, ok := tab.Editor.Rect(sels[0].Start())
+	if !ok && canColor && cfg.EnableLivePreview {
+		// 长彩色段落渲染为整行富文本块，编辑器不再提供原始字符的坐标。
+		buf := tab.Editor.Buffer
+		start := sels[0].Start()
+		if _, colored := livepreview.TextColorAt(buf, start); colored {
+			cr.Y = float32(tab.Editor.LineTop(buf.Pos(start).Line) - tab.Editor.ScrollY())
+			cr.H = float32(cfg.FontSize) * cfg.LineHeight
+			ok = true
+		}
+	}
 	if !ok || cr.H <= 0 {
 		return
 	}
@@ -1211,8 +1227,12 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 		copyCol = &okCol
 	}
 
-	extraActions := []annotbar.Action{
-		{
+	extraActions := make([]annotbar.Action, 0, 4)
+	if canColor {
+		extraActions = append(extraActions, w.textColorAction(c, tab, sels[0]))
+	}
+	if cfg.ShowAnnotations {
+		extraActions = append(extraActions, annotbar.Action{
 			Key:   "sel-add-comment",
 			Icon:  icons.Comment,
 			Label: i18n.T("高亮并添加批注 (Ctrl+Alt+M)", "Highlight & Annotate (Ctrl+Alt+M)"),
@@ -1222,25 +1242,25 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 				tab.Editor.Select(endOff, endOff)
 				c.AnimationFrame()
 			},
-		},
-		{
-			Key:   "sel-copy-quote",
-			Icon:  copyIcon,
-			Label: i18n.T("复制摘录", "Copy Quote"),
-			Color: copyCol,
-			OnClick: func() {
-				clipText := selText
-				if !tab.IsPDF && w.currentConfig().EnableLivePreview {
-					if md := livepreview.CopyMarkdownForSelections(tab.Editor.Buffer, tab.Editor.Selections()); md != "" {
-						clipText = md
-					}
-				}
-				c.WriteClipboard(clipText)
-				w.SelBarCopiedUntil = c.Now().Add(900 * time.Millisecond)
-				c.AnimationFrame()
-			},
-		},
+		})
 	}
+	extraActions = append(extraActions, annotbar.Action{
+		Key:   "sel-copy-quote",
+		Icon:  copyIcon,
+		Label: i18n.T("复制摘录", "Copy Quote"),
+		Color: copyCol,
+		OnClick: func() {
+			clipText := selText
+			if !tab.IsPDF && w.currentConfig().EnableLivePreview {
+				if md := livepreview.CopyMarkdownForSelections(tab.Editor.Buffer, tab.Editor.Selections()); md != "" {
+					clipText = md
+				}
+			}
+			c.WriteClipboard(clipText)
+			w.SelBarCopiedUntil = c.Now().Add(900 * time.Millisecond)
+			c.AnimationFrame()
+		},
+	})
 	if cfg.AI.Enabled {
 		extraActions = append(extraActions, annotbar.Action{
 			Key:    "sel-ai-assist",
@@ -1252,10 +1272,6 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 				c.AnimationFrame()
 			},
 		})
-	}
-	estW := annotbar.EstimateWidth(len(annotbar.AllStyles), len(extraActions))
-	if viewW > 0 && px+estW > viewW-10 {
-		px = max(10, viewW-estW-10)
 	}
 	if viewH > 0 && py+barH > viewH-8 {
 		py = max(minTop, viewH-barH-8)
@@ -1281,7 +1297,7 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 		})
 	}
 
-	annotbar.Render(c, annotbar.Options{
+	opts := annotbar.Options{
 		Key:           "sel-ann-bar",
 		Left:          px,
 		Top:           py,
@@ -1292,7 +1308,15 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 		OnSelectColor: w.setAnnotationColorPreference,
 		StyleActions:  styleActions,
 		ExtraActions:  extraActions,
-	})
+	}
+	if !cfg.ShowAnnotations {
+		opts.OnSelectColor = nil
+		opts.StyleActions = nil
+	}
+	if width := opts.Width(); viewW > 0 && px+width > viewW-10 {
+		opts.Left = max(10, viewW-width-10)
+	}
+	annotbar.Render(c, opts)
 }
 
 // renderAnnotationPanel 渲染右侧极简 Typora 即时渲染批注侧栏：

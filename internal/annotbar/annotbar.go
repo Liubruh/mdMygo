@@ -111,6 +111,7 @@ type Action struct {
 	Accent  bool
 	Color   *ui.Color
 	OnClick func()
+	Popover func(anchor ui.Element)
 }
 
 // Options 配置 Markdown 与 PDF 共用的划选批注提示条外观与交互回调。
@@ -139,6 +140,19 @@ func EstimateWidth(styleCount, extraCount int) float32 {
 	return w
 }
 
+// Width includes the highlighter swatches only when annotations are enabled.
+func (opts Options) Width() float32 {
+	styles, extras := len(opts.StyleActions), len(opts.ExtraActions)
+	if opts.OnSelectColor != nil {
+		return EstimateWidth(styles, extras)
+	}
+	w := 12 + float32(styles+extras)*26
+	if styles > 0 && extras > 0 {
+		w += 11
+	}
+	return w
+}
+
 // Render 绘制 Markdown 与 PDF 共用的 32px 液态玻璃划选批注提示条。
 func Render(c *ui.Context, opts Options) {
 	t := c.Theme()
@@ -163,7 +177,7 @@ func Render(c *ui.Context, opts Options) {
 	}
 
 	activeCol := NormalizeColor(opts.ActiveColor)
-	estW := EstimateWidth(len(opts.StyleActions), len(opts.ExtraActions))
+	estW := opts.Width()
 	needScroll := opts.MaxWidth > 0 && estW > opts.MaxWidth
 
 	var host ui.Element
@@ -189,7 +203,11 @@ func Render(c *ui.Context, opts Options) {
 	}
 
 	renderContent := func() {
-		for _, cn := range AllColors {
+		colors := AllColors
+		if opts.OnSelectColor == nil {
+			colors = nil
+		}
+		for _, cn := range colors {
 			colName := cn
 			dotCol := AccentColor(colName)
 			selected := activeCol == colName
@@ -217,11 +235,15 @@ func Render(c *ui.Context, opts Options) {
 			}
 		}
 
+		needDivider := len(colors) > 0
 		renderActions := func(actions []Action) {
 			if len(actions) == 0 {
 				return
 			}
-			ui.Box(c).Width(1).Height(14).Margin(0, 4).Background(line).Shrink(0)
+			if needDivider {
+				ui.Box(c).Width(1).Height(14).Margin(0, 4).Background(line).Shrink(0)
+			}
+			needDivider = true
 			for _, act := range actions {
 				a := act
 				btn := ui.Button(c.Key(a.Key), "").KeepFocus().Label(a.Label).Tooltip(a.Label).
@@ -252,6 +274,9 @@ func Render(c *ui.Context, opts Options) {
 				})
 				if btn.Clicked() && a.OnClick != nil {
 					a.OnClick()
+				}
+				if a.Popover != nil {
+					a.Popover(btn)
 				}
 			}
 		}

@@ -435,7 +435,7 @@ func TestTokenLevelInlineRevealOnlyTouchesActiveToken(t *testing.T) {
 	}
 }
 
-func TestBlankLinesKeepStandardHeight(t *testing.T) {
+func TestBlankLineSpacing(t *testing.T) {
 	md := strings.Join([]string{
 		"## 程序 2：特征提取",
 		"",
@@ -455,17 +455,18 @@ func TestBlankLinesKeepStandardHeight(t *testing.T) {
 	blankLines := []int{1, 3, 5, 7, 9, 11}
 	st := &editor.State{Buffer: editor.NewBuffer(md)}
 
-	// 即使显式传入 CompactBlankLines: true，且无论光标在首行还是空行内，普通文档空行都不得被注入缩小行高的 LineStyle
+	// 标准模式和显示行号时保持原始行高。紧凑模式的行高不随光标位置改变。
 	for _, caretOff := range []int{0, st.Buffer.Offset(editor.Pos{Line: 3, Col: 0}), st.Buffer.Offset(editor.Pos{Line: 11, Col: 0})} {
 		st.Select(caretOff, caretOff)
-		dec := Compute(st, Options{
-			BaseFontSize:      15,
-			CompactBlankLines: true,
-		})
-		for _, ls := range dec.LineStyles {
+		for _, opts := range []Options{{}, {CompactBlankLines: true, ShowLineNumbers: true}, {CompactBlankLines: true}} {
+			styles := map[int]editor.LineStyle{}
+			for _, ls := range Compute(st, opts).LineStyles {
+				styles[ls.Line] = ls
+			}
 			for _, bl := range blankLines {
-				if ls.Line == bl {
-					t.Fatalf("expected blank line %d not to receive shrunken LineStyle (caretOff=%d), got %+v", bl, caretOff, ls)
+				ls, ok := styles[bl]
+				if ok != (opts.CompactBlankLines && !opts.ShowLineNumbers) || ok && (ls.Font.Size != 12.75 || ls.LineHeight != 1) {
+					t.Fatalf("blank line %d: compact=%v numbers=%v caret=%d, style=%+v", bl, opts.CompactBlankLines, opts.ShowLineNumbers, caretOff, ls)
 				}
 			}
 		}
@@ -487,6 +488,40 @@ func TestBlankLinesKeepStandardHeight(t *testing.T) {
 		if !ok || ls.Font.Size != 6.0 || ls.LineHeight != 1.0 {
 			t.Fatalf("expected CompactNote blank line %d to keep 6px alignment (CompactBlankLines=false), got %+v (ok=%v)", bl, ls, ok)
 		}
+	}
+}
+
+func TestCompactBlankLinesStayStableBetweenBlocks(t *testing.T) {
+	const src = "正文\n\n```go\nx()\n\ny()\n```\n\n后续\n"
+	st := &editor.State{Buffer: editor.NewBuffer(src), Font: ui.Font{Size: 24}, SoftWrap: true, LineHeight: 1.7}
+	tester := ui.NewTester(func(c *ui.Context) { editor.View(c, st).Fill() }, 900, 720)
+	off := func(line int) int { return st.Buffer.Offset(editor.Pos{Line: line}) }
+	var previous ui.Rect
+	for _, line := range []int{0, 7, 8} {
+		st.Select(off(line), off(line))
+		dec := Compute(st, Options{BaseFontSize: 24, CompactBlankLines: true})
+		for _, ls := range dec.LineStyles {
+			if ls.Line == 4 || ls.Line == 9 {
+				t.Fatalf("unexpected style inside code or at EOF: %+v", ls)
+			}
+		}
+		st.SetReplacements(dec.Replacements)
+		st.SetBlocks(dec.Blocks)
+		st.SetLineStyles(dec.LineStyles)
+		tester.Frame()
+		tester.Frame()
+		gap, ok := st.Rect(off(7))
+		next, okNext := st.Rect(off(8))
+		if !ok || !okNext || gap.H < 10 || gap.H >= next.H || gap.Y+gap.H > next.Y+0.5 {
+			t.Fatalf("expected clickable compact gap before paragraph: gap=%+v next=%+v", gap, next)
+		}
+		if previous.H != 0 && previous != gap {
+			t.Fatalf("moving the cursor shifted the gap: %+v -> %+v", previous, gap)
+		}
+		previous = gap
+	}
+	if st.Buffer.String() != src || st.Buffer.CanUndo() {
+		t.Fatal("blank line spacing must not edit the document")
 	}
 }
 

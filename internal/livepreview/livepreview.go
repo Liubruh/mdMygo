@@ -269,7 +269,7 @@ type Options struct {
 	ViewportWidth       float32           // 编辑纸面当前可用像素宽度（用于图片自适应与放大上限）
 	TopSpacerHeight     float32           // 顶部液态玻璃留白高度（滚动后内容自然滑入玻璃之下）
 	BottomSpacerHeight  float32           // 底部留白高度（打字机模式下让文档末行也能滚动至视口中央）
-	CompactBlankLines   bool              // 已弃用（仅为配置与调用兼容保留），普通文档空行始终保持标准行高以免行高跳变或与块元素重叠
+	CompactBlankLines   bool              // 缩小正文空行的显示高度，保留可点击的编辑区域
 	ShowLineNumbers     bool              // 是否显示左侧行号槽（显示行号时不压缩空行高度，避免行号基线重叠）
 	GlassEffect         bool              // 是否为浮动菜单与读数胶囊启用液态玻璃材质
 	SubEditor           bool              // 是否为引用/提示/折叠块内部子编辑器（跳过块级卡片替换，保持内嵌文本直接可编辑）
@@ -567,8 +567,18 @@ func Compute(st *editor.State, opts Options) Decorations {
 
 		activeAlign, hasContainerAlign := activeHTMLAlign(alignStack)
 
-		// 1.5 批注卡片（CompactNote）内将块间单个空分隔行对齐为 6px（与 RenderMarkdownNoteInteractive 保持像素级一致）；
-		// 普通文档空行始终保持标准行高，避免行高跳变或与块元素重叠。
+		// 1.5 空行在光标进入、退出和拖选时保持同一高度。首尾行留给输入，
+		// 代码围栏已在上面整块处理。行号需要完整的正文行高。
+		if opts.CompactBlankLines && !opts.ShowLineNumbers && !opts.CompactNote && !opts.SubEditor && !opts.InlineOnly &&
+			trimmed == "" && i > 0 && i+1 < b.LineCount() {
+			out.LineStyles = append(out.LineStyles, editor.LineStyle{
+				Line:       i,
+				Font:       ui.Font{Family: fontFamily, Size: max(float32(10), baseSize*0.85)},
+				LineHeight: 1,
+			})
+			continue
+		}
+		// 批注卡片内仍按阅读态的 6px 间距对齐。
 		if opts.CompactNote && !opts.ShowLineNumbers && trimmed == "" && !carets[i] {
 			prevTrim := ""
 			if i > 0 {
@@ -965,12 +975,11 @@ func Compute(st *editor.State, opts Options) Decorations {
 
 		// 11. 链接 [label](url) 隐藏括号与目标地址（支持含成对括号的维基百科 URL 与本地文件名），
 		//     并在末尾呈现精致可点击跳转微图标（同时支持 Ctrl+点击链接任意位置跳转）
-		var mdLinkBounds [][2]int
+		mdLinkBounds := markdownLinkExcludeBounds(line, mathSpans)
 		for _, lk := range findMarkdownLinks(line) {
 			if lk.isImage || overlapsAny(lk.start, lk.end, mathSpans) {
 				continue
 			}
-			mdLinkBounds = append(mdLinkBounds, [2]int{lk.start, lk.end})
 			if caretTouchesRange(sels, start+lk.start, start+lk.end) {
 				continue
 			}
@@ -1041,8 +1050,14 @@ func Compute(st *editor.State, opts Options) Decorations {
 			markBg = ui.RGBA(250, 204, 21, 0.28)
 			kbdBg = ui.RGBA(255, 255, 255, 0.12)
 		}
-		for _, hs := range findInlineHTMLSpans(line, htmlExclude) {
+		htmlSpans := findInlineHTMLSpans(line, htmlExclude)
+		handledEntity := make([]bool, len(htmlSpans))
+		remaining := maxInlineColorRunes
+		for idx, hs := range htmlSpans {
 			if hs.openEnd < hs.closeStart {
+				if color, ok := inlineTextColor(line[hs.start:hs.openEnd], line[hs.openEnd:hs.closeStart], &remaining); ok {
+					appendInlineColoredReplacements(&out.Replacements, line, start, hs, color, htmlSpans, idx, handledEntity, sels)
+				}
 				switch {
 				case hs.isCode:
 					out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
@@ -1080,6 +1095,9 @@ func Compute(st *editor.State, opts Options) Decorations {
 				continue
 			}
 			if hs.tag == "entity" {
+				if handledEntity[idx] {
+					continue
+				}
 				out.Replacements = append(out.Replacements, editor.Replacement{
 					Start: start + hs.start,
 					End:   start + hs.end,
