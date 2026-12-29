@@ -240,3 +240,30 @@ func TestStyleRoundTripAndHistory(t *testing.T) {
 		t.Fatalf("expected Clear to empty undo and redo stacks")
 	}
 }
+
+func TestNormalizeCustomHexColor(t *testing.T) {
+	if got := NormalizeColor(" #12abef "); got != "#12ABEF" {
+		t.Fatalf("expected #12ABEF, got %q", got)
+	}
+	if got := NormalizeColor("#f0a"); got != "#FF00AA" {
+		t.Fatalf("expected #FF00AA, got %q", got)
+	}
+	if got := NormalizeColor(" BLUE "); got != ColorBlue {
+		t.Fatalf("expected %q, got %q", ColorBlue, got)
+	}
+	if got := NormalizeColor("not-a-color"); got != ColorYellow {
+		t.Fatalf("expected fallback yellow, got %q", got)
+	}
+	dir := t.TempDir()
+	doc := filepath.Join(dir, "custom.md")
+	if err := os.WriteFile(doc, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(doc, []Note{{ID: "c1", Kind: TargetText, Color: "#12abef", Line: 0, Quote: "hello"}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(doc)
+	if err != nil || len(loaded) != 1 || loaded[0].Color != "#12ABEF" {
+		t.Fatalf("expected custom hex color round-trip, err=%v loaded=%+v", err, loaded)
+	}
+}

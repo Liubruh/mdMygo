@@ -427,6 +427,14 @@ func TestAnnotationColorAndPDFToolbarScalePersistence(t *testing.T) {
 	if got := reloaded.Get(); got.AnnotationColor != "yellow" || got.PDFToolbarScale != 1.6 {
 		t.Fatalf("expected clamped fallback values, got color=%q scale=%v", got.AnnotationColor, got.PDFToolbarScale)
 	}
+	if err := reloaded.Update(func(c *Config) {
+		c.AnnotationColor = " #12abef "
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Get().AnnotationColor; got != "#12ABEF" {
+		t.Fatalf("expected custom hex AnnotationColor persisted, got %q", got)
+	}
 }
 
 func TestCollapsedProjectsAndShelfCollapsedPersistence(t *testing.T) {

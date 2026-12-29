@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Liubruh/mdMygo/internal/annotations"
+	"github.com/Liubruh/mdMygo/internal/annotbar"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/themes"
@@ -23,36 +24,30 @@ type blockAnnotationCtx struct {
 	onSelect   func(noteID string)
 }
 
-// HighlightAccentColor 返回各荧光笔预设的柔雅编辑纸感强调色（用于卡片色条、色点与徽章）。
+// HighlightAccentColor 返回各荧光笔预设的柔雅编辑纸感强调色或自定义 #RRGGBB 色（用于卡片色条、色点与徽章）。
 func HighlightAccentColor(colorName string) ui.Color {
-	switch annotations.NormalizeColor(colorName) {
-	case annotations.ColorGreen:
-		return ui.Hex("#4EAD75")
-	case annotations.ColorBlue:
-		return ui.Hex("#5B8DEF")
-	case annotations.ColorPink:
-		return ui.Hex("#DF6B93")
-	case annotations.ColorPurple:
-		return ui.Hex("#9B7BEA")
-	default: // yellow
-		return ui.Hex("#E5A93C")
-	}
+	return annotbar.AccentColor(colorName)
 }
 
 // HighlightBgColor 返回论文正文中的柔和半透明荧光笔高亮底色（自动适配亮/暗主题与选中激活态）。
 func HighlightBgColor(colorName string, dark bool, active bool) ui.Color {
 	var base ui.Color
-	switch annotations.NormalizeColor(colorName) {
-	case annotations.ColorGreen:
-		base = ui.Hex("#4ADE80")
-	case annotations.ColorBlue:
-		base = ui.Hex("#60A5FA")
-	case annotations.ColorPink:
-		base = ui.Hex("#F472B6")
-	case annotations.ColorPurple:
-		base = ui.Hex("#C084FC")
-	default:
-		base = ui.Hex("#FACC15")
+	norm := annotations.NormalizeColor(colorName)
+	if strings.HasPrefix(norm, "#") {
+		base = ui.Hex(norm)
+	} else {
+		switch norm {
+		case annotations.ColorGreen:
+			base = ui.Hex("#4ADE80")
+		case annotations.ColorBlue:
+			base = ui.Hex("#60A5FA")
+		case annotations.ColorPink:
+			base = ui.Hex("#F472B6")
+		case annotations.ColorPurple:
+			base = ui.Hex("#C084FC")
+		default:
+			base = ui.Hex("#FACC15")
+		}
 	}
 	alpha := float32(0.22)
 	if dark {

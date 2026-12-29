@@ -74,14 +74,28 @@ func NewID() string {
 	return "note-" + hex.EncodeToString(b[:])
 }
 
-// NormalizeColor 规范化高亮色名，非法值回退为经典黄色荧光笔。
+// NormalizeColor 规范化高亮色名，支持 5 种预设色名或 #RGB/#RRGGBB 自定义十六进制色，非法值回退为经典黄色荧光笔。
 func NormalizeColor(c string) string {
-	switch strings.ToLower(strings.TrimSpace(c)) {
+	trimmed := strings.ToLower(strings.TrimSpace(c))
+	switch trimmed {
 	case ColorYellow, ColorGreen, ColorBlue, ColorPink, ColorPurple:
-		return strings.ToLower(strings.TrimSpace(c))
-	default:
-		return ColorYellow
+		return trimmed
 	}
+	if hex, ok := normalizeHexColor(trimmed); ok {
+		return hex
+	}
+	return ColorYellow
+}
+
+func normalizeHexColor(s string) (string, bool) {
+	hex := strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if len(hex) == 3 {
+		hex = strings.Repeat(hex[:1], 2) + strings.Repeat(hex[1:2], 2) + strings.Repeat(hex[2:], 2)
+	}
+	if len(hex) != 6 || strings.Trim(hex, "0123456789abcdefABCDEF") != "" {
+		return "", false
+	}
+	return "#" + strings.ToUpper(hex), true
 }
 
 // NormalizeStyle 规范化文本标记样式，非法或空值回退为荧光高亮。

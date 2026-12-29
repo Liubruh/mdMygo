@@ -3,6 +3,7 @@ package annotbar
 import (
 	"strings"
 
+	"github.com/Liubruh/mdMygo/internal/colorpicker"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
@@ -61,19 +62,36 @@ func StyleLabel(style string) string {
 	}
 }
 
-// NormalizeColor 将颜色标识归一化为合法的 5 色之一。
-func NormalizeColor(c string) string {
+// IsPresetColor reports whether c matches one of the 5 standard preset names.
+func IsPresetColor(c string) bool {
 	switch strings.ToLower(strings.TrimSpace(c)) {
-	case "green", "blue", "pink", "purple":
-		return strings.ToLower(strings.TrimSpace(c))
+	case "yellow", "green", "blue", "pink", "purple":
+		return true
 	default:
-		return "yellow"
+		return false
 	}
 }
 
-// AccentColor 返回 5 色批注体系的柔雅纸感强调色。
+// NormalizeColor 将颜色标识归一化为合法的 5 色预设或大写 #RRGGBB。
+func NormalizeColor(c string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(c))
+	switch trimmed {
+	case "green", "blue", "pink", "purple", "yellow":
+		return trimmed
+	}
+	if hex, ok := colorpicker.NormalizeHex(c); ok {
+		return hex
+	}
+	return "yellow"
+}
+
+// AccentColor 返回 5 色批注体系的柔雅纸感强调色，或自定义 #RRGGBB 颜色。
 func AccentColor(colorName string) ui.Color {
-	switch NormalizeColor(colorName) {
+	norm := NormalizeColor(colorName)
+	if strings.HasPrefix(norm, "#") {
+		return ui.Hex(norm)
+	}
+	switch norm {
 	case "green":
 		return ui.Hex("#4EAD75")
 	case "blue":
@@ -87,9 +105,13 @@ func AccentColor(colorName string) ui.Color {
 	}
 }
 
-// ColorLabel 返回荧光笔颜色的本地化名称。
+// ColorLabel 返回荧光笔颜色的本地化名称（自定义色直接返回 #RRGGBB）。
 func ColorLabel(colorName string) string {
-	switch NormalizeColor(colorName) {
+	norm := NormalizeColor(colorName)
+	if strings.HasPrefix(norm, "#") {
+		return norm
+	}
+	switch norm {
 	case "green":
 		return i18n.T("薄荷绿", "Mint")
 	case "blue":
@@ -101,6 +123,19 @@ func ColorLabel(colorName string) string {
 	default:
 		return i18n.T("暖阳黄", "Amber")
 	}
+}
+
+// PresetSwatches 返回 5 色批注体系对应的 colorpicker.Swatch 列表。
+func PresetSwatches() []colorpicker.Swatch {
+	out := make([]colorpicker.Swatch, 0, len(AllColors))
+	for _, cn := range AllColors {
+		out = append(out, colorpicker.Swatch{
+			Value: cn,
+			Color: AccentColor(cn),
+			Label: ColorLabel(cn),
+		})
+	}
+	return out
 }
 
 // Action 描述划选批注提示条中的一个图标动作按钮。
@@ -123,6 +158,7 @@ type Options struct {
 	GlassEffect   bool
 	DarkSurface   bool
 	ActiveColor   string
+	ColorPicker   *colorpicker.State
 	OnSelectColor func(colorName string)
 	StyleActions  []Action
 	ExtraActions  []Action
@@ -144,7 +180,11 @@ func EstimateWidth(styleCount, extraCount int) float32 {
 func (opts Options) Width() float32 {
 	styles, extras := len(opts.StyleActions), len(opts.ExtraActions)
 	if opts.OnSelectColor != nil {
-		return EstimateWidth(styles, extras)
+		w := EstimateWidth(styles, extras)
+		if opts.ColorPicker != nil {
+			w += 24
+		}
+		return w
 	}
 	w := 12 + float32(styles+extras)*26
 	if styles > 0 && extras > 0 {
@@ -231,8 +271,45 @@ func Render(c *ui.Context, opts Options) {
 				}
 			})
 			if swBtn.Clicked() && opts.OnSelectColor != nil {
+				if opts.ColorPicker != nil {
+					opts.ColorPicker.Reset()
+				}
 				opts.OnSelectColor(colName)
 			}
+		}
+		if opts.OnSelectColor != nil && opts.ColorPicker != nil {
+			trig := colorpicker.RenderTrigger(c, opts.Key+"-c-custom", colorpicker.TriggerOptions{
+				Active:    !IsPresetColor(activeCol),
+				Color:     AccentColor(activeCol),
+				Label:     i18n.T("自定义批注颜色", "Custom Highlight Color"),
+				Size:      22,
+				DotSize:   12,
+				RingColor: ringCol,
+				HoverBg:   hoverBg,
+				OnClick: func() {
+					opts.ColorPicker.Open = !opts.ColorPicker.Open
+					if opts.ColorPicker.Open {
+						opts.ColorPicker.SyncColor(AccentColor(activeCol))
+					}
+				},
+			})
+			colorpicker.RenderPopover(c, trig, opts.ColorPicker, colorpicker.Options{
+				Key:           opts.Key + "-cp",
+				Title:         i18n.T("批注颜色", "Highlight Color"),
+				CurrentValue:  activeCol,
+				CurrentColor:  AccentColor(activeCol),
+				Swatches:      PresetSwatches(),
+				CloseOnSwatch: true,
+				GlassEffect:   opts.GlassEffect,
+				DarkSurface:   opts.DarkSurface,
+				OnCommit: func(val string, _ ui.Color, hex string) {
+					if val != "" {
+						opts.OnSelectColor(val)
+					} else {
+						opts.OnSelectColor(hex)
+					}
+				},
+			})
 		}
 
 		needDivider := len(colors) > 0

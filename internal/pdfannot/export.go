@@ -117,7 +117,11 @@ func typeDisplayLabel(it Annotation) string {
 }
 
 func colorLabel(c string) string {
-	switch NormalizeColor(c) {
+	norm := NormalizeColor(c)
+	if strings.HasPrefix(norm, "#") {
+		return norm
+	}
+	switch norm {
 	case ColorGreen:
 		return "绿"
 	case ColorBlue:
