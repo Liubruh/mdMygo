@@ -11,6 +11,7 @@ mdMygo 提供跨语言、零编译、高隔离的 **JSON-over-stdio 插件协议
 - **Windows**: `%AppData%\mdmygo\plugins\<plugin-id>\`
 - **macOS**: `~/Library/Application Support/mdmygo/plugins/<plugin-id>/`
 - **Linux**: `~/.config/mdmygo/plugins/<plugin-id>/`
+- **便携/本地开发目录**：可执行文件同级或当前工作目录下的 `./plugins/<plugin-id>/`（若与用户目录存在同 `id` 插件，优先加载用户目录版本）
 
 > 在 mdMygo 中按 `Ctrl + ,` → **插件扩展** → 点击 **「打开插件目录」** 可一键定位该文件夹；修改或新增插件后点击 **「重新扫描插件」** 立即生效。
 
@@ -109,7 +110,38 @@ my-plugin/
 | `replace_document` | 用 `text` 替换整篇文档（如整篇英译中） |
 | `append_document` | 将 `text` 追加到文档末尾（如生成参考文献列表） |
 | `open_file` | 在当前窗口原地打开 `filePath` 指定的文档 |
+| `set_text_color` | 将当前选区设置为 `color`（合法 `#RGB`/`#RRGGBB`，保留 Live Preview 与代码/公式保护） |
+| `set_annotation_color` | 将批注默认记忆色更新为预设色名或合法 `#RRGGBB`（`color` 字段） |
 | `notify` | 仅弹出 Toast 提示，不修改正文 |
+
+---
+
+## 3.1 声明式 UI 扩展槽（`uiContributions.colorPickers`）
+
+对于需要 60fps 原生渲染动效且无需启动外部进程的扩展（例如 `plugins/cozy-color-picker/`），可在 `plugin.json` 中省略 `entry` / `commands`，直接声明 `uiContributions.colorPickers`：
+
+```json
+{
+  "id": "cozy-color-picker",
+  "name": "Cozy Rosette 取色器",
+  "version": "1.0.0",
+  "uiContributions": {
+    "colorPickers": [
+      {
+        "id": "cozy-rosette",
+        "style": "rosette",
+        "glowRing": true,
+        "diameter": 212,
+        "outerRing": ["#FF5D4B", "#FF8B2E", "..."],
+        "innerRing": ["#F4EDE8", "#FFF3BF", "..."],
+        "centerColor": "#FFFFFF"
+      }
+    ]
+  }
+}
+```
+
+启用该插件后，全部内置取色入口将切换为对应的花瓣色盘；禁用或移除后自动回退为内置 DiceUI 取色器。
 
 ---
 

@@ -1432,6 +1432,10 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 								ui.Text(c, "v"+plug.Manifest.Version).FontSize(fs-1.5).
 									Padding(1, 7).Radius(999).Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
 							}
+							if len(plug.Manifest.UIContributions.ColorPickers) > 0 {
+								ui.Text(c, l.T("UI 扩展 · 取色器", "UI Slot · Color Picker")).FontSize(fs-1.5).
+									Padding(1, 7).Radius(999).Background(t.Border.Alpha(0.45)).TextColor(t.Text)
+							}
 							if plug.Manifest.Author != "" {
 								ui.Text(c, "by "+plug.Manifest.Author).FontSize(fs - 1.5).TextColor(t.TextMuted)
 							}
