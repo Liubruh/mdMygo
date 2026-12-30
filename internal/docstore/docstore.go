@@ -31,6 +31,7 @@ type Manager struct {
 	name         string
 	modTime      time.Time
 	size         int64
+	verifyAfter  time.Time // 未编辑且文件信息不变时，下次后台内容复核时间
 	edited       bool
 	conflict     bool
 	readOnly     bool
@@ -140,6 +141,7 @@ func (m *Manager) OpenFile(path string) (string, error) {
 	m.savedContent = text
 	m.modTime = info.ModTime()
 	m.size = info.Size()
+	m.verifyAfter = time.Time{}
 	m.edited = false
 	m.conflict = false
 	m.readOnly = info.Mode().Perm()&0o200 == 0
@@ -162,6 +164,7 @@ func (m *Manager) NewUntitled(initialContent, name string) {
 	m.savedContent = initialContent
 	m.modTime = time.Time{}
 	m.size = 0
+	m.verifyAfter = time.Time{}
 	m.edited = false
 	m.conflict = false
 	m.readOnly = false
@@ -240,6 +243,7 @@ func (m *Manager) write(path string, force bool) error {
 	m.path = abs
 	m.name = filepath.Base(abs)
 	m.savedContent = content
+	m.verifyAfter = time.Time{}
 	m.edited = m.content != m.savedContent
 	m.conflict = false
 	m.readOnly = false
@@ -264,9 +268,9 @@ func (m *Manager) Revert() error {
 	return err
 }
 
-// CheckExternalChange 同步检查并应用磁盘更新。实际窗口在后台准备，在 UI 线程确认并应用。
+// CheckExternalChange 显式检查时始终核对内容，不等待后台轮询的复核周期。
 func (m *Manager) CheckExternalChange() (reloaded bool, conflict bool) {
-	return m.ApplyExternalChange(m.ReadExternalChange(false))
+	return m.ApplyExternalChange(m.ReadExternalChange(true))
 }
 
 func writeFileAtomic(path string, data []byte) error {

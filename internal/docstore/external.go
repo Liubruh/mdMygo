@@ -3,6 +3,7 @@ package docstore
 import (
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui/editor"
@@ -18,11 +19,20 @@ type ExternalChange struct {
 	Edits      []editor.Edit // 以当前编辑器缓冲区的 LF 字节偏移为准
 }
 
-// ReadExternalChange 由文件通知或定时检查触发。通知可能来自同尺寸、同时间戳的原子替换。
+// 文件系统可能合并时间戳，外部编辑器也可能主动保留它。即使未收到文件通知，
+// 也要定期核对内容，同时避免每两秒重读所有未编辑的文档。
+const contentVerifyInterval = 10 * time.Second
+
+// ReadExternalChange 文件通知和显式刷新使用 force，只有后台轮询可以延后内容复核。
 func (m *Manager) ReadExternalChange(force bool) *ExternalChange {
+	return m.readExternalChange(force, time.Now())
+}
+
+func (m *Manager) readExternalChange(force bool, now time.Time) *ExternalChange {
 	m.mu.RLock()
 	path, mod, size := m.path, m.modTime, m.size
 	base, local, revision, conflict := m.savedContent, m.content, m.revision, m.conflict
+	edited, verifyAfter := m.edited, m.verifyAfter
 	m.mu.RUnlock()
 	if path == "" {
 		return nil
@@ -31,7 +41,8 @@ func (m *Manager) ReadExternalChange(force bool) *ExternalChange {
 	if err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
-	if !force && !conflict && info.ModTime().Equal(mod) && info.Size() == size {
+	sameMetadata := info.ModTime().Equal(mod) && info.Size() == size
+	if !force && !edited && !conflict && sameMetadata && now.Before(verifyAfter) {
 		return nil
 	}
 	data, err := os.ReadFile(path)
@@ -41,6 +52,17 @@ func (m *Manager) ReadExternalChange(force bool) *ExternalChange {
 	// 写入途中又被修改或替换，留给下一次通知或定时检查。
 	after, err := os.Stat(path)
 	if err != nil || !os.SameFile(info, after) || !after.ModTime().Equal(info.ModTime()) || after.Size() != int64(len(data)) || info.Size() != after.Size() {
+		return nil
+	}
+	// 只缓存已确认未变的结果。读取失败、冲突或尚未在 UI 应用的更新都需要下轮重试。
+	if !force && !conflict && sameMetadata && string(data) == base {
+		if !edited {
+			m.mu.Lock()
+			if m.revision == revision {
+				m.verifyAfter = now.Add(contentVerifyInterval)
+			}
+			m.mu.Unlock()
+		}
 		return nil
 	}
 	disk := string(data)
@@ -89,6 +111,7 @@ func (m *Manager) ApplyExternalChange(change *ExternalChange) (reloaded, conflic
 		m.content, m.savedContent = change.next, change.disk
 		m.edited = change.next != change.disk
 		m.modTime, m.size = change.info.ModTime(), change.info.Size()
+		m.verifyAfter = time.Time{}
 		m.readOnly = change.info.Mode().Perm()&0o200 == 0
 	}
 	m.revision++
