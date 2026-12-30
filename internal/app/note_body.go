@@ -594,7 +594,7 @@ func (w *WindowController) renderNoteBody(c *ui.Context, v noteBodyView, fs floa
 				}
 				curLineRaw := strings.TrimRight(b.Line(curLine), "\r")
 				curLineTrim := strings.TrimSpace(curLineRaw)
-				if pos.Col == len(curLineRaw) && !isInsideUnclosedFenceBefore(b, curLine) && !isInsideUnclosedMathBefore(b, curLine) {
+				if pos.Col == len(curLineRaw) && !isInsideUnclosedFenceBefore(b, curLine, ed.TabSize) && !isInsideUnclosedMathBefore(b, curLine) {
 					if curLineTrim == "$$" {
 						b.Edit(editor.Edit{Start: off, End: off, Text: "\n\n$$\n"})
 						afterOff := b.Offset(editor.Pos{Line: curLine + 3, Col: 0})

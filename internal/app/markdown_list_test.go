@@ -291,6 +291,123 @@ func TestNestedListToggleLeadingBlankLineRenumbersSiblings(t *testing.T) {
 	}
 }
 
+func TestNestedListPrefixedFenceOpenersAndWhitespaceBody(t *testing.T) {
+	c, _, _ := newTestController(t)
+
+	// Closed list-prefixed fence moves only its own branch (default TabWidth=4).
+	src := "- A\n- ```\n  code\n  ```\n- C\n\n# Heading"
+	c.replaceEditorContent(src, "list.md")
+	c.Editor.Select(strings.Index(src, "- ```"), strings.Index(src, "- ```"))
+	if !c.handleMarkdownListIndent(c.activeTab(), false) {
+		t.Fatal("not handled")
+	}
+	want := "- A\n    - ```\n      code\n      ```\n- C\n\n# Heading"
+	if got := c.Editor.Buffer.String(); got != want {
+		t.Fatalf("indent list-prefixed fence: want %q, got %q", want, got)
+	}
+	if !c.handleMarkdownListIndent(c.activeTab(), true) || c.Editor.Buffer.String() != src {
+		t.Fatalf("outdent list-prefixed fence: %q", c.Editor.Buffer.String())
+	}
+
+	// Unclosed list-prefixed fence must end at its containing list item boundary,
+	// without swallowing sibling items or pairing with a later top-level fence.
+	unclosed := "- A\n- ```\n  code\n- C\n\n```\noutside\n```"
+	c.replaceEditorContent(unclosed, "list.md")
+	c.Editor.Select(strings.Index(unclosed, "- ```"), strings.Index(unclosed, "- ```"))
+	wantUnclosed := "- A\n    - ```\n      code\n- C\n\n```\noutside\n```"
+	if !c.handleMarkdownListIndent(c.activeTab(), false) || c.Editor.Buffer.String() != wantUnclosed {
+		t.Fatalf("unclosed list-prefixed fence: %q", c.Editor.Buffer.String())
+	}
+	// Sibling item "- C" after the unclosed list-prefixed fence must stay editable.
+	c.replaceEditorContent(unclosed, "list.md")
+	c.Editor.Select(strings.Index(unclosed, "- C"), strings.Index(unclosed, "- C"))
+	if !c.handleMarkdownListIndent(c.activeTab(), false) || c.Editor.Buffer.String() != "- A\n- ```\n  code\n    - C\n\n```\noutside\n```" {
+		t.Fatalf("sibling after unclosed list-prefixed fence blocked: %q", c.Editor.Buffer.String())
+	}
+
+	// Ordinary unclosed fence stays protected through EOF and must not be renumbered.
+	c.updateConfig(func(cfg *config.Config) { cfg.TabWidth = 2 })
+	ordUnclosed := "1. A\n   1. x\n   2. y\n    ```\n   7. literal"
+	c.replaceEditorContent(ordUnclosed, "list.md")
+	c.Editor.Select(strings.Index(ordUnclosed, "x"), strings.Index(ordUnclosed, "x"))
+	if !c.handleMarkdownListIndent(c.activeTab(), true) || c.Editor.Buffer.String() != "1. A\n2. x\n   1. y\n    ```\n   7. literal" {
+		t.Fatalf("ordinary unclosed fence renumbered: %q", c.Editor.Buffer.String())
+	}
+	c.updateConfig(func(cfg *config.Config) { cfg.TabWidth = 4 })
+
+	// Ordered list-prefixed fence keeps its interior literal on Enter below.
+	v := ui.NewTester(c.View, 1180, 780)
+	v.Frame()
+	ordFence := "1. ```go\n   1. code\n   ```\n2. B"
+	c.replaceEditorContent(ordFence, "list.md")
+	c.Editor.Select(len(ordFence), len(ordFence))
+	v.Frame()
+	v.Key(0, ui.KeyEnter)
+	v.Frame()
+	if got := c.Editor.Buffer.String(); got != ordFence+"\n3. " {
+		t.Fatalf("ordered list-prefixed fence enter: %q", got)
+	}
+
+	// Fence at parent content column ends the inner child list just like a paragraph continuation.
+	c.updateConfig(func(cfg *config.Config) { cfg.TabWidth = 2 })
+	bookkeep := "1. A\n   1. x\n   2. y\n   ```\n   code\n   ```\n   7. z\n2. C"
+	c.replaceEditorContent(bookkeep, "list.md")
+	c.Editor.Select(strings.Index(bookkeep, "x"), strings.Index(bookkeep, "x"))
+	if !c.handleMarkdownListIndent(c.activeTab(), true) {
+		t.Fatal("outdent not handled")
+	}
+	wantBookkeep := "1. A\n2. x\n   1. y\n   ```\n   code\n   ```\n   7. z\n3. C"
+	if got := c.Editor.Buffer.String(); got != wantBookkeep {
+		t.Fatalf("fence continuation bookkeeping: want %q, got %q", wantBookkeep, got)
+	}
+
+	// Non-empty whitespace-only lines inside an attached fence move with the fence; empty lines stay empty.
+	wsFence := "- A\n- B\n  ```\n    \n\n  ```"
+	c.replaceEditorContent(wsFence, "list.md")
+	c.Editor.Select(strings.Index(wsFence, "B"), strings.Index(wsFence, "B"))
+	wantWs := "- A\n  - B\n    ```\n      \n\n    ```"
+	if !c.handleMarkdownListIndent(c.activeTab(), false) || c.Editor.Buffer.String() != wantWs {
+		t.Fatalf("indent whitespace code line: want %q, got %q", wantWs, c.Editor.Buffer.String())
+	}
+	if !c.handleMarkdownListIndent(c.activeTab(), true) || c.Editor.Buffer.String() != wsFence {
+		t.Fatalf("outdent whitespace code line: %q", c.Editor.Buffer.String())
+	}
+
+	// TabWidth=2: tab-indented list-prefixed fence protects col-4 interior lines.
+	tab2 := "\t- ```\n    1. inside\n    ```"
+	c.replaceEditorContent(tab2, "list.md")
+	c.Editor.Select(strings.Index(tab2, "inside"), strings.Index(tab2, "inside"))
+	if c.handleMarkdownListIndent(c.activeTab(), false) || c.Editor.Buffer.String() != tab2 {
+		t.Fatalf("TabWidth=2 bypassed tab-indented list fence: %q", c.Editor.Buffer.String())
+	}
+
+	// TabWidth=8: col-6 line exits col-10 tab-indented list fence and remains editable.
+	c.updateConfig(func(cfg *config.Config) { cfg.TabWidth = 8 })
+	tab8 := "\t- ```\n      1. outside"
+	c.replaceEditorContent(tab8, "list.md")
+	c.Editor.Select(strings.Index(tab8, "outside"), strings.Index(tab8, "outside"))
+	if !c.handleMarkdownListIndent(c.activeTab(), false) || c.Editor.Buffer.String() != "\t- ```\n        1. outside" {
+		t.Fatalf("TabWidth=8 falsely blocked outside line: %q", c.Editor.Buffer.String())
+	}
+
+	// Full list padding sets containerCol=4 for "-   ```", so "  - C" exits the fence.
+	c.updateConfig(func(cfg *config.Config) { cfg.TabWidth = 2 })
+	padded := "-   ```\n    code\n  - C"
+	c.replaceEditorContent(padded, "list.md")
+	c.Editor.Select(strings.Index(padded, "C"), strings.Index(padded, "C"))
+	if !c.handleMarkdownListIndent(c.activeTab(), false) || c.Editor.Buffer.String() != "-   ```\n    code\n    - C" {
+		t.Fatalf("padded list opener swallowed sibling: %q", c.Editor.Buffer.String())
+	}
+
+	// Code line indented 4+ spaces beyond containerCol must not close the fence early.
+	deepClose := "- ```\n      ```\n  1. literal\n  ```"
+	c.replaceEditorContent(deepClose, "list.md")
+	c.Editor.Select(strings.Index(deepClose, "literal"), strings.Index(deepClose, "literal"))
+	if c.handleMarkdownListIndent(c.activeTab(), false) || c.Editor.Buffer.String() != deepClose {
+		t.Fatalf("deep-indented fence line closed container early: %q", c.Editor.Buffer.String())
+	}
+}
+
 func TestNestedListProtectedBlocks(t *testing.T) {
 	c, _, _ := newTestController(t)
 	for _, src := range []string{"~~~md\n1. x\n~~~", "$$\n1. x\n$$", "---\ntags:\n  - x\n---"} {
