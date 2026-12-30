@@ -26,6 +26,53 @@ func listLineRange(b *editor.Buffer, s editor.Selection) (int, int) {
 	return first, last
 }
 
+func leadingWhitespace(line string) string {
+	return line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+}
+
+func lineIndentColumns(line string, tabWidth int) int {
+	return mdlist.Columns(leadingWhitespace(line), tabWidth)
+}
+
+func shiftListIndent(orig string, current, col, target int, outdent bool) string {
+	if outdent {
+		return strings.Repeat(" ", max(0, current-col+target))
+	}
+	return orig + strings.Repeat(" ", max(0, target-col))
+}
+
+func listContentColumn(line string, item mdlist.Item, tabWidth int) int {
+	return mdlist.Columns(line[:item.End()+1], tabWidth)
+}
+
+// fenceSpans maps each line inside a fenced code block (opening through closing inclusive)
+// to its opening fence line index, or -1 outside any fence.
+func fenceSpans(b *editor.Buffer) []int {
+	n := b.LineCount()
+	spans := make([]int, n)
+	var mark byte
+	var minLen int
+	openLine := -1
+	for i := 0; i < n; i++ {
+		trimmed := strings.TrimSpace(b.Line(i))
+		if minLen > 0 {
+			spans[i] = openLine
+			if livepreview.IsClosingFence(trimmed, mark, minLen) {
+				mark, minLen, openLine = 0, 0, -1
+			}
+			continue
+		}
+		if m, count, _, ok := livepreview.FencePrefix(trimmed); ok {
+			openLine = i
+			spans[i] = openLine
+			mark, minLen = m, count
+			continue
+		}
+		spans[i] = -1
+	}
+	return spans
+}
+
 // 只替换行首标记，保留每一行的缩进、正文和行内格式。
 func (w *WindowController) toggleListPrefix(prefix string) {
 	ed := w.Editor
@@ -52,11 +99,15 @@ func (w *WindowController) toggleListPrefix(prefix string) {
 		}
 	}
 	var edits []editor.Edit
+	firstEdited := -1
 	seq := mdlist.Counter{TabWidth: w.currentConfig().TabWidth}
 	for i := first; i <= last; i++ {
 		raw := b.Line(i)
 		if strings.TrimSpace(raw) == "" && first != last {
 			continue
+		}
+		if firstEdited < 0 {
+			firstEdited = i
 		}
 		indent, body := stripMarkdownBlockPrefix(raw)
 		start := b.Offset(editor.Pos{Line: i})
@@ -74,8 +125,8 @@ func (w *WindowController) toggleListPrefix(prefix string) {
 	}
 	b.Transact(func() {
 		b.Edit(edits...)
-		if wantOrdered && !remove {
-			renumberList(b, first, seq.TabWidth, mdlist.Parse(b.Line(first)))
+		if wantOrdered && !remove && firstEdited >= 0 {
+			renumberList(b, firstEdited, seq.TabWidth, mdlist.Parse(b.Line(firstEdited)))
 		}
 	})
 	if s.Start() == s.End() {
@@ -101,21 +152,63 @@ func renumberList(b *editor.Buffer, changed, width int, original mdlist.Item) {
 	newCol := mdlist.Columns(mdlist.Parse(b.Line(changed)).Indent, width)
 	outer, inner := min(oldCol, newCol), max(oldCol, newCol)
 	delim := original.Delimiter()
+	// Ordered markers plus following space are always at least 3 columns wide.
+	minContCol := outer + 3
+	spans := fenceSpans(b)
 	first := changed
 	for first > 0 {
+		if open := spans[first-1]; open >= 0 {
+			if lineIndentColumns(b.Line(open), width) < minContCol {
+				break
+			}
+			first = open
+			continue
+		}
 		line := b.Line(first - 1)
-		if mdlist.Parse(line).Marker == "" && strings.TrimSpace(line) != "" {
+		if mdlist.Parse(line).Marker == "" && strings.TrimSpace(line) != "" && lineIndentColumns(line, width) < minContCol {
 			break
 		}
 		first--
 	}
 	counter := mdlist.Counter{TabWidth: width}
 	var edits []editor.Edit
+	outerContentCol := minContCol
+	resetOrBreak := func(i int) bool {
+		if i < changed {
+			counter = mdlist.Counter{TabWidth: width}
+			outerContentCol = minContCol
+			inner = max(oldCol, newCol)
+			return false
+		}
+		return true
+	}
 	for i := first; i < b.LineCount(); i++ {
+		if open := spans[i]; open >= 0 {
+			if lineIndentColumns(b.Line(open), width) < outerContentCol {
+				if resetOrBreak(i) {
+					break
+				}
+			}
+			continue
+		}
 		line := b.Line(i)
+		trimmed := strings.TrimSpace(line)
 		item := counter.Next(line)
-		if item.Marker == "" && strings.TrimSpace(line) != "" {
-			break
+		if item.Marker == "" && trimmed != "" {
+			lc := lineIndentColumns(line, width)
+			if lc < outerContentCol {
+				if resetOrBreak(i) {
+					break
+				}
+				continue
+			}
+			if i > changed && lc <= inner {
+				inner = outer
+			}
+			continue
+		}
+		if item.Marker != "" && mdlist.Columns(item.Indent, width) == outer && item.Delimiter() == delim {
+			outerContentCol = listContentColumn(line, item, width)
 		}
 		if i < changed || item.Marker == "" {
 			continue
@@ -149,32 +242,80 @@ func renumberList(b *editor.Buffer, changed, width int, original mdlist.Item) {
 	}
 }
 
-// 优先对齐现有父项或前一项的子列表，兼容同一文档中的不同缩进宽度。
+// 优先对齐现有父项或前一项的子列表，并遵循 CommonMark 最小子缩进（父标记宽 + 空格）。
 func targetListIndent(b *editor.Buffer, line, column, step int, outdent bool) int {
-	target := column + step
+	spans := fenceSpans(b)
 	if outdent {
-		target = max(0, column-step)
+		limit := column
+		for i := line - 1; i >= 0; i-- {
+			if open := spans[i]; open >= 0 {
+				lc := lineIndentColumns(b.Line(open), step)
+				if lc == 0 {
+					break
+				}
+				limit = min(limit, lc)
+				i = open
+				continue
+			}
+			raw := b.Line(i)
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			item := mdlist.Parse(raw)
+			if item.Marker == "" {
+				lc := lineIndentColumns(raw, step)
+				if lc == 0 {
+					break
+				}
+				limit = min(limit, lc)
+				continue
+			}
+			prev := mdlist.Columns(item.Indent, step)
+			if prev < limit {
+				return prev
+			}
+		}
+		return max(0, column-step)
 	}
+	target := column + step
+	var reused int
+	hasReused := false
+	minChild := 0
 	for i := line - 1; i >= 0; i-- {
+		if open := spans[i]; open >= 0 {
+			if lineIndentColumns(b.Line(open), step) <= column {
+				break
+			}
+			i = open
+			continue
+		}
 		raw := b.Line(i)
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
 		item := mdlist.Parse(raw)
 		if item.Marker == "" {
-			break
-		}
-		prev := mdlist.Columns(item.Indent, step)
-		if outdent {
-			if prev < column {
-				return prev
-			}
-		} else {
-			if prev <= column {
+			if lineIndentColumns(raw, step) <= column {
 				break
 			}
-			target = prev
+			continue
 		}
+		prev := mdlist.Columns(item.Indent, step)
+		if prev < column {
+			break
+		}
+		if prev == column {
+			minChild = listContentColumn(raw, item, step)
+			break
+		}
+		reused = prev
+		hasReused = true
+	}
+	if hasReused {
+		target = reused
+	}
+	if minChild > target {
+		target = minChild
 	}
 	return target
 }
@@ -187,40 +328,85 @@ func (w *WindowController) handleMarkdownListIndent(tab *EditorTab, outdent bool
 	s := sels[0]
 	b := tab.Editor.Buffer
 	first, last := listLineRange(b, s)
-	root := mdlist.Parse(b.Line(first))
+	rootLine := b.Line(first)
+	root := mdlist.Parse(rootLine)
 	if root.Marker == "" || protectedListLine(b, first) {
 		return false
 	}
 	step := max(2, w.currentConfig().TabWidth)
+	spans := fenceSpans(b)
 	col := mdlist.Columns(root.Indent, step)
+	activeContentCol := listContentColumn(rootLine, root, step)
 	for i := first + 1; i <= last; i++ {
+		if open := spans[i]; open >= 0 {
+			if lineIndentColumns(b.Line(open), step) < activeContentCol {
+				return false
+			}
+			continue
+		}
 		line := b.Line(i)
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		item := mdlist.Parse(line)
 		if item.Marker == "" {
-			return false
+			if lineIndentColumns(line, step) < activeContentCol {
+				return false
+			}
+			continue
 		}
-		col = min(col, mdlist.Columns(item.Indent, step))
+		current := mdlist.Columns(item.Indent, step)
+		if current <= col {
+			col = current
+			activeContentCol = listContentColumn(line, item, step)
+		}
 	}
 	target := targetListIndent(b, first, col, step, outdent)
 	if col == target {
 		return true
 	}
 
-	// 子列表随父项移动。保留选区方向，下一次 Tab 仍作用于相同的几项。
+	// 子列表与达到父项内容列的续行块随父项移动。保留选区方向，下一次 Tab 仍作用于相同的几项。
 	var edits []editor.Edit
+	branchFence := -1
+	activeContentCol = listContentColumn(rootLine, root, step)
 	for i := first; i < b.LineCount(); i++ {
 		line := b.Line(i)
-		if strings.TrimSpace(line) == "" {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if branchFence >= 0 && spans[i] == branchFence {
+			lead := leadingWhitespace(line)
+			current := mdlist.Columns(lead, step)
+			start := b.Offset(editor.Pos{Line: i})
+			edits = append(edits, editor.Edit{Start: start, End: start + len(lead), Text: shiftListIndent(lead, current, col, target, outdent)})
+			continue
+		}
+		branchFence = -1
+		if open := spans[i]; open >= 0 {
+			if lineIndentColumns(b.Line(open), step) < activeContentCol {
+				break
+			}
+			branchFence = open
+			lead := leadingWhitespace(line)
+			current := mdlist.Columns(lead, step)
+			start := b.Offset(editor.Pos{Line: i})
+			edits = append(edits, editor.Edit{Start: start, End: start + len(lead), Text: shiftListIndent(lead, current, col, target, outdent)})
 			continue
 		}
 		item := mdlist.Parse(line)
-		current := mdlist.Columns(item.Indent, step)
 		if item.Marker == "" {
-			break
+			lead := leadingWhitespace(line)
+			current := mdlist.Columns(lead, step)
+			if current < activeContentCol {
+				break
+			}
+			start := b.Offset(editor.Pos{Line: i})
+			edits = append(edits, editor.Edit{Start: start, End: start + len(lead), Text: shiftListIndent(lead, current, col, target, outdent)})
+			continue
 		}
+		current := mdlist.Columns(item.Indent, step)
 		if i > last && current <= col {
 			// 提升中间项时，紧随其后的原同级项成为它的第一个子项。
 			if outdent && current == col && root.Ordered() && item.Delimiter() == root.Delimiter() {
@@ -229,12 +415,10 @@ func (w *WindowController) handleMarkdownListIndent(tab *EditorTab, outdent bool
 			}
 			break
 		}
-		indent := item.Indent
-		if outdent {
-			indent = strings.Repeat(" ", current-col+target)
-		} else {
-			indent += strings.Repeat(" ", target-col)
+		if current == col {
+			activeContentCol = listContentColumn(line, item, step)
 		}
+		indent := shiftListIndent(item.Indent, current, col, target, outdent)
 		start := b.Offset(editor.Pos{Line: i})
 		edit := editor.Edit{Start: start, End: start + len(item.Indent), Text: indent}
 		// 移到新的父项下，从 1 开始；已有同级项则由 renumberList 接续。

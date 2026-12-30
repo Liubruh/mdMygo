@@ -214,6 +214,49 @@ func TestExternalSameMetadataPolling(t *testing.T) {
 	}
 }
 
+func TestExternalLargeDirtyFileThrottlesUnchangedPolling(t *testing.T) {
+	pad := strings.Repeat("a", largeFilePollVerifyBytes)
+	base := "alpha!\n" + pad
+	disk := "shared\n" + pad
+	draft := "draft!\n" + pad
+	now := time.Now()
+	m, path := externalFile(t, base)
+	// 先建立一次空闲核对缓存，再模拟首次编辑应立即清空节流并检查磁盘。
+	if ch := m.readExternalChange(false, now); ch != nil {
+		t.Fatal("unexpected change on clean file")
+	}
+	m.Set(draft)
+	overwriteSameMetadata(t, path, disk)
+	if r, c := m.ApplyExternalChange(m.readExternalChange(false, now.Add(time.Second))); r || !c || !m.State().Conflict {
+		t.Fatal("first edit on a large file must verify immediately")
+	}
+
+	// 恢复到磁盘未变基线后，大文件未保存态应走 contentVerifyInterval 节流。
+	overwriteSameMetadata(t, path, base)
+	m.ApplyExternalChange(m.readExternalChange(false, now.Add(2*time.Second)))
+	t0 := now.Add(3 * time.Second)
+	if ch := m.readExternalChange(false, t0); ch != nil {
+		t.Fatal("unchanged large dirty file should return nil")
+	}
+	overwriteSameMetadata(t, path, disk)
+	if ch := m.readExternalChange(false, t0.Add(contentVerifyInterval-time.Nanosecond)); ch != nil {
+		t.Fatal("large dirty file should throttle unchanged background polls")
+	}
+	if r, c := m.ApplyExternalChange(m.readExternalChange(true, t0.Add(time.Second))); r || !c || !m.State().Conflict {
+		t.Fatal("force refresh must bypass large dirty file throttle")
+	}
+	overwriteSameMetadata(t, path, base)
+	m.ApplyExternalChange(m.readExternalChange(true, t0.Add(2*time.Second)))
+	t1 := t0.Add(3 * time.Second)
+	if ch := m.readExternalChange(false, t1); ch != nil {
+		t.Fatal("expected clean-disk check to arm throttle window")
+	}
+	overwriteSameMetadata(t, path, disk)
+	if r, c := m.ApplyExternalChange(m.readExternalChange(false, t1.Add(contentVerifyInterval))); r || !c || !m.State().Conflict {
+		t.Fatal("large dirty file must detect conflict once throttle interval expires")
+	}
+}
+
 func TestExternalChangesWhileClosed(t *testing.T) {
 	m, _ := externalFile(t, "AI 修改的标题\n请求号\n")
 	base := "标题\n请求号\n"

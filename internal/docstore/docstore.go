@@ -77,6 +77,9 @@ func (m *Manager) Content() string {
 func (m *Manager) Set(content string) {
 	m.mu.Lock()
 	if content != m.content {
+		if !m.edited && content != m.savedContent {
+			m.verifyAfter = time.Time{}
+		}
 		m.revision++
 	}
 	m.content = content

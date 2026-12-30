@@ -286,11 +286,12 @@ type WindowController struct {
 	winMu  sync.Mutex
 	closed bool
 
-	// extPollBusy 防止外部文件变更轮询在磁盘缓慢时重叠执行。
-	extPollBusy  atomic.Bool
-	watchedDoc   *docstore.Manager
-	watchedPath  string
-	stopDocWatch context.CancelFunc
+	// extPollBusy / extRefreshBusy 分别防止后台轮询与显式刷新在磁盘缓慢时重叠执行。
+	extPollBusy    atomic.Bool
+	extRefreshBusy atomic.Bool
+	watchedDoc     *docstore.Manager
+	watchedPath    string
+	stopDocWatch   context.CancelFunc
 
 	// Hot Exit / 未保存草稿崩溃恢复备份目录与状态（单测可重定向至 t.TempDir()）。
 	BackupDir          string

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/Liubruh/mdMygo/internal/docstore"
@@ -63,31 +64,30 @@ func (w *WindowController) watchDocument(mgr *docstore.Manager) {
 	}()
 }
 
-// CheckExternalChanges 在 UI 线程同步检查全部文档，用于显式刷新。
-func (w *WindowController) CheckExternalChanges() (anyReloaded, anyConflict bool) {
-	for _, mgr := range w.snapshotDocManagers() {
-		reloaded, conflict := w.applyExternalChange(mgr, mgr.ReadExternalChange(true))
-		anyReloaded = anyReloaded || reloaded
-		anyConflict = anyConflict || conflict
-	}
-	return
+// RefreshExternalChangesAsync 在后台协程与 safeguard 边界内强制复核全部已打开文档。
+func (w *WindowController) RefreshExternalChangesAsync() {
+	w.runExternalChangesAsync(&w.extRefreshBusy, true)
 }
 
 // PollExternalChangesAsync 可从任意协程调用。不要在后台读写标签页或编辑器。
 func (w *WindowController) PollExternalChangesAsync() {
-	if !w.extPollBusy.CompareAndSwap(false, true) {
+	w.runExternalChangesAsync(&w.extPollBusy, false)
+}
+
+func (w *WindowController) runExternalChangesAsync(busy *atomic.Bool, force bool) {
+	if !busy.CompareAndSwap(false, true) {
 		return
 	}
 	if !w.runOnUI(func() {
 		mgrs := w.snapshotDocManagers()
 		go func() {
-			defer w.extPollBusy.Store(false)
+			defer busy.Store(false)
 			for _, mgr := range mgrs {
-				w.readExternalChange(mgr, false)
+				w.readExternalChange(mgr, force)
 			}
 		}()
 	}) {
-		w.extPollBusy.Store(false)
+		busy.Store(false)
 	}
 }
 
@@ -113,7 +113,15 @@ func (w *WindowController) snapshotDocManagers() []*docstore.Manager {
 }
 
 func (w *WindowController) readExternalChange(mgr *docstore.Manager, force bool) {
-	if change := mgr.ReadExternalChange(force); change != nil {
+	var change *docstore.ExternalChange
+	if w.Guard != nil {
+		_ = w.Guard.Run("docstore", func() {
+			change = mgr.ReadExternalChange(force)
+		})
+	} else {
+		change = mgr.ReadExternalChange(force)
+	}
+	if change != nil {
 		w.runOnUI(func() { w.applyExternalChange(mgr, change) })
 	}
 }
