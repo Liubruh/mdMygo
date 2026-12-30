@@ -1023,6 +1023,13 @@ func (s *State) renderEditor(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 		})
 	})
 
+	settingRow(c, l.T("多级列表编号", "Nested list numbering"), l.T("按 Tab 降级，Shift+Tab 升级。切换样式会保留 Markdown 原文。", "Use Tab to indent and Shift+Tab to outdent. Switching styles preserves the source."), fs, func() {
+		segmentedButtons(c, "sv-list-numbers", fs, []segOption{
+			{label: "1. → a. → i.", active: !cfg.DecimalListNumbers, onClick: func() { updateCfg(p, func(x *config.Config) { x.DecimalListNumbers = false }) }},
+			{label: "1. → 1.1 → 1.1.1", active: cfg.DecimalListNumbers, onClick: func() { updateCfg(p, func(x *config.Config) { x.DecimalListNumbers = true }) }},
+		})
+	})
+
 	live := cfg.EnableLivePreview
 	settingRow(c, l.T("Typora / Notion 即时渲染引擎", "Live Preview Engine"), l.T("实时渲染标题、高颜值代码块、Notion 表格、图片与数学公式", "Render headings, syntax-highlighted code blocks, tables, images, and math live"), fs, func() {
 		if ui.Switch(c.Key("sv-sw-live"), &live).Changed() {
