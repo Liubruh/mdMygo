@@ -474,32 +474,45 @@ func ExportHTML(title, markdownSrc string) string {
 <style>
   :root { color-scheme: light dark; }
   body {
-    max-width: 820px;
+    max-width: 740px;
+    max-width: min(44ic, 740px);
     margin: 40px auto;
     padding: 0 28px 64px;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     font-size: 16px;
-    line-height: 1.75;
+    line-height: 1.7;
+    font-kerning: normal;
+    text-autospace: normal;
+    -webkit-font-smoothing: antialiased;
     color: #24292f;
     background: #ffffff;
   }
+  p { margin: 0 0 0.85em; text-wrap: pretty; }
+  ul, ol { margin: 0 0 0.9em; padding-left: 1.6em; }
+  li { margin: 0.25em 0; text-wrap: pretty; }
+  h1, h2, h3, h4, h5, h6 { font-weight: 600; text-wrap: balance; margin-bottom: 0.4em; }
+  body > h1:first-child, body > h2:first-child { margin-top: 0; }
+  h1 { font-size: 1.75em; font-weight: 700; line-height: 1.25; letter-spacing: -0.025em; margin-top: 1.6em; }
+  h2 { font-size: 1.38em; font-weight: 700; line-height: 1.30; letter-spacing: -0.018em; margin-top: 1.8em; }
+  h3 { font-size: 1.18em; font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; margin-top: 1.5em; }
+  h4 { font-size: 1.06em; font-weight: 600; line-height: 1.40; margin-top: 1.35em; }
+  h5, h6 { font-size: 1em; font-weight: 600; line-height: 1.45; margin-top: 1.2em; color: #57606a; }
+  code { background: #f3f4f6; padding: 0.15em 0.4em; border-radius: 4px; font-size: 0.875em; font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; }
+  pre { background: #f6f8fa; padding: 14px 16px; border-radius: 8px; font-size: 0.875em; line-height: 1.58; overflow-x: auto; }
+  pre code { background: transparent; padding: 0; font-size: 1em; }
+  blockquote { margin: 1em 0; padding: 0.2em 1em; border-left: 4px solid #d0d7de; color: #57606a; }
+  blockquote p:last-child { margin-bottom: 0; }
+  table { border-collapse: collapse; width: 100%%; margin: 1em 0; font-variant-numeric: tabular-nums; }
+  th, td { border: 1px solid #d0d7de; padding: 6px 12px; text-align: left; }
+  img { max-width: 100%%; border-radius: 6px; }
+  hr { border: none; border-top: 1px solid #d8dee4; margin: 2em 0; }
   @media (prefers-color-scheme: dark) {
     body { color: #e6edf3; background: #16181d; }
+    h5, h6 { color: #9ea7b3; }
     code, pre { background: #21262d; }
     blockquote { border-left-color: #444c56; color: #9ea7b3; }
     th, td { border-color: #30363d; }
   }
-  h1, h2, h3, h4 { font-weight: 600; line-height: 1.35; margin-top: 1.6em; }
-  h1 { font-size: 2em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.3em; }
-  h2 { font-size: 1.5em; border-bottom: 1px solid #eaeef2; padding-bottom: 0.25em; }
-  code { background: #f3f4f6; padding: 0.15em 0.4em; border-radius: 4px; font-size: 0.9em; }
-  pre { background: #f6f8fa; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
-  pre code { background: transparent; padding: 0; }
-  blockquote { margin: 1em 0; padding: 0.2em 1em; border-left: 4px solid #d0d7de; color: #57606a; }
-  table { border-collapse: collapse; width: 100%%; margin: 1em 0; }
-  th, td { border: 1px solid #d0d7de; padding: 6px 12px; text-align: left; }
-  img { max-width: 100%%; border-radius: 6px; }
-  hr { border: none; border-top: 1px solid #d8dee4; margin: 2em 0; }
 </style>
 </head>
 <body>

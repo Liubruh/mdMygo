@@ -2,8 +2,10 @@ package colorpicker
 
 import (
 	"math"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
@@ -27,9 +29,30 @@ type rosettePetal struct {
 	layer  int
 }
 
+type (
+	rosetteRingBloomKey  struct{}
+	rosetteInnerBloomKey struct{}
+	rosetteOuterBloomKey struct{}
+	rosetteRingAlphaKey  struct{}
+	rosetteRingXKey      struct{}
+	rosetteRingYKey      struct{}
+	rosetteRingRKey      struct{}
+	rosettePetalKey      int
+)
+
+const rosetteGlowPad = float32(14)
+
 var (
 	activeRosetteMu sync.RWMutex
 	activeRosette   *RosetteSpec
+	rosetteEnterTr  = ui.ElementTransition{
+		Animation:    &ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.07}},
+		ExitDuration: 140 * time.Millisecond,
+		ExitEase:     ui.EaseIn,
+		Colors:       true,
+		Enter:        &ui.Motion{Y: 12, Scale: 0.78, Opacity: 0, Flip: true},
+		Exit:         &ui.Motion{Y: 8, Scale: 0.86, Opacity: 0, Flip: true},
+	}
 )
 
 // SetActiveRosette registers (or clears when nil) the active plugin rosette color picker.
@@ -136,68 +159,194 @@ func sameRGB(a, b ui.Color) bool {
 func renderRosetteContent(c *ui.Context, panel ui.Element, st *State, opts Options, rawSpec *RosetteSpec) {
 	spec := normalizeRosetteSpec(rawSpec)
 	d := spec.Diameter
+	canvasSz := d + rosetteGlowPad*2
 	hasExtras := opts.OnReset != nil || opts.Footer != nil
 
 	t := c.Theme()
 	dark := opts.DarkSurface || t.Dark
-	bg := ui.Hex("#161719")
+	discBg := ui.Hex("#161719")
 	line := ui.RGBA(255, 255, 255, 0.12)
 	if !dark {
-		bg = t.Surface
+		discBg = t.Surface
 		line = t.Border
 	}
 	if opts.GlassEffect {
 		line = liquidglass.HairlineBorder(dark)
 	}
 
-	rad := d*0.5 + 10
+	panel.AlignItems(ui.Center).Transition(rosetteEnterTr)
 	if hasExtras {
-		rad = 22
-	}
-	panel.Padding(10).Gap(8).AlignItems(ui.Center)
-	if opts.GlassEffect {
-		glassTheme := t
-		if opts.DarkSurface && !t.Dark {
-			cp := *t
-			cp.Dark = true
-			cp.Surface = ui.Hex("#161719")
-			glassTheme = &cp
+		panel.Padding(6, 10, 10, 10).Gap(6)
+		if opts.GlassEffect {
+			glassTheme := t
+			if opts.DarkSurface && !t.Dark {
+				cp := *t
+				cp.Dark = true
+				cp.Surface = ui.Hex("#161719")
+				glassTheme = &cp
+			}
+			liquidglass.ApplyInteractive(c, opts.Key+"-rosette-panel", panel, glassTheme, liquidglass.KindStrong, 24)
+		} else {
+			panel.Radius(24).Background(discBg).Border(1, line).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.42))
 		}
-		liquidglass.ApplyInteractive(c, opts.Key+"-rosette-panel", panel, glassTheme, liquidglass.KindStrong, rad)
 	} else {
-		panel.Radius(rad).Background(bg).Border(1, line).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.42))
+		panel.Padding(0).Background(ui.Transparent).Border(0, ui.Transparent)
 	}
 
 	var pendingReset bool
 	curHex := HexString(opts.CurrentColor, false)
 
 	panel.Children(func() {
-		wheel := ui.Box(c.Key(opts.Key+"-rosette")).Size(d, d).KeepFocus().Shrink(0).
+		wheel := ui.Box(c.Key(opts.Key+"-rosette")).Size(canvasSz, canvasSz).Focusable().KeepFocus().Shrink(0).
 			Cursor(ui.CursorPointer).Label(i18n.T("花瓣色盘", "Rosette color wheel"))
 		if b := wheel.Bounds(); b.W > 1 && b.H > 1 {
 			st.rosetteW, st.rosetteH = b.W, b.H
 		}
-		hoverIdx := st.rosetteHoverPlus1 - 1
-		discBg := ui.Hex("#161719")
-		if !dark {
-			discBg = t.Surface
+		if !wheel.Hovered() && !st.rosetteKeyNav && st.rosetteHoverPlus1 != 0 {
+			st.rosetteHoverPlus1 = 0
 		}
+
+		// Prime bloom springs once per open so petals unfurl radially from center.
+		if !st.rosetteAnimArmed {
+			wheel.Jump(rosetteRingBloomKey{}, 0)
+			wheel.Jump(rosetteInnerBloomKey{}, 0)
+			wheel.Jump(rosetteOuterBloomKey{}, 0)
+			wheel.Jump(rosetteRingAlphaKey{}, 0)
+			st.rosetteAnimArmed = true
+		}
+
+		ringBloom := wheel.Spring(rosetteRingBloomKey{}, 1, ui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0.05})
+		innerBloom := wheel.Spring(rosetteInnerBloomKey{}, 1, ui.SpringOptions{Duration: 290 * time.Millisecond, Bounce: 0.08})
+		outerBloom := wheel.Spring(rosetteOuterBloomKey{}, 1, ui.SpringOptions{Duration: 340 * time.Millisecond, Bounce: 0.10})
+
+		restW, restH := st.rosetteW, st.rosetteH
+		if restW <= 1 || restH <= 1 {
+			restW, restH = canvasSz, canvasSz
+		}
+		restCX, restCY := restW*0.5, restH*0.5
+		restRingR := d*0.5 - 2
+		restPetalR := restRingR - 7
+		restPetals := buildRosettePetals(spec, restCX, restCY, restPetalR)
+
+		hoverIdx := st.rosetteHoverPlus1 - 1
+		hoverT := make([]float32, len(restPetals))
+		for i := range restPetals {
+			target := float32(0)
+			if i == hoverIdx {
+				target = 1
+			}
+			hoverT[i] = wheel.Spring(rosettePetalKey(i), target, ui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0.16})
+		}
+
+		// Compute local relative offsets/radii for draw + gliding white selection ring.
+		dxOff := make([]float32, len(restPetals))
+		dyOff := make([]float32, len(restPetals))
+		scaledR := make([]float32, len(restPetals))
+		for i, pt := range restPetals {
+			bloom := innerBloom
+			switch pt.layer {
+			case 0:
+				bloom = outerBloom
+			case 2:
+				bloom = ringBloom
+			}
+			if bloom < 0 {
+				bloom = 0
+			}
+			dxOff[i] = (pt.cx - restCX) * bloom
+			dyOff[i] = (pt.cy - restCY) * bloom
+			scaledR[i] = pt.r * (0.35 + 0.65*bloom) * (1 + 0.18*hoverT[i])
+		}
+
+		// Subtle neighbor yield when a petal is hovered.
+		if hoverIdx >= 0 && hoverIdx < len(restPetals) && hoverT[hoverIdx] > 0.01 {
+			hp := restPetals[hoverIdx]
+			hStrength := hoverT[hoverIdx]
+			for i, pt := range restPetals {
+				if i == hoverIdx {
+					continue
+				}
+				vx := pt.cx - hp.cx
+				vy := pt.cy - hp.cy
+				dist := float32(math.Hypot(float64(vx), float64(vy)))
+				maxDist := pt.r * 2.6
+				if dist > 1e-3 && dist < maxDist {
+					falloff := 1 - dist/maxDist
+					push := 1.8 * hStrength * falloff
+					dxOff[i] += vx / dist * push
+					dyOff[i] += vy / dist * push
+				}
+			}
+		}
+
+		ringTargetAlpha := float32(0)
+		if hoverIdx >= 0 && hoverIdx < len(restPetals) {
+			ringTargetAlpha = 1
+		}
+		ringAlpha := wheel.Spring(rosetteRingAlphaKey{}, ringTargetAlpha, ui.SpringOptions{Duration: 180 * time.Millisecond, Bounce: 0})
+		var ringOffX, ringOffY, ringRad float32
+		if hoverIdx >= 0 && hoverIdx < len(restPetals) {
+			tx, ty, tr := dxOff[hoverIdx], dyOff[hoverIdx], scaledR[hoverIdx]
+			if ringAlpha < 0.05 {
+				ringOffX = wheel.Jump(rosetteRingXKey{}, tx)
+				ringOffY = wheel.Jump(rosetteRingYKey{}, ty)
+				ringRad = wheel.Jump(rosetteRingRKey{}, tr)
+			} else {
+				ringOpt := ui.SpringOptions{Duration: 190 * time.Millisecond, Bounce: 0.08}
+				ringOffX = wheel.Spring(rosetteRingXKey{}, tx, ringOpt)
+				ringOffY = wheel.Spring(rosetteRingYKey{}, ty, ringOpt)
+				ringRad = wheel.Spring(rosetteRingRKey{}, tr, ringOpt)
+			}
+		} else {
+			ringOpt := ui.SpringOptions{Duration: 190 * time.Millisecond, Bounce: 0.08}
+			ringOffX = wheel.Spring(rosetteRingXKey{}, 0, ringOpt)
+			ringOffY = wheel.Spring(rosetteRingYKey{}, 0, ringOpt)
+			ringRad = wheel.Spring(rosetteRingRKey{}, 0, ringOpt)
+		}
+
+		order := make([]int, len(restPetals))
+		for i := range order {
+			order[i] = i
+		}
+		sort.SliceStable(order, func(a, b int) bool {
+			ia, ib := order[a], order[b]
+			ea := hoverT[ia] > 0.01
+			eb := hoverT[ib] > 0.01
+			if ea != eb {
+				return !ea
+			}
+			if ea && eb {
+				return hoverT[ia] < hoverT[ib]
+			}
+			return restPetals[ia].layer < restPetals[ib].layer
+		})
+
+		hasActiveValue := opts.CurrentValue != ""
 
 		wheel.Draw(func(p *ui.Painter, r ui.Rect) {
 			cx := r.X + r.W*0.5
 			cy := r.Y + r.H*0.5
-			outerR := min(r.W, r.H) * 0.5
-			ringR := outerR - 4
+			ringScale := max(float32(0.01), ringBloom)
+			ringR := restRingR * (0.45 + 0.55*ringScale)
 
 			if spec.GlowRing {
-				for _, g := range []struct {
+				glowLayers := []struct {
 					pad   float32
 					alpha float32
-				}{{5, 0.08}, {3, 0.14}, {1.5, 0.22}} {
-					gr := ringR + g.pad
+				}{
+					{12, 0.025},
+					{9, 0.045},
+					{6.5, 0.075},
+					{4.5, 0.11},
+					{2.5, 0.16},
+					{1.0, 0.22},
+				}
+				fade := clamp01(ringBloom * 1.15)
+				for _, g := range glowLayers {
+					gr := ringR + g.pad*fade
 					stops := make([]ui.GradientStop, len(rainbowStops))
 					for i, s := range rainbowStops {
-						stops[i] = ui.GradientStop{Color: s.Color.Alpha(g.alpha), At: s.At}
+						stops[i] = ui.GradientStop{Color: s.Color.Alpha(g.alpha * fade), At: s.At}
 					}
 					p.FillConicGradient(ui.Rect{X: cx - gr, Y: cy - gr, W: gr * 2, H: gr * 2}, ui.ConicGradient{Stops: stops}, gr)
 				}
@@ -205,53 +354,54 @@ func renderRosetteContent(c *ui.Context, panel ui.Element, st *State, opts Optio
 
 			ringRect := ui.Rect{X: cx - ringR, Y: cy - ringR, W: ringR * 2, H: ringR * 2}
 			p.FillConicGradient(ringRect, ui.ConicGradient{Stops: rainbowStops}, ringR)
-			innerR := ringR - 2.5
+			innerR := max(float32(1), ringR-2.5)
 			p.Fill(ui.Rect{X: cx - innerR, Y: cy - innerR, W: innerR * 2, H: innerR * 2}, discBg, innerR)
 
-			petalR := innerR - 4.5
-			petals := buildRosettePetals(spec, cx, cy, petalR)
-
-			drawPetal := func(pt rosettePetal, hovered bool) {
-				pr := pt.r
-				if hovered {
-					pr *= 1.16
+			// Soft iridescent center bloom dissolves as distinct petals sharpen.
+			if haze := max(float32(0), 1-outerBloom) * 0.40; haze > 0.01 {
+				hr := innerR * 0.85
+				stops := make([]ui.GradientStop, len(rainbowStops))
+				for i, s := range rainbowStops {
+					stops[i] = ui.GradientStop{Color: s.Color.Alpha(haze), At: s.At}
 				}
-				rc := ui.Rect{X: pt.cx - pr, Y: pt.cy - pr, W: pr * 2, H: pr * 2}
-				if hovered {
-					p.Shadow(rc, pr, 0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.45))
+				p.FillConicGradient(ui.Rect{X: cx - hr, Y: cy - hr, W: hr * 2, H: hr * 2}, ui.ConicGradient{Stops: stops}, hr)
+			}
+
+			for _, idx := range order {
+				pt := restPetals[idx]
+				pr := max(float32(0.5), scaledR[idx])
+				px := cx + dxOff[idx]
+				py := cy + dyOff[idx]
+				rc := ui.Rect{X: px - pr, Y: py - pr, W: pr * 2, H: pr * 2}
+				ht := hoverT[idx]
+				if ht > 0.01 {
+					p.Shadow(rc, pr, 0, 2*ht, 2+8*ht, 0, ui.RGBA(0, 0, 0, 0.42*ht))
 				}
 				p.Fill(rc, pt.col, pr)
-				if hovered {
-					p.Stroke(rc, ui.RGB(255, 255, 255), pr, 2)
-					return
-				}
-				if sameRGB(pt.col, opts.CurrentColor) || strings.EqualFold(HexString(pt.col, false), curHex) && opts.CurrentValue != "" {
+				if ht < 0.25 && (sameRGB(pt.col, opts.CurrentColor) || (hasActiveValue && strings.EqualFold(HexString(pt.col, false), curHex))) {
 					p.Stroke(rc, ContrastCheckColor(pt.col), pr, 1.4)
 				}
 			}
 
-			for i, pt := range petals {
-				if i == hoverIdx {
-					continue
-				}
-				drawPetal(pt, false)
-			}
-			if hoverIdx >= 0 && hoverIdx < len(petals) {
-				drawPetal(petals[hoverIdx], true)
+			if ringAlpha > 0.02 && ringRad > 1 {
+				rx := cx + ringOffX
+				ry := cy + ringOffY
+				rc := ui.Rect{X: rx - ringRad, Y: ry - ringRad, W: ringRad * 2, H: ringRad * 2}
+				p.Stroke(rc, ui.RGBA(255, 255, 255, clamp01(ringAlpha)), ringRad, 2)
 			}
 		})
 
 		wheel.HandleInput(func(ev ui.InputEvent) bool {
 			w, h := st.rosetteW, st.rosetteH
 			if w <= 1 || h <= 1 {
-				w, h = d, d
+				w, h = canvasSz, canvasSz
 			}
 			cx, cy := w*0.5, h*0.5
-			petalR := min(w, h)*0.5 - 11
-			petals := buildRosettePetals(spec, cx, cy, petalR)
+			petals := buildRosettePetals(spec, cx, cy, d*0.5-9)
 
 			switch ev.Kind {
 			case ui.InputPointerMove:
+				st.rosetteKeyNav = false
 				idx := hitTestRosette(petals, ev.X, ev.Y)
 				if st.rosetteHoverPlus1 != idx+1 {
 					st.rosetteHoverPlus1 = idx + 1
@@ -261,6 +411,7 @@ func renderRosetteContent(c *ui.Context, panel ui.Element, st *State, opts Optio
 				if ev.Button != 0 {
 					return false
 				}
+				st.rosetteKeyNav = false
 				if idx := hitTestRosette(petals, ev.X, ev.Y); idx >= 0 {
 					st.rosetteHoverPlus1 = idx + 1
 					return true
@@ -292,9 +443,11 @@ func renderRosetteContent(c *ui.Context, panel ui.Element, st *State, opts Optio
 				cur := st.rosetteHoverPlus1 - 1
 				switch ev.Key {
 				case ui.KeyRight, ui.KeyDown:
+					st.rosetteKeyNav = true
 					st.rosetteHoverPlus1 = ((cur + 1 + n) % n) + 1
 					return true
 				case ui.KeyLeft, ui.KeyUp:
+					st.rosetteKeyNav = true
 					if cur < 0 {
 						cur = 0
 					}

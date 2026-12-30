@@ -3,6 +3,7 @@ package colorpicker
 import (
 	"math"
 	"testing"
+	"time"
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/egoist/mygo/ui"
@@ -84,6 +85,7 @@ func TestRosettePluginOverrideAndFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.Frame()
+	view.Advance(400 * time.Millisecond)
 	view.Frame()
 
 	wheel, ok := view.Access("花瓣色盘")
@@ -123,5 +125,116 @@ func TestRosettePluginOverrideAndFallback(t *testing.T) {
 	view.Frame()
 	if _, ok := view.Access("颜色选择区域"); !ok {
 		t.Fatal("expected built-in DiceUI picker fallback after disabling rosette plugin")
+	}
+}
+
+func TestRosetteHoverExitAndKeyboardNavigation(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	SetActiveRosette(&RosetteSpec{
+		PluginID:    "cozy-color-picker",
+		GlowRing:    true,
+		Diameter:    212,
+		OuterRing:   defaultRosetteOuter(),
+		InnerRing:   defaultRosetteInner(),
+		CenterColor: ui.RGB(255, 255, 255),
+	})
+	defer SetActiveRosette(nil)
+
+	var st State
+	var committed string
+	view := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Padding(16).Gap(12).Children(func() {
+			trig := RenderTrigger(c, "cp-trig", TriggerOptions{
+				Label:   "自定义颜色",
+				OnClick: func() { st.Open = !st.Open },
+			})
+			RenderPopover(c, trig, &st, Options{
+				Key:          "cp",
+				CurrentColor: ui.Hex("#FF5B4A"),
+				OnCommit: func(val string, _ ui.Color, hex string) {
+					if val != "" {
+						committed = val
+					} else {
+						committed = hex
+					}
+				},
+			})
+		})
+	}, 640, 520)
+
+	view.Frame()
+	if err := view.Click("自定义颜色"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	view.Advance(100 * time.Millisecond)
+	view.Frame()
+	if !st.rosetteAnimArmed {
+		t.Fatal("expected rosette bloom animation armed after open")
+	}
+
+	wheel, ok := view.Access("花瓣色盘")
+	if !ok {
+		t.Fatal("expected rosette wheel visible")
+	}
+	cx := wheel.Bounds.X + wheel.Bounds.W*0.5
+	cy := wheel.Bounds.Y + wheel.Bounds.H*0.5
+	view.Move(cx, cy)
+	view.Advance(80 * time.Millisecond)
+	view.Frame()
+	if st.rosetteHoverPlus1 == 0 {
+		t.Fatal("expected hover active over center petal")
+	}
+
+	// Move to an outer petal so the gliding ring transitions smoothly.
+	view.Move(cx, cy-60)
+	view.Advance(120 * time.Millisecond)
+	view.Frame()
+	if st.rosetteHoverPlus1 == 0 {
+		t.Fatal("expected hover active over outer petal")
+	}
+
+	// Leaving the wheel clears pointer hover.
+	view.Move(2, 2)
+	view.Advance(400 * time.Millisecond)
+	view.Frame()
+	if st.rosetteHoverPlus1 != 0 {
+		t.Fatalf("expected hover cleared after leaving wheel, got %d", st.rosetteHoverPlus1)
+	}
+
+	// Pressing Escape must clear rosetteAnimArmed and hover/keyNav so the bloom
+	// replays cleanly on the next open.
+	view.Move(cx, cy)
+	view.Frame()
+	if st.rosetteHoverPlus1 == 0 {
+		t.Fatal("expected hover active over center before Escape")
+	}
+	view.Key(0, ui.KeyEscape)
+	view.Frame()
+	if st.Open || st.rosetteAnimArmed || st.rosetteHoverPlus1 != 0 || st.rosetteKeyNav {
+		t.Fatalf("expected Escape to reset rosette animation state, got open=%v armed=%v hover=%d keyNav=%v",
+			st.Open, st.rosetteAnimArmed, st.rosetteHoverPlus1, st.rosetteKeyNav)
+	}
+
+	// Reopen and verify bloom re-arms, then click commits and closes cleanly.
+	if err := view.Click("自定义颜色"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if !st.rosetteAnimArmed {
+		t.Fatal("expected bloom animation to re-arm on reopen after Escape")
+	}
+	view.Advance(400 * time.Millisecond)
+	view.Frame()
+	view.Move(cx, cy)
+	view.Frame()
+	view.Press(cx, cy)
+	view.Release(cx, cy)
+	view.Frame()
+	if committed != "#FFFFFF" || st.Open {
+		t.Fatalf("expected petal click to commit #FFFFFF and close, got committed=%q open=%v", committed, st.Open)
 	}
 }

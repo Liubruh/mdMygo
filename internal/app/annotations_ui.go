@@ -110,7 +110,7 @@ func renderDrawerBacklinksList(
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 						ui.Icon(c, icons.BenchoLink).FontSize(fs - 0.5).TextColor(t.Accent)
 						ui.Text(c, m.RelPath).FontSize(fs - 0.2).Bold().TextColor(t.Accent).SingleLine().Grow(1)
-						ui.Text(c, fmt.Sprintf("L%d", m.Line)).FontSize(fs-1.5).TextColor(faintText).
+						ui.Text(c, fmt.Sprintf("L%d", m.Line)).FontSize(fonts.UITypeScale(fs).Micro).FontFeatures("tnum").TextColor(faintText).
 							Padding(1, 5).Radius(999).Background(t.Border.Alpha(0.35)).Shrink(0)
 					})
 					ui.Text(c, strings.TrimSpace(m.LineText)).FontSize(fs - 0.8).TextColor(t.TextMuted).SingleLine()
@@ -1634,12 +1634,12 @@ func (w *WindowController) renderAnnotationPanel(c *ui.Context, cfg config.Confi
 										ui.Box(c).Size(16, 16).Center().Shrink(0).Label(kindLabel).Tooltip(kindLabel).Children(func() {
 											ui.Icon(c, kindIcon).FontSize(fs - 0.5).TextColor(faintText)
 										})
-										ui.Text(c, fmt.Sprintf("L%d", n.Line+1)).FontSize(fs - 1.2).TextColor(faintText).Shrink(0)
+										ui.Text(c, fmt.Sprintf("L%d", n.Line+1)).FontSize(fonts.UITypeScale(fs).Micro).FontFeatures("tnum").TextColor(faintText).Shrink(0)
 										ui.Spacer(c)
 
 										if isEditingNote {
 											ui.Text(c, i18n.T("自动保存 · Esc 退出", "Auto-saved · Esc to exit")).
-												FontSize(fs - 2).TextColor(faintText).SingleLine().Ellipsis("…").MinWidth(0)
+												FontSize(fonts.UITypeScale(fs).Micro).TextColor(faintText).SingleLine().Ellipsis("…").MinWidth(0)
 										}
 
 										// 操作图标：平时隐藏，悬停或选中时浮现（删除仅悬停变红）

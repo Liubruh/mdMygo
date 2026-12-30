@@ -4,10 +4,12 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
+	"github.com/Liubruh/mdMygo/internal/uianim"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -54,6 +56,8 @@ type State struct {
 	areaW, areaH      float32
 	hueW, alphaW      float32
 	rosetteHoverPlus1 int
+	rosetteKeyNav     bool
+	rosetteAnimArmed  bool
 	rosetteW          float32
 	rosetteH          float32
 }
@@ -69,6 +73,8 @@ func (s *State) Reset() {
 	s.draggingAlpha = false
 	s.dirty = false
 	s.rosetteHoverPlus1 = 0
+	s.rosetteKeyNav = false
+	s.rosetteAnimArmed = false
 }
 
 // OpenForApply opens the picker initialized to c while keeping HexInput empty
@@ -267,12 +273,22 @@ type Options struct {
 
 // RenderPopover wraps RenderContent inside a ui.PopoverBase anchored to anchor.
 func RenderPopover(c *ui.Context, anchor ui.Element, st *State, opts Options) ui.Element {
-	if st == nil || !st.Open {
+	if st == nil {
 		return ui.Element{}
 	}
-	return ui.PopoverBase(c, anchor, &st.Open, func(panel ui.Element) {
+	if !st.Open {
+		if st.rosetteAnimArmed || st.rosetteKeyNav || st.rosetteHoverPlus1 != 0 || st.draggingArea || st.draggingHue || st.draggingAlpha {
+			st.Reset()
+		}
+		return ui.Element{}
+	}
+	panel := ui.PopoverBase(c, anchor, &st.Open, func(panel ui.Element) {
 		RenderContent(c, panel, st, opts)
 	})
+	if !st.Open || panel.Dismissed() {
+		st.Reset()
+	}
+	return panel
 }
 
 // RenderContent builds the full DiceUI Base Color Picker layout inside panel,
@@ -313,7 +329,7 @@ func RenderContent(c *ui.Context, panel ui.Element, st *State, opts Options) {
 		st.OpenForApply(opts.CurrentColor)
 	}
 
-	panel.Width(264).Padding(12).Gap(10)
+	panel.Width(264).Padding(12).Gap(10).Transition(uianim.DropdownPop())
 	if opts.GlassEffect {
 		glassTheme := t
 		if opts.DarkSurface && !t.Dark {
@@ -388,14 +404,24 @@ func RenderContent(c *ui.Context, panel ui.Element, st *State, opts Options) {
 		var areaEl ui.Element
 		areaEl = ui.Box(c.Key(opts.Key + "-area")).FillWidth().Height(144).Radius(8).KeepFocus().Shrink(0).
 			Cursor(ui.CursorCrosshair).Label(i18n.T("颜色选择区域", "Color spectrum area"))
+		type areaSKey struct{}
+		type areaVKey struct{}
+		var thumbS, thumbV float32
+		if st.draggingArea {
+			thumbS = areaEl.Jump(areaSKey{}, clamp01(st.HSVA.S))
+			thumbV = areaEl.Jump(areaVKey{}, clamp01(st.HSVA.V))
+		} else {
+			thumbS = areaEl.Spring(areaSKey{}, clamp01(st.HSVA.S), ui.SpringOptions{Duration: 180 * time.Millisecond, Bounce: 0.06})
+			thumbV = areaEl.Spring(areaVKey{}, clamp01(st.HSVA.V), ui.SpringOptions{Duration: 180 * time.Millisecond, Bounce: 0.06})
+		}
 		areaEl.Draw(func(p *ui.Painter, r ui.Rect) {
 			pureHue := HSVAToColor(HSVA{H: st.HSVA.H, S: 1, V: 1, A: 1})
 			p.FillGradient(r, ui.LinearGradient{From: ui.RGB(255, 255, 255), To: pureHue, Angle: 90}, 8)
 			p.FillGradient(r, ui.LinearGradient{From: ui.RGBA(0, 0, 0, 0), To: ui.RGB(0, 0, 0), Angle: 180}, 8)
 			p.Stroke(r, line, 8, 1)
 
-			tx := r.X + clamp01(st.HSVA.S)*r.W
-			ty := r.Y + (1-clamp01(st.HSVA.V))*r.H
+			tx := r.X + clamp01(thumbS)*r.W
+			ty := r.Y + (1-clamp01(thumbV))*r.H
 			drawThumb(p, tx, ty, st.CurrentColor())
 		})
 		if b := areaEl.Bounds(); b.W > 1 && b.H > 1 {
@@ -492,10 +518,18 @@ func RenderContent(c *ui.Context, panel ui.Element, st *State, opts Options) {
 				var hueEl ui.Element
 				hueEl = ui.Box(c.Key(opts.Key + "-hue")).FillWidth().Height(14).Radius(999).KeepFocus().Shrink(0).
 					Cursor(ui.CursorPointer).Label(i18n.T("色相滑块", "Hue slider"))
+				type hueTKey struct{}
+				targetHueT := clamp01(normHue(st.HSVA.H) / 360)
+				var thumbHueT float32
+				if st.draggingHue {
+					thumbHueT = hueEl.Jump(hueTKey{}, targetHueT)
+				} else {
+					thumbHueT = hueEl.Spring(hueTKey{}, targetHueT, ui.SpringOptions{Duration: 180 * time.Millisecond, Bounce: 0.06})
+				}
 				hueEl.Draw(func(p *ui.Painter, r ui.Rect) {
 					p.FillGradient(r, ui.LinearGradient{Angle: 90, Stops: rainbowStops}, r.H*0.5)
 					p.Stroke(r, line, r.H*0.5, 0.8)
-					tx := r.X + clamp01(normHue(st.HSVA.H)/360)*r.W
+					tx := r.X + clamp01(thumbHueT)*r.W
 					tx = max(r.X+r.H*0.5, min(r.X+r.W-r.H*0.5, tx))
 					pureHue := HSVAToColor(HSVA{H: st.HSVA.H, S: 1, V: 1, A: 1})
 					drawThumb(p, tx, r.Y+r.H*0.5, pureHue)
@@ -566,6 +600,13 @@ func RenderContent(c *ui.Context, panel ui.Element, st *State, opts Options) {
 					var alphaEl ui.Element
 					alphaEl = ui.Box(c.Key(opts.Key + "-alpha")).FillWidth().Height(14).Radius(999).KeepFocus().Shrink(0).
 						Cursor(ui.CursorPointer).Label(i18n.T("透明度滑块", "Opacity slider"))
+					type alphaTKey struct{}
+					var thumbAlphaT float32
+					if st.draggingAlpha {
+						thumbAlphaT = alphaEl.Jump(alphaTKey{}, clamp01(st.HSVA.A))
+					} else {
+						thumbAlphaT = alphaEl.Spring(alphaTKey{}, clamp01(st.HSVA.A), ui.SpringOptions{Duration: 180 * time.Millisecond, Bounce: 0.06})
+					}
 					alphaEl.Draw(func(p *ui.Painter, r ui.Rect) {
 						rad := r.H * 0.5
 						drawCheckerboard(p, r, rad, 4.5)
@@ -575,7 +616,7 @@ func RenderContent(c *ui.Context, panel ui.Element, st *State, opts Options) {
 						transparent.A = 0
 						p.FillGradient(r, ui.LinearGradient{From: transparent, To: opaque, Angle: 90}, rad)
 						p.Stroke(r, line, rad, 0.8)
-						tx := r.X + clamp01(st.HSVA.A)*r.W
+						tx := r.X + clamp01(thumbAlphaT)*r.W
 						tx = max(r.X+rad, min(r.X+r.W-rad, tx))
 						drawThumb(p, tx, r.Y+rad, st.CurrentColor())
 					})

@@ -746,17 +746,14 @@ func alignedHeadingBlock(
 	spec themes.Spec,
 	onOpenLink func(string),
 	findMatches []FindMatch,
+	subEditor bool,
 ) editor.Block {
-	scales := [...]float32{1.0, 1.82, 1.42, 1.20, 1.08, 1.02, 1.0}
-	scale := float32(1.0)
-	if level >= 1 && level < len(scales) {
-		scale = scales[level]
+	fontSize, weight, lineHeight, topGap := headingMetrics(level, baseSize)
+	topPad := float32(4)
+	if !subEditor && line > 0 && topGap > 0 {
+		topPad = topGap
 	}
-	fontSize := baseSize * scale
-	estH := fontSize*1.45 + 10
-	if level <= 2 {
-		estH += 8
-	}
+	estH := fontSize*lineHeight + topPad + 6
 
 	return editor.Block{
 		Line:        line,
@@ -769,10 +766,6 @@ func alignedHeadingBlock(
 			if headingCol.A == 0 {
 				headingCol = t.Text
 			}
-			headingBorder := spec.HeadingBorder
-			if headingBorder.A == 0 {
-				headingBorder = t.Border.Alpha(0.75)
-			}
 			codeCol := spec.TokInline
 			if codeCol.A == 0 {
 				codeCol = t.Accent
@@ -783,7 +776,7 @@ func alignedHeadingBlock(
 			}
 			links := extractInlineLinks(titleText)
 
-			e.Padding(4, 0).Children(func() {
+			e.Padding(topPad, 0, 4, 0).Children(func() {
 				col := ui.Column(c.Key(fmt.Sprintf("aligned-h-%d", blk.Line))).FillWidth().Gap(4)
 				hovered := col.Hovered()
 				var linkHandled bool
@@ -798,15 +791,13 @@ func alignedHeadingBlock(
 							CodeBg:      codeBg,
 							AccentColor: t.Accent,
 							BoldBase:    true,
+							BaseWeight:  weight,
 							Align:       align,
-							LineHeight:  1.45,
+							LineHeight:  lineHeight,
 							FindMatches: findMatches,
 							DarkTheme:   t.Dark,
 						})
 					})
-					if level <= 2 {
-						ui.Box(c).FillWidth().Height(1).Background(headingBorder)
-					}
 					if hovered && len(links) > 0 && onOpenLink != nil {
 						ui.Row(c).Absolute().Right(0).Top(2).Gap(4).Children(func() {
 							for idx, lk := range links {

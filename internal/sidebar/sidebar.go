@@ -94,7 +94,7 @@ func RenderCompactTabTrack(c *ui.Context, keyPrefix string, matchKey any, glass 
 							cntBg = t.Accent.Alpha(0.14)
 							cntCol = t.Accent
 						}
-						ui.Text(c, fmt.Sprintf("%d", item.Count)).FontSize(11).Bold().TextColor(cntCol).
+						ui.Text(c, fmt.Sprintf("%d", item.Count)).FontSize(11).FontFeatures("tnum").Bold().TextColor(cntCol).
 							Padding(1, 5).Radius(999).Background(cntBg)
 					}
 				})
@@ -586,7 +586,7 @@ func (s *State) View(c *ui.Context, p Props) {
 	dir := s.tabDir
 	fs := p.UIFontSize
 	if fs < 11 {
-		fs = 12
+		fs = 13
 	}
 
 	hdrBorder := t.Border.Alpha(0.8)

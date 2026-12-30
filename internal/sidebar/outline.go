@@ -3,6 +3,7 @@ package sidebar
 import (
 	"fmt"
 
+	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/outline"
@@ -109,17 +110,18 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 		s.renderPDFOutline(c, p, fs)
 		return
 	}
+	ts := fonts.UITypeScale(fs)
 	if !p.OutlineOn {
 		ui.Column(c).Fill().Center().Padding(20).Gap(8).Children(func() {
 			ui.Icon(c, icons.BenchoOutline).FontSize(24).TextColor(t.TextMuted.Alpha(0.45))
-			ui.Text(c, i18n.T("大纲已关闭", "Outline Disabled")).FontSize(fs - 0.5).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("大纲已关闭", "Outline Disabled")).FontSize(ts.Caption).TextColor(t.TextMuted)
 		})
 		return
 	}
 	if len(p.Headings) == 0 {
 		ui.Column(c).Fill().Center().Padding(20).Gap(8).Children(func() {
 			ui.Icon(c, icons.BenchoOutline).FontSize(24).TextColor(t.TextMuted.Alpha(0.45))
-			ui.Text(c, i18n.T("暂无标题", "No Headings")).FontSize(fs - 0.5).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("暂无标题", "No Headings")).FontSize(ts.Caption).TextColor(t.TextMuted)
 		})
 		return
 	}
@@ -135,18 +137,18 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 
 	ui.Column(c).Fill().Children(func() {
 		if tree.levels > 1 {
-			s.renderOutlineActions(c, p, fs, st, tree)
+			s.renderOutlineActions(c, p, ts, st, tree)
 		}
 		ui.Scroll(c.Key("outline-scroll")).Grow(1).FillWidth().Padding(4, 9, 6, 6).Children(func() {
 			ui.Column(c).FillWidth().Children(func() {
 				for i, node := range tree.nodes {
 					if !node.hidden {
-						st.renderRow(c, p, fs, tree, i, reveal)
+						st.renderRow(c, p, ts, tree, i, reveal)
 					}
 				}
 			})
 		})
-		renderOutlineProgress(c, p, fs)
+		renderOutlineProgress(c, p, ts)
 	})
 }
 
@@ -156,7 +158,7 @@ const (
 	outlineArrow  = 18
 )
 
-func (st *OutlineState) renderRow(c *ui.Context, p Props, fs float32, tree outlineTree, i int, reveal bool) {
+func (st *OutlineState) renderRow(c *ui.Context, p Props, ts fonts.TypeScale, tree outlineTree, i int, reveal bool) {
 	node, active := tree.nodes[i], i == tree.active
 	t := c.Theme()
 	h := p.Headings[i]
@@ -192,25 +194,22 @@ func (st *OutlineState) renderRow(c *ui.Context, p Props, fs float32, tree outli
 				btn.Background(t.Border.Alpha(0.38))
 			}
 			btn.Children(func() {
-				ui.Icon(c, icon).FontSize(12).TextColor(t.TextMuted)
+				ui.Icon(c, icon).FontSize(ts.Caption).TextColor(t.TextMuted)
 			})
 			toggled = btn.Clicked()
 		} else {
 			ui.Box(c).Size(outlineArrow, outlineArrow).Shrink(0)
 		}
 		if p.ShowOutlineLevels {
-			ui.Text(c, fmt.Sprintf("H%d", h.Level)).FontSize(fs - 2).Width(fs + 5).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, fmt.Sprintf("H%d", h.Level)).FontSize(ts.Micro).FontFeatures("tnum").
+				Width(ts.Micro + 7).TextColor(t.TextMuted.Alpha(0.75)).Shrink(0)
 		}
-		size, weight, color := fs, 400, t.Text
+		size, weight, color := ts.Caption, 400, t.Text.Alpha(0.88)
 		switch h.Level {
 		case 1:
-			size, weight = fs+0.8, 700
+			size, weight, color = ts.Body, 700, t.Text
 		case 2:
-			weight = 700
-		case 3:
-			color = t.Text.Alpha(0.94)
-		default:
-			size, color = fs-0.5, t.Text.Alpha(0.83)
+			size, weight, color = ts.Body, 600, t.Text.Alpha(0.92)
 		}
 		txt := ui.Text(c, h.Title).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).
 			FontSize(size).FontWeight(weight).TextColor(color)
@@ -237,7 +236,7 @@ func (st *OutlineState) renderRow(c *ui.Context, p Props, fs float32, tree outli
 	}
 }
 
-func (s *State) renderOutlineActions(c *ui.Context, p Props, fs float32, st *OutlineState, tree outlineTree) {
+func (s *State) renderOutlineActions(c *ui.Context, p Props, ts fonts.TypeScale, st *OutlineState, tree outlineTree) {
 	t := c.Theme()
 	const menu = "outline-levels"
 	show := func(levels int) {
@@ -253,8 +252,8 @@ func (s *State) renderOutlineActions(c *ui.Context, p Props, fs float32, st *Out
 			btn.Background(t.Border.Alpha(0.28))
 		}
 		btn.Children(func() {
-			ui.Text(c, tip).SingleLine().FontSize(min(fs-1, 13)).TextColor(t.TextMuted)
-			ui.Icon(c, icons.ChevronDown).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, tip).SingleLine().FontSize(min(ts.Caption, 13)).TextColor(t.TextMuted)
+			ui.Icon(c, icons.ChevronDown).FontSize(ts.Micro).TextColor(t.TextMuted)
 		})
 		if btn.Clicked() {
 			s.toggleMenu(menu)
@@ -298,7 +297,7 @@ func (s *State) renderOutlineActions(c *ui.Context, p Props, fs float32, st *Out
 	})
 }
 
-func renderOutlineProgress(c *ui.Context, p Props, fs float32) {
+func renderOutlineProgress(c *ui.Context, p Props, ts fonts.TypeScale) {
 	t := c.Theme()
 	// 大纲底部阅读进度条与章节总数摘要
 	pct := 100
@@ -310,7 +309,7 @@ func renderOutlineProgress(c *ui.Context, p Props, fs float32) {
 	headTip := i18n.Tf("共 %d 个标题", "%d headings", len(p.Headings))
 	ui.Row(c).FillWidth().Padding(6, 12).Gap(8).AlignItems(ui.Center).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.75)).Children(func() {
-		ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(fs - 1.5).TextColor(t.TextMuted).Shrink(0).Tooltip(pctTip)
+		ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(ts.Micro).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0).Tooltip(pctTip)
 		track := ui.Box(c).Grow(1).Height(4).Radius(999).Background(t.Border.Alpha(0.65)).Clip()
 		accentCol := t.Accent
 		pctRatio := float32(pct) / 100.0
@@ -318,8 +317,8 @@ func renderOutlineProgress(c *ui.Context, p Props, fs float32) {
 			painter.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * pctRatio, H: r.H}, accentCol, 2)
 		})
 		ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Tooltip(headTip).Children(func() {
-			ui.Icon(c, icons.BenchoHash).FontSize(fs - 1.5).TextColor(t.TextMuted)
-			ui.Text(c, fmt.Sprintf("%d", len(p.Headings))).FontSize(fs - 1.5).TextColor(t.TextMuted)
+			ui.Icon(c, icons.BenchoHash).FontSize(ts.Micro).TextColor(t.TextMuted)
+			ui.Text(c, fmt.Sprintf("%d", len(p.Headings))).FontSize(ts.Micro).FontFeatures("tnum").TextColor(t.TextMuted)
 		})
 	})
 }

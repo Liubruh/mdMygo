@@ -855,12 +855,12 @@ func (w *WindowController) renderPDFAnnotationDrawer(c *ui.Context, cfg config.C
 										ui.Box(c).Size(16, 16).Center().Shrink(0).Label(typeLabel).Tooltip(typeLabel).Children(func() {
 											ui.Icon(c, pdfAnnTypeIcon(it)).FontSize(fs - 0.5).TextColor(t.TextMuted)
 										})
-										ui.Text(c, fmt.Sprintf("p.%d", pgNum)).FontSize(fs - 1).Bold().TextColor(t.Accent).Shrink(0)
+										ui.Text(c, fmt.Sprintf("p.%d", pgNum)).FontSize(fonts.UITypeScale(fs).Caption).FontFeatures("tnum").Bold().TextColor(t.Accent).Shrink(0)
 										ui.Spacer(c)
 
 										if editing {
 											ui.Text(c, i18n.T("自动保存 · Esc 退出", "Auto-saved · Esc to exit")).
-												FontSize(fs - 2).TextColor(faintText).SingleLine().Ellipsis("…").MinWidth(0)
+												FontSize(fonts.UITypeScale(fs).Micro).TextColor(faintText).SingleLine().Ellipsis("…").MinWidth(0)
 										}
 
 										ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
