@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Liubruh/mdMygo/internal/config"
+	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
@@ -449,6 +450,7 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 		return
 	}
 	t := c.Theme()
+	typeScale := fonts.UITypeScale(float32(cfg.UIFontSize))
 	fs := float32(cfg.UIFontSize) - 0.5
 	if fs < 11 {
 		fs = 11
@@ -542,10 +544,10 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 
 				if strings.TrimSpace(w.Query) != "" {
 					if len(hits) == 0 {
-						ui.Text(c, i18n.T("0 处", "0")).FontSize(fs-1).TextColor(t.Warning).Padding(0, 3).Shrink(0)
+						ui.Text(c, i18n.T("0 处", "0")).FontSize(typeScale.Micro).FontFeatures("tnum").TextColor(t.Warning).Padding(0, 3).Shrink(0)
 					} else {
 						ui.Text(c, fmt.Sprintf("%d/%d", w.MatchIdx+1, len(hits))).
-							FontSize(fs-1).TextColor(t.TextMuted).Padding(0, 3).Shrink(0)
+							FontSize(typeScale.Micro).FontFeatures("tnum").TextColor(t.TextMuted).Padding(0, 3).Shrink(0)
 					}
 				}
 
@@ -652,10 +654,10 @@ func (w *WindowController) renderFloatingFindReplace(c *ui.Context, cfg config.C
 
 			if w.Query != "" && w.FindError == "" {
 				if len(w.findMatches) == 0 {
-					ui.Text(c, i18n.T("0 处", "0")).FontSize(fs-1).TextColor(t.Warning).Padding(0, 3).Shrink(0)
+					ui.Text(c, i18n.T("0 处", "0")).FontSize(typeScale.Micro).FontFeatures("tnum").TextColor(t.Warning).Padding(0, 3).Shrink(0)
 				} else {
 					ui.Text(c, fmt.Sprintf("%d/%d", w.MatchIdx+1, len(w.findMatches))).
-						FontSize(fs-1).TextColor(t.TextMuted).Padding(0, 3).Shrink(0)
+						FontSize(typeScale.Micro).FontFeatures("tnum").TextColor(t.TextMuted).Padding(0, 3).Shrink(0)
 				}
 			}
 
@@ -787,10 +789,7 @@ func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) 
 		return
 	}
 	t := c.Theme()
-	fs := float32(cfg.UIFontSize) - 0.5
-	if fs < 11 {
-		fs = 11
-	}
+	ts := fonts.UITypeScale(float32(cfg.UIFontSize))
 	st := w.cachedStats
 	shadowCol := ui.RGBA(15, 23, 42, 0.16)
 	if t.Dark {
@@ -815,7 +814,7 @@ func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) 
 	}
 	statsPop.Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, i18n.T("文档详细统计", "Document Statistics")).FontSize(fs + 0.5).Bold().TextColor(t.Text).Grow(1)
+			ui.Text(c, i18n.T("文档详细统计", "Document Statistics")).FontSize(ts.Title).Bold().TextColor(t.Text).Grow(1)
 			closeBtn := ui.Box(c.Key("sp-close")).Role(ui.RoleButton).KeepFocus().Shrink(0).
 				Label(i18n.T("关闭统计", "Close Statistics")).Size(18, 18).Radius(5).Center().Cursor(ui.CursorPointer).
 				Background(ui.Transparent)
@@ -825,7 +824,7 @@ func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) 
 				icCol = t.Text
 			}
 			closeBtn.Children(func() {
-				ui.Icon(c, icons.Close).FontSize(fs - 1.5).TextColor(icCol)
+				ui.Icon(c, icons.Close).FontSize(ts.Micro).TextColor(icCol)
 			})
 			if closeBtn.Clicked() {
 				w.StatsPopoverOpen = false
@@ -835,8 +834,8 @@ func (w *WindowController) renderStatsPopover(c *ui.Context, cfg config.Config) 
 
 		statRow := func(label, val string) {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, label).FontSize(fs - 0.5).TextColor(t.TextMuted).Grow(1)
-				ui.Text(c, val).FontSize(fs).Bold().TextColor(t.Text)
+				ui.Text(c, label).FontSize(ts.Caption).TextColor(t.TextMuted).Grow(1)
+				ui.Text(c, val).FontSize(ts.Body).FontFeatures("tnum").Bold().TextColor(t.Text)
 			})
 		}
 		statRow(i18n.T("中英文词数", "Words"), i18n.Tf("%d 词", "%d words", st.Words))
@@ -933,7 +932,7 @@ func (w *WindowController) renderImageLightbox(c *ui.Context, cfg config.Config)
 			ui.Text(c, title).FontSize(fs + 0.5).Bold().TextColor(t.Text).SingleLine().Grow(1)
 			if w.LiveUI.LightboxW > 0 && w.LiveUI.LightboxH > 0 {
 				ui.Text(c, fmt.Sprintf("%d × %d", w.LiveUI.LightboxW, w.LiveUI.LightboxH)).
-					FontSize(fs-1).TextColor(t.TextMuted).Padding(0, 6, 0, 0)
+					FontSize(fs-1).FontFeatures("tnum").TextColor(t.TextMuted).Padding(0, 6, 0, 0)
 			}
 			zoomPct := int(math.Round(float64(zoom * 100)))
 			if ui.Button(c.Key("lb-zoom-out"), "-").KeepFocus().Label(i18n.T("缩小 (-25%)", "Zoom Out (-25%)")).
@@ -941,7 +940,7 @@ func (w *WindowController) renderImageLightbox(c *ui.Context, cfg config.Config)
 				w.LiveUI.LightboxZoom = clampZoom(zoom - 0.25)
 			}
 			if ui.Button(c.Key("lb-zoom-pct"), fmt.Sprintf("%d%%", zoomPct)).KeepFocus().Label(i18n.T("重置为适应窗口", "Reset to Fit")).
-				Height(24).Padding(0, 8).Radius(6).Border(1, t.Border).Background(t.Surface).TextColor(t.Text).FontSize(fs - 1.2).Clicked() {
+				Height(24).Padding(0, 8).Radius(6).Border(1, t.Border).Background(t.Surface).TextColor(t.Text).FontSize(max(11, fs-1)).FontFeatures("tnum").Clicked() {
 				w.LiveUI.LightboxZoom = 0
 				w.LiveUI.LightboxScroll = ui.ScrollState{}
 			}
@@ -2312,9 +2311,10 @@ func (w *WindowController) renderWorkspaceSearchOverlay(c *ui.Context, cfg confi
 				for gi, grp := range groups {
 					g := grp
 					palette.RenderSectionHeaderRow(c, gi == 0, func() {
-						ui.Icon(c, icons.FileText).FontSize(max(10, fs-1)).TextColor(t.Accent.Alpha(0.85)).Shrink(0)
-						ui.Text(c, g.RelPath).FontSize(max(10, fs-1.5)).Bold().TextColor(t.TextMuted).SingleLine().Grow(1)
-						ui.Text(c, fmt.Sprintf("%d", len(g.Items))).FontSize(max(9.5, fs-2)).TextColor(t.TextMuted.Alpha(0.75)).Shrink(0)
+						ts := fonts.UITypeScale(fs)
+						ui.Icon(c, icons.FileText).FontSize(ts.Micro).TextColor(t.Accent.Alpha(0.85)).Shrink(0)
+						ui.Text(c, g.RelPath).FontSize(ts.Micro).Bold().TextColor(t.TextMuted).SingleLine().Grow(1)
+						ui.Text(c, fmt.Sprintf("%d", len(g.Items))).FontSize(ts.Micro).FontFeatures("tnum").TextColor(t.TextMuted.Alpha(0.75)).Shrink(0)
 					})
 					for _, item := range g.Items {
 						idx := flatIdx
@@ -2334,7 +2334,7 @@ func (w *WindowController) renderWorkspaceSearchOverlay(c *ui.Context, cfg confi
 						}, func() {
 							badgeBg, _ := palette.SubtlePillColors(t, cfg.GlassEffect)
 							ui.Text(c, fmt.Sprintf("L%d", m.Line)).
-								FontSize(max(9.5, fs-2)).Bold().TextColor(t.TextMuted).
+								FontSize(fonts.UITypeScale(fs).Micro).FontFeatures("tnum").Bold().TextColor(t.TextMuted).
 								Padding(1.5, 6).Radius(999).Background(badgeBg).SingleLine().Shrink(0)
 							ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 								renderHighlightedSnippet(c, m.LineText, m.MatchText, fs-0.5, t)
@@ -2783,10 +2783,7 @@ func (w *WindowController) renderBacklinksPanel(c *ui.Context, cfg config.Config
 		return
 	}
 	t := c.Theme()
-	fs := float32(cfg.UIFontSize) - 0.5
-	if fs < 11 {
-		fs = 11
-	}
+	ts := fonts.UITypeScale(float32(cfg.UIFontSize))
 
 	ui.Column(c.Key("backlinks-panel")).FillWidth().Padding(6, 0, 8, 0).Gap(5).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.75)).Children(func() {
@@ -2797,13 +2794,13 @@ func (w *WindowController) renderBacklinksPanel(c *ui.Context, cfg config.Config
 		}
 		hdr.Children(func() {
 			if w.backlinksExpanded {
-				ui.Icon(c, icons.ChevronDown).FontSize(fs).TextColor(t.TextMuted)
+				ui.Icon(c, icons.ChevronDown).FontSize(ts.Caption).TextColor(t.TextMuted)
 			} else {
-				ui.Icon(c, icons.ChevronRight).FontSize(fs).TextColor(t.TextMuted)
+				ui.Icon(c, icons.ChevronRight).FontSize(ts.Caption).TextColor(t.TextMuted)
 			}
-			ui.Icon(c, icons.Link).FontSize(fs).TextColor(t.Accent)
+			ui.Icon(c, icons.Link).FontSize(ts.Caption).TextColor(t.Accent)
 			ui.Text(c, i18n.Tf("反向链接（%d 篇笔记引用了当前文档）", "Backlinks (%d notes link to this document)", len(w.backlinks))).
-				FontSize(fs).Bold().TextColor(t.TextMuted).Grow(1).SingleLine()
+				FontSize(ts.Caption).FontFeatures("tnum").Bold().TextColor(t.TextMuted).Grow(1).SingleLine()
 		})
 		if hdr.Clicked() {
 			w.backlinksExpanded = !w.backlinksExpanded
@@ -2820,9 +2817,9 @@ func (w *WindowController) renderBacklinksPanel(c *ui.Context, cfg config.Config
 							row.Background(t.Accent.Alpha(0.10))
 						}
 						row.Children(func() {
-							ui.Text(c, m.RelPath).FontSize(fs - 0.5).Bold().TextColor(t.Accent).SingleLine()
-							ui.Text(c, fmt.Sprintf(":%d", m.Line)).FontSize(fs - 1.5).TextColor(t.TextMuted)
-							ui.Text(c, m.LineText).FontSize(fs - 1).TextColor(t.TextMuted).SingleLine().Grow(1)
+							ui.Text(c, m.RelPath).FontSize(ts.Caption).Bold().TextColor(t.Accent).SingleLine()
+							ui.Text(c, fmt.Sprintf(":%d", m.Line)).FontSize(ts.Micro).FontFeatures("tnum").TextColor(t.TextMuted)
+							ui.Text(c, m.LineText).FontSize(ts.Caption).TextColor(t.TextMuted).SingleLine().Grow(1)
 						})
 						if row.Clicked() {
 							w.jumpToBacklinkMatch(m)

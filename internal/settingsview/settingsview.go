@@ -152,8 +152,9 @@ func (s *State) View(c *ui.Context, p Props) {
 	t := c.Theme()
 	uiSize := t.FontSize
 	if uiSize < 11 {
-		uiSize = 12
+		uiSize = 13
 	}
+	ts := fonts.UITypeScale(uiSize)
 
 	shadowColor := ui.RGBA(15, 23, 42, 0.22)
 	backdropBg := ui.RGBA(15, 23, 42, 0.22)
@@ -180,14 +181,14 @@ func (s *State) View(c *ui.Context, p Props) {
 			} else {
 				ui.Icon(c, icons.Settings).FontSize(uiSize + 3).TextColor(t.Accent)
 			}
-			ui.Text(c, l.T("mdMygo 设置", "mdMygo Settings")).FontSize(uiSize + 2.5).Bold().TextColor(t.Text)
+			ui.Text(c, l.T("mdMygo 设置", "mdMygo Settings")).FontSize(ts.Title).Bold().TextColor(t.Text)
 			curVer := strings.TrimSpace(p.UpdateSnapshot.CurrentVersion)
 			if curVer == "" {
 				curVer = version.Display()
 			}
-			ui.Text(c, curVer).FontSize(uiSize-1).Bold().Padding(2, 8).Radius(999).
+			ui.Text(c, curVer).FontSize(ts.Micro).FontFeatures("tnum").Bold().Padding(2, 8).Radius(999).
 				Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
-			ui.Text(c, l.T("所有更改实时热生效并写入 settings.json", "All changes apply live and save to settings.json")).FontSize(uiSize - 0.5).TextColor(t.TextMuted).Grow(1)
+			ui.Text(c, l.T("所有更改实时热生效并写入 settings.json", "All changes apply live and save to settings.json")).FontSize(ts.Caption).TextColor(t.TextMuted).Grow(1)
 
 			closeBtn := ui.Button(c.Key("sv-close"), "").Label(l.T("关闭设置", "Close Settings")).Padding(5, 7).Radius(8).
 				Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted).Children(func() {
@@ -237,7 +238,7 @@ func (s *State) View(c *ui.Context, p Props) {
 								row.Background(t.Border.Alpha(0.24))
 							}
 							row.Children(func() {
-								txt := ui.Text(c, item.label).FontSize(uiSize + 0.5).Grow(1)
+								txt := ui.Text(c, item.label).FontSize(ts.Body).Grow(1)
 								if active {
 									txt.Bold().TextColor(t.Accent)
 								} else {
@@ -269,7 +270,7 @@ func (s *State) View(c *ui.Context, p Props) {
 						s.renderTypographyPreviewPinned(c, p, l, uiSize)
 					}
 					ui.Scroll(c.Key(fmt.Sprintf("sv-content-scroll-%d", s.ActiveTab))).Grow(1).FillWidth().Padding(20, 28).Children(func() {
-						ui.Column(c).FillWidth().Gap(14).Children(func() {
+						ui.Column(c).FillWidth().Gap(20).Children(func() {
 							switch s.ActiveTab {
 							case TabAppearance:
 								s.renderAppearance(c, p, l, uiSize)
@@ -509,19 +510,18 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 	if sliderVal < 480 {
 		sliderVal = float64(config.Default().ContentMaxWidth)
 	}
-	ui.Column(c).FillWidth().Padding(10, 0).Gap(10).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.65)).Children(func() {
+	ui.Column(c).FillWidth().Padding(4, 0).Gap(10).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, l.T("正文纸张宽度", "Paper Max Width")).FontSize(fs + 0.5).Bold().TextColor(t.Text)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				ui.Text(c, l.T("正文纸张宽度", "Paper Max Width")).FontSize(fonts.UITypeScale(fs).Body).Bold().TextColor(t.Text)
 				desc := l.T("拖动下方滑块自由拉伸居中写作栏宽度（480 ~ 1600 px）", "Drag the slider below to adjust centered paper width (480 ~ 1600 px)")
 				if fullWidth {
 					desc = l.T("当前已开启铺满全宽，关闭右侧开关即可用滑块自由拉伸宽度", "Full width is enabled. Turn off the switch to adjust width with the slider")
 				}
-				ui.Text(c, desc).FontSize(fs - 1).TextColor(t.TextMuted)
+				ui.Text(c, desc).FontSize(fonts.UITypeScale(fs).Caption).TextColor(t.TextMuted)
 			})
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, l.T("铺满全宽", "Full Width")).FontSize(fs - 0.5).TextColor(t.TextMuted)
+				ui.Text(c, l.T("铺满全宽", "Full Width")).FontSize(fonts.UITypeScale(fs).Caption).TextColor(t.TextMuted)
 				if ui.Switch(c.Key("sv-sw-fullwidth"), &fullWidth).Changed() {
 					fw := fullWidth
 					updateCfg(p, func(x *config.Config) {
@@ -538,13 +538,13 @@ func (s *State) renderAppearance(c *ui.Context, p Props, l i18n.Lang, fs float32
 		if !fullWidth {
 			ui.Row(c.Key("sv-width-slider-wrap")).FillWidth().Gap(10).AlignItems(ui.Center).
 				Clip().Transition(uianim.Collapse()).Children(func() {
-				ui.Text(c, "480").FontSize(fs - 1.5).TextColor(t.TextMuted)
+				ui.Text(c, "480").FontSize(fonts.UITypeScale(fs).Micro).FontFeatures("tnum").TextColor(t.TextMuted)
 				if ui.Slider(c.Key("sv-width-slider"), &sliderVal, 480, 1600).Grow(1).Changed() {
 					snapped := int(math.Round(sliderVal/10.0)) * 10
 					updateCfgLive(p, func(x *config.Config) { x.ContentMaxWidth = snapped })
 				}
-				ui.Text(c, "1600").FontSize(fs - 1.5).TextColor(t.TextMuted)
-				ui.Text(c, fmt.Sprintf("%d px", cfg.ContentMaxWidth)).FontSize(fs).Bold().
+				ui.Text(c, "1600").FontSize(fonts.UITypeScale(fs).Micro).FontFeatures("tnum").TextColor(t.TextMuted)
+				ui.Text(c, fmt.Sprintf("%d px", cfg.ContentMaxWidth)).FontSize(fonts.UITypeScale(fs).Body).FontFeatures("tnum").Bold().
 					TextColor(t.Accent).Width(62).TextAlign(ui.End)
 			})
 		}
@@ -612,20 +612,20 @@ func (s *State) renderTypographyPreviewPinned(c *ui.Context, p Props, l i18n.Lan
 	ui.Column(c.Key("sv-font-preview-pinned")).FillWidth().Padding(14, 28, 12, 28).Gap(8).
 		Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c.Key("sv-font-preview-card")).FillWidth().Height(24).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, l.T("实时字体演示样例", "Live Typography Preview")).FontSize(fs + 0.5).Bold().TextColor(t.Text)
-			ui.Text(c, targetTag).FontSize(fs-2).TextColor(t.TextMuted).
+			ui.Text(c, l.T("实时字体演示样例", "Live Typography Preview")).FontSize(fonts.UITypeScale(fs).Title).Bold().TextColor(t.Text)
+			ui.Text(c, targetTag).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted).
 				Padding(1, 7).Radius(999).Background(t.Border.Alpha(0.35))
 			if len(activeFallbacks) > 0 {
-				ui.Text(c, l.Tf("回退 ×%d", "Fallbacks ×%d", len(activeFallbacks))).FontSize(fs-2).Bold().TextColor(t.Accent).
+				ui.Text(c, l.Tf("回退 ×%d", "Fallbacks ×%d", len(activeFallbacks))).FontSize(fonts.UITypeScale(fs).Micro).FontFeatures("tnum").Bold().TextColor(t.Accent).
 					Padding(1, 7).Radius(999).Background(t.Accent.Alpha(0.12))
 			}
 			if isHoverPreview {
-				ui.Text(c, l.T("悬停预览", "Hover Preview")).FontSize(fs-2).Bold().TextColor(t.Accent).
+				ui.Text(c, l.T("悬停预览", "Hover Preview")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Accent).
 					Padding(1, 7).Radius(999).Background(t.Accent.Alpha(0.14))
 			}
 			ui.Spacer(c)
 			ui.Text(c, l.Tf("%s · %.0fpx · 行高 %.2f", "%s · %.0fpx · Line Height %.2f", previewFamLabel, previewSize, previewLH)).
-				FontSize(fs - 1.5).TextColor(t.TextMuted).SingleLine()
+				FontSize(fonts.UITypeScale(fs).Micro).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
 		})
 
 		ui.Column(c.Key("sv-font-preview-canvas")).FillWidth().Height(canvasH).Clip().Gap(4).Padding(10, 14).Radius(9).
@@ -713,7 +713,7 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 	ui.Column(c).FillWidth().Gap(8).Padding(14).Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, l.T("选择本机系统字体", "System Fonts")).FontSize(fs + 0.5).Bold().Grow(1)
-			segmentedButtons(c, "sv-font-target", fs-0.5, []segOption{
+			segmentedButtons(c, "sv-font-target", fs, []segOption{
 				{label: l.T("应用于正文", "For Body"), active: s.FontTarget == 0, onClick: func() { s.FontTarget = 0 }},
 				{label: l.T("应用于 UI 界面", "For UI"), active: s.FontTarget == 1, onClick: func() { s.FontTarget = 1 }},
 			})
@@ -792,16 +792,16 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 					}
 					ui.Text(c, l.T("汉文字 Aa 123", "Sample Aa 123")).Font(fam).FontSize(fs).TextColor(sampleCol).SingleLine().Shrink(0)
 					if active {
-						ui.Text(c, l.T("当前", "Active")).FontSize(fs - 1.5).Bold().TextColor(t.Accent).Shrink(0)
+						ui.Text(c, l.T("当前", "Active")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Accent).Shrink(0)
 					} else {
 						if f.Monospaced {
-							ui.Text(c, l.T("等宽", "Mono")).FontSize(fs - 2).TextColor(t.TextMuted.Alpha(0.75)).Shrink(0)
+							ui.Text(c, l.T("等宽", "Mono")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted.Alpha(0.75)).Shrink(0)
 						}
 						if inFB {
-							ui.Text(c, l.T("已回退", "In Fallback")).FontSize(fs-2).TextColor(t.Accent).
+							ui.Text(c, l.T("已回退", "In Fallback")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.Accent).
 								Padding(1, 6).Radius(4).Background(t.Accent.Alpha(0.10)).Shrink(0)
 						} else if ui.Button(c.Key("sv-fb-add-"+fam), l.T("+ 回退", "+ Fallback")).
-							KeepFocus().FontSize(fs-2).Padding(1, 6).Radius(4).
+							KeepFocus().FontSize(fonts.UITypeScale(fs).Micro).Padding(1, 6).Radius(4).
 							Border(1, t.Border.Alpha(0.75)).Background(t.Surface).TextColor(t.TextMuted).Clicked() {
 							fallbackBtnClicked = true
 							mutateFallbacks(func(list []string) []string {
@@ -842,23 +842,23 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 	ui.Column(c.Key("sv-font-fallback-card")).FillWidth().Gap(8).Padding(14).Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, l.T("字体回退顺序（未命中自动顺延）", "Font Fallback Chain")).FontSize(fs + 0.5).Bold()
-			ui.Text(c, targetLabel).FontSize(fs-2).TextColor(t.TextMuted).
+			ui.Text(c, targetLabel).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted).
 				Padding(1, 7).Radius(999).Background(t.Border.Alpha(0.35))
 			ui.Spacer(c)
-			ui.Text(c, l.Tf("当前优先命中：%s", "First Hit: %s", firstHit)).FontSize(fs - 1.5).Bold().TextColor(t.Accent).SingleLine()
+			ui.Text(c, l.Tf("当前优先命中：%s", "First Hit: %s", firstHit)).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Accent).SingleLine()
 		})
 		ui.Text(c, l.T("当首选字体未安装或缺少部分字符（如中文/符号）时，渲染引擎将按以下顺序顺延查找：", "When the primary font is missing or lacks glyphs, rendering cascades down this order:")).
-			FontSize(fs - 1.5).TextColor(t.TextMuted)
+			FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted)
 
 		// 1. 首选字体状态行
 		ui.Row(c.Key("sv-fb-primary")).FillWidth().Padding(6, 10).Gap(8).Radius(7).
 			Background(t.Background).Border(1, t.Border.Alpha(0.7)).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, l.T("首选", "Primary")).FontSize(fs-2).Bold().TextColor(t.Accent).
+			ui.Text(c, l.T("首选", "Primary")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Accent).
 				Padding(1, 6).Radius(4).Background(t.Accent.Alpha(0.12)).Shrink(0)
 			primaryName := strings.TrimSpace(curFam)
 			if primaryName == "" {
 				ui.Text(c, l.T("默认无衬线字体栈", "Default Sans Stack")).FontSize(fs - 0.5).TextColor(t.Text).Grow(1).SingleLine()
-				ui.Text(c, l.T("已命中", "Matched")).FontSize(fs-2).Bold().TextColor(t.Success).
+				ui.Text(c, l.T("已命中", "Matched")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Success).
 					Padding(1, 6).Radius(4).Background(t.Success.Alpha(0.12)).Shrink(0)
 			} else {
 				ui.Text(c, primaryName).Font(fonts.BuildFontStack(primaryName, activeFallbacks, fonts.DefaultProseStack)).
@@ -866,10 +866,10 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 				pList := fonts.ParseFontList(primaryName)
 				primaryHit := len(pList) > 0 && (availMap[strings.ToLower(pList[0])] || fonts.IsGenericFamily(pList[0]))
 				if primaryHit {
-					ui.Text(c, l.T("已命中", "Matched")).FontSize(fs-2).Bold().TextColor(t.Success).
+					ui.Text(c, l.T("已命中", "Matched")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Success).
 						Padding(1, 6).Radius(4).Background(t.Success.Alpha(0.12)).Shrink(0)
 				} else {
-					ui.Text(c, l.T("未安装 · 将顺延", "Missing · Fallback")).FontSize(fs-2).Bold().TextColor(t.Warning).
+					ui.Text(c, l.T("未安装 · 将顺延", "Missing · Fallback")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Warning).
 						Padding(1, 6).Radius(4).Background(t.Warning.Alpha(0.14)).Shrink(0)
 				}
 			}
@@ -882,19 +882,19 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 			installed := availMap[strings.ToLower(strings.TrimSpace(fb))] || fonts.IsGenericFamily(fb)
 			ui.Row(c.Key(fmt.Sprintf("sv-fb-item-%d-%s", idx, fb))).FillWidth().Padding(6, 10).Gap(6).Radius(7).
 				Background(t.Background).Border(1, t.Border.Alpha(0.7)).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("#%d", idx+1)).FontSize(fs-2).Bold().TextColor(t.TextMuted).
+				ui.Text(c, fmt.Sprintf("#%d", idx+1)).FontSize(fonts.UITypeScale(fs).Micro).FontFeatures("tnum").Bold().TextColor(t.TextMuted).
 					Padding(1, 6).Radius(4).Background(t.Border.Alpha(0.3)).Shrink(0)
 				ui.Text(c, fb).Font(fonts.BuildFontStack(fb, nil, fonts.DefaultProseStack)).
 					FontSize(fs - 0.5).TextColor(t.Text).Grow(1).SingleLine()
 				if installed {
-					ui.Text(c, l.T("已命中", "Matched")).FontSize(fs-2).Bold().TextColor(t.Success).
+					ui.Text(c, l.T("已命中", "Matched")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Success).
 						Padding(1, 6).Radius(4).Background(t.Success.Alpha(0.12)).Shrink(0)
 				} else {
-					ui.Text(c, l.T("未安装 · 跳过", "Missing · Skipped")).FontSize(fs-2).Bold().TextColor(t.Warning).
+					ui.Text(c, l.T("未安装 · 跳过", "Missing · Skipped")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Warning).
 						Padding(1, 6).Radius(4).Background(t.Warning.Alpha(0.14)).Shrink(0)
 				}
 				if idx > 0 {
-					if ui.Button(c.Key(fmt.Sprintf("sv-fb-up-%d", idx)), "↑").KeepFocus().FontSize(fs-1.5).
+					if ui.Button(c.Key(fmt.Sprintf("sv-fb-up-%d", idx)), "↑").KeepFocus().FontSize(fonts.UITypeScale(fs).Micro).
 						Padding(1, 6).Radius(4).Border(1, t.Border.Alpha(0.7)).Background(t.Surface).Clicked() {
 						mutateFallbacks(func(list []string) []string {
 							if idx > 0 && idx < len(list) {
@@ -905,7 +905,7 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 					}
 				}
 				if idx+1 < len(activeFallbacks) {
-					if ui.Button(c.Key(fmt.Sprintf("sv-fb-dn-%d", idx)), "↓").KeepFocus().FontSize(fs-1.5).
+					if ui.Button(c.Key(fmt.Sprintf("sv-fb-dn-%d", idx)), "↓").KeepFocus().FontSize(fonts.UITypeScale(fs).Micro).
 						Padding(1, 6).Radius(4).Border(1, t.Border.Alpha(0.7)).Background(t.Surface).Clicked() {
 						mutateFallbacks(func(list []string) []string {
 							if idx >= 0 && idx+1 < len(list) {
@@ -915,7 +915,7 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 						})
 					}
 				}
-				if ui.Button(c.Key(fmt.Sprintf("sv-fb-rm-%d", idx)), "×").KeepFocus().FontSize(fs-1.5).
+				if ui.Button(c.Key(fmt.Sprintf("sv-fb-rm-%d", idx)), "×").KeepFocus().FontSize(fonts.UITypeScale(fs).Micro).
 					Padding(1, 6).Radius(4).Border(1, t.Border.Alpha(0.7)).Background(t.Surface).TextColor(t.TextMuted).Clicked() {
 					mutateFallbacks(func(list []string) []string {
 						if idx >= 0 && idx < len(list) {
@@ -930,9 +930,9 @@ func (s *State) renderTypography(c *ui.Context, p Props, l i18n.Lang, fs float32
 		// 3. 系统兜底栈尾行
 		ui.Row(c.Key("sv-fb-tail")).FillWidth().Padding(6, 10).Gap(8).Radius(7).
 			Background(t.Background.Alpha(0.6)).Border(1, t.Border.Alpha(0.45)).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, l.T("系统兜底", "System Default")).FontSize(fs-2).TextColor(t.TextMuted).
+			ui.Text(c, l.T("系统兜底", "System Default")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted).
 				Padding(1, 6).Radius(4).Background(t.Border.Alpha(0.28)).Shrink(0)
-			ui.Text(c, fonts.DefaultProseStack).FontSize(fs - 1.5).TextColor(t.TextMuted).Grow(1).SingleLine()
+			ui.Text(c, fonts.DefaultProseStack).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted).Grow(1).SingleLine()
 		})
 
 		// 4. 手动输入追加回退字体（支持填入尚未安装的跨平台字体名）
@@ -1118,7 +1118,7 @@ func (s *State) renderAI(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 		s.aiDraftInit = false
 	}
 	settingRow(c, l.T("模型接口预设", "Provider Preset"), l.T("可一键填入本地 LM Studio、OpenAI 或 DeepSeek，也可选择自定义地址", "Quickly fill local LM Studio, OpenAI, or DeepSeek defaults, or choose a custom endpoint"), fs, func() {
-		segmentedButtons(c, "sv-ai-provider", fs-0.5, []segOption{
+		segmentedButtons(c, "sv-ai-provider", fs, []segOption{
 			{
 				label:  l.T("LM Studio (本地)", "LM Studio"),
 				active: cfg.AI.Provider == config.AIProviderLMStudio,
@@ -1169,7 +1169,7 @@ func (s *State) renderAI(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Width(178).Shrink(0).Gap(1).Children(func() {
 				ui.Text(c, l.T("API 接口地址", "Base URL")).FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9))
-				ui.Text(c, l.T("自动补全 /v1 或剥离 /chat/completions", "Auto-normalizes /v1 & full paths")).FontSize(fs - 1.8).TextColor(t.TextMuted)
+				ui.Text(c, l.T("自动补全 /v1 或剥离 /chat/completions", "Auto-normalizes /v1 & full paths")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted)
 			})
 			if ui.TextInput(c.Key("sv-ai-baseurl"), &s.aiDraftBaseURL).
 				Placeholder("http://127.0.0.1:1234/v1").FontSize(fs - 0.5).Radius(8).Grow(1).Changed() {
@@ -1185,7 +1185,7 @@ func (s *State) renderAI(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Width(178).Shrink(0).Gap(1).Children(func() {
 				ui.Text(c, "API Key").FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9))
-				ui.Text(c, l.T("支持 ${ENV_VAR}；LM Studio 可留空", "Supports ${ENV_VAR}; optional locally")).FontSize(fs - 1.8).TextColor(t.TextMuted)
+				ui.Text(c, l.T("支持 ${ENV_VAR}；LM Studio 可留空", "Supports ${ENV_VAR}; optional locally")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted)
 			})
 			keyIn := ui.TextInput(c.Key("sv-ai-apikey"), &s.aiDraftAPIKey).
 				Placeholder(l.T("sk-... 或留空（本地 LM Studio）", "sk-... or empty (local LM Studio)")).
@@ -1221,7 +1221,7 @@ func (s *State) renderAI(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Width(178).Shrink(0).Gap(1).Children(func() {
 				ui.Text(c, l.T("模型名称 (Model)", "Model")).FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9))
-				ui.Text(c, l.T("LM Studio 留空自动用首个模型", "Blank auto-picks loaded local model")).FontSize(fs - 1.8).TextColor(t.TextMuted)
+				ui.Text(c, l.T("LM Studio 留空自动用首个模型", "Blank auto-picks loaded local model")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted)
 			})
 			if ui.TextInput(c.Key("sv-ai-model"), &s.aiDraftModel).
 				Placeholder(l.T("例如 gpt-4o-mini / deepseek-chat / 留空自动", "e.g. gpt-4o-mini / deepseek-chat / auto")).
@@ -1285,12 +1285,12 @@ func (s *State) renderAI(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 				tv := float32(math.Round(tempVal*10) / 10)
 				updateCfgLive(p, func(x *config.Config) { x.AI.Temperature = tv })
 			}
-			ui.Text(c, fmt.Sprintf("%.1f", cfg.AI.Temperature)).FontSize(fs - 0.5).Bold().TextColor(t.Accent).Width(42).Shrink(0).TextAlign(ui.End)
+			ui.Text(c, fmt.Sprintf("%.1f", cfg.AI.Temperature)).FontSize(fonts.UITypeScale(fs).Caption).FontFeatures("tnum").Bold().TextColor(t.Accent).Width(42).Shrink(0).TextAlign(ui.End)
 		})
 
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, l.T("请求超时时间", "Request Timeout")).FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9)).Width(178).Shrink(0)
-			segmentedButtons(c, "sv-ai-timeout", fs-0.5, []segOption{
+			segmentedButtons(c, "sv-ai-timeout", fs, []segOption{
 				{label: "60s", active: cfg.AI.TimeoutSeconds == 60, onClick: func() { updateCfg(p, func(x *config.Config) { x.AI.TimeoutSeconds = 60 }) }},
 				{label: "120s", active: cfg.AI.TimeoutSeconds == 120 || cfg.AI.TimeoutSeconds == 0, onClick: func() { updateCfg(p, func(x *config.Config) { x.AI.TimeoutSeconds = 120 }) }},
 				{label: "300s", active: cfg.AI.TimeoutSeconds == 300, onClick: func() { updateCfg(p, func(x *config.Config) { x.AI.TimeoutSeconds = 300 }) }},
@@ -1300,7 +1300,7 @@ func (s *State) renderAI(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Width(178).Shrink(0).Gap(1).Children(func() {
 				ui.Text(c, l.T("全局附加指令（可选）", "Extra System Prompt")).FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9))
-				ui.Text(c, l.T("追加到每次翻译/制表/提炼请求末尾", "Appended to every inline AI task")).FontSize(fs - 1.8).TextColor(t.TextMuted)
+				ui.Text(c, l.T("追加到每次翻译/制表/提炼请求末尾", "Appended to every inline AI task")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted)
 			})
 			if ui.TextInput(c.Key("sv-ai-sysprompt"), &s.aiDraftSysPrompt).
 				Placeholder(l.T("例如：保持学术严谨语气，保留英文专业缩写", "e.g. Keep academic tone and preserve acronyms")).
@@ -1342,7 +1342,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, l.T("光标动效与拖尾（Zed Cursor Animation）", "Zed Cursor Animation & Trail")).FontSize(fs + 1).Bold().TextColor(t.Text)
-					ui.Text(c, l.T("内置 GPU 插件", "Built-in GPU")).FontSize(fs-1.5).
+					ui.Text(c, l.T("内置 GPU 插件", "Built-in GPU")).FontSize(fonts.UITypeScale(fs).Micro).
 						Padding(1, 7).Radius(999).Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
 				})
 				ui.Text(c, l.T("模仿 Zed / Neovide 的平滑弹性光标跟随与流线拖尾动效，静止时零性能消耗", "Smooth spring cursor interpolation and trail inspired by Zed / Neovide (0% overhead when idle)")).FontSize(fs - 0.5).TextColor(t.TextMuted)
@@ -1358,7 +1358,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 				Clip().Transition(uianim.Collapse()).Children(func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, l.T("动效风格", "Style")).FontSize(fs - 0.5).TextColor(t.TextMuted).Width(74)
-					segmentedButtons(c, "sv-cursor-style", fs-0.5, []segOption{
+					segmentedButtons(c, "sv-cursor-style", fs, []segOption{
 						{label: l.T("Zed 拖尾", "Zed Smear"), active: cfg.CursorAnimStyle == "zed" || cfg.CursorAnimStyle == "", onClick: func() { updateCfg(p, func(x *config.Config) { x.CursorAnimStyle = "zed" }) }},
 						{label: l.T("流星光晕", "Comet"), active: cfg.CursorAnimStyle == "comet", onClick: func() { updateCfg(p, func(x *config.Config) { x.CursorAnimStyle = "comet" }) }},
 						{label: l.T("灵动粒子", "Spark"), active: cfg.CursorAnimStyle == "spark", onClick: func() { updateCfg(p, func(x *config.Config) { x.CursorAnimStyle = "spark" }) }},
@@ -1372,7 +1372,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 						sv := float32(math.Round(strengthVal*10) / 10)
 						updateCfgLive(p, func(x *config.Config) { x.CursorAnimStrength = sv })
 					}
-					ui.Text(c, fmt.Sprintf("%.1fx", cfg.CursorAnimStrength)).FontSize(fs - 0.5).Bold().TextColor(t.Accent).Width(44).TextAlign(ui.End)
+					ui.Text(c, fmt.Sprintf("%.1fx", cfg.CursorAnimStrength)).FontSize(fonts.UITypeScale(fs).Caption).FontFeatures("tnum").Bold().TextColor(t.Accent).Width(44).TextAlign(ui.End)
 				})
 			})
 		}
@@ -1384,7 +1384,7 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 			ui.Icon(c, icons.Puzzle).FontSize(fs + 2.5).TextColor(t.Accent)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Text(c, l.T("插件存放目录", "Plugins Directory")).FontSize(fs).Bold().TextColor(t.Text)
-				ui.Text(c, p.PluginsDir).FontSize(fs - 1.5).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, p.PluginsDir).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted).SingleLine()
 			})
 		})
 		ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
@@ -1429,15 +1429,15 @@ func (s *State) renderPlugins(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 						ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, plug.Manifest.Name).FontSize(fs + 1).Bold().TextColor(t.Text)
 							if plug.Manifest.Version != "" {
-								ui.Text(c, "v"+plug.Manifest.Version).FontSize(fs-1.5).
+								ui.Text(c, "v"+plug.Manifest.Version).FontSize(fonts.UITypeScale(fs).Micro).
 									Padding(1, 7).Radius(999).Background(t.Accent.Alpha(0.12)).TextColor(t.Accent)
 							}
 							if len(plug.Manifest.UIContributions.ColorPickers) > 0 {
-								ui.Text(c, l.T("UI 扩展 · 取色器", "UI Slot · Color Picker")).FontSize(fs-1.5).
+								ui.Text(c, l.T("UI 扩展 · 取色器", "UI Slot · Color Picker")).FontSize(fonts.UITypeScale(fs).Micro).
 									Padding(1, 7).Radius(999).Background(t.Border.Alpha(0.45)).TextColor(t.Text)
 							}
 							if plug.Manifest.Author != "" {
-								ui.Text(c, "by "+plug.Manifest.Author).FontSize(fs - 1.5).TextColor(t.TextMuted)
+								ui.Text(c, "by "+plug.Manifest.Author).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted)
 							}
 						})
 						if plug.Manifest.Description != "" {
@@ -1642,7 +1642,7 @@ func (s *State) renderUpdateCard(c *ui.Context, p Props, l i18n.Lang, fs float32
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, l.T("软件更新（GitHub Releases）", "Software Updates (GitHub Releases)")).FontSize(fs + 0.5).Bold().TextColor(t.Text)
-					ui.Text(c, badgeText).FontSize(fs-1.5).Bold().Padding(2, 8).Radius(999).
+					ui.Text(c, badgeText).FontSize(fonts.UITypeScale(fs).Micro).Bold().Padding(2, 8).Radius(999).
 						Background(badgeColor.Alpha(0.14)).TextColor(badgeColor)
 				})
 				ui.Text(c, detailText).FontSize(fs - 1).TextColor(t.TextMuted)
@@ -1706,7 +1706,7 @@ func (s *State) renderUpdateCard(c *ui.Context, p Props, l i18n.Lang, fs float32
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Width(230).Gap(1).Children(func() {
 				ui.Text(c, l.T("GitHub 下载加速代理（可选）", "GitHub Download Proxy (Optional)")).FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.9))
-				ui.Text(c, l.T("留空直连 GitHub，或填写镜像前缀", "Leave empty for direct, or enter mirror prefix")).FontSize(fs - 1.5).TextColor(t.TextMuted)
+				ui.Text(c, l.T("留空直连 GitHub，或填写镜像前缀", "Leave empty for direct, or enter mirror prefix")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted)
 			})
 			if ui.TextInput(c.Key("sv-upd-proxy"), &proxyVal).
 				FontSize(fs - 0.5).Radius(7).Placeholder("https://gh-proxy.com/").Grow(1).Changed() {
@@ -1768,20 +1768,21 @@ type segOption struct {
 
 func sectionTitle(c *ui.Context, title, desc string, fs float32) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(3).Padding(0, 0, 4, 0).Children(func() {
-		ui.Text(c, title).FontSize(fs + 3).Bold().TextColor(t.Text)
-		ui.Text(c, desc).FontSize(fs - 0.5).TextColor(t.TextMuted)
+	ts := fonts.UITypeScale(fs)
+	ui.Column(c).FillWidth().Gap(4).Padding(0, 0, 6, 0).Children(func() {
+		ui.Text(c, title).FontSize(ts.Heading).Bold().TextColor(t.Text)
+		ui.Text(c, desc).FontSize(ts.Caption).TextColor(t.TextMuted)
 	})
 }
 
 func settingRow(c *ui.Context, title, desc string, fs float32, control func()) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Padding(10, 0).Gap(14).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.65)).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, title).FontSize(fs + 0.5).Bold().TextColor(t.Text)
+	ts := fonts.UITypeScale(fs)
+	ui.Row(c).FillWidth().Padding(4, 0).Gap(14).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Text(c, title).FontSize(ts.Body).Bold().TextColor(t.Text)
 			if desc != "" {
-				ui.Text(c, desc).FontSize(fs - 1).TextColor(t.TextMuted)
+				ui.Text(c, desc).FontSize(ts.Caption).TextColor(t.TextMuted)
 			}
 		})
 		if control != nil {
@@ -1792,11 +1793,12 @@ func settingRow(c *ui.Context, title, desc string, fs float32, control func()) {
 
 func segmentedButtons(c *ui.Context, keyPrefix string, fs float32, opts []segOption) {
 	t := c.Theme()
+	ts := fonts.UITypeScale(fs)
 	ui.Row(c).Gap(2).Padding(3).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
 		for i, o := range opts {
 			opt := o
 			btn := ui.Button(c.Key(fmt.Sprintf("%s-%d", keyPrefix, i)), opt.label).
-				FontSize(fs-0.5).Padding(4, 11).Radius(7).Border(0, ui.Transparent).
+				FontSize(ts.Caption).Padding(4, 11).Radius(7).Border(0, ui.Transparent).
 				Transition(uianim.ColorFade())
 			if opt.active {
 				btn.Background(t.Accent).TextColor(t.AccentText)
@@ -1812,12 +1814,13 @@ func segmentedButtons(c *ui.Context, keyPrefix string, fs float32, opts []segOpt
 
 func stepper(c *ui.Context, keyPrefix, value string, fs float32, onDec, onInc func()) {
 	t := c.Theme()
+	ts := fonts.UITypeScale(fs)
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		if ui.Button(c.Key(keyPrefix+"-dec"), "−").FontSize(fs+1).Padding(3, 10).Radius(8).Clicked() && onDec != nil {
+		if ui.Button(c.Key(keyPrefix+"-dec"), "−").FontSize(ts.Title).Padding(3, 10).Radius(8).Clicked() && onDec != nil {
 			onDec()
 		}
-		ui.Text(c, value).FontSize(fs).Bold().TextColor(t.Text).Width(56).TextAlign(ui.Center)
-		if ui.Button(c.Key(keyPrefix+"-inc"), "+").FontSize(fs+1).Padding(3, 10).Radius(8).Clicked() && onInc != nil {
+		ui.Text(c, value).FontSize(ts.Body).FontFeatures("tnum").Bold().TextColor(t.Text).Width(56).TextAlign(ui.Center)
+		if ui.Button(c.Key(keyPrefix+"-inc"), "+").FontSize(ts.Title).Padding(3, 10).Radius(8).Clicked() && onInc != nil {
 			onInc()
 		}
 	})

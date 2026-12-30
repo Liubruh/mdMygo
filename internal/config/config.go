@@ -205,7 +205,7 @@ func Default() Config {
 		LineHeight:           1.70,
 		ContentMaxWidth:      760,
 		UIFontFamily:         "",
-		UIFontSize:           12,
+		UIFontSize:           13,
 		CustomFontPath:       "",
 		SoftWrap:             true,
 		ShowLineNumbers:      false,

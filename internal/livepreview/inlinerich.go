@@ -607,7 +607,7 @@ func buildInlineRichSpans(src string, opts inlineRichOpts) ([]ui.Span, string) {
 				codeBg = seg.bgColor
 			}
 			codeFont := MonoFont
-			codeSize := max(float32(11), opts.FontSize*0.90)
+			codeSize := max(float32(11), opts.FontSize*0.875)
 			padX := float32(4)
 			padY := float32(1)
 			if opts.MatchEditorInlineCode {

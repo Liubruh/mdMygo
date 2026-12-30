@@ -73,7 +73,7 @@ type ShellOptions struct {
 
 func uiFontSize(t *ui.Theme) float32 {
 	if t == nil || t.FontSize < 11 {
-		return 12
+		return 13
 	}
 	return t.FontSize
 }

@@ -1460,3 +1460,29 @@ func TestP0TypographyHeadingRhythmAndFontStack(t *testing.T) {
 		t.Fatalf("moving caret into heading must not shift Y: before=%+v after=%+v (ok=%v)", headR, headRAfter, ok2After)
 	}
 }
+
+func TestInlineRichCodeScale(t *testing.T) {
+	cases := []struct {
+		base float32
+		want float32
+	}{
+		{16, 14},
+		{15, 13.125},
+		{12, 11},
+	}
+	for _, tc := range cases {
+		spans, _ := buildInlineRichSpans("text `code` end", inlineRichOpts{FontSize: tc.base})
+		found := false
+		for _, sp := range spans {
+			if sp.Text == "code" {
+				found = true
+				if sp.Size != tc.want {
+					t.Fatalf("FontSize=%v: expected inline code size %v, got %v", tc.base, tc.want, sp.Size)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("expected inline code span for FontSize=%v, spans=%+v", tc.base, spans)
+		}
+	}
+}

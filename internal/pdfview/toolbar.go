@@ -197,7 +197,7 @@ func (ts *TabState) renderFloatingToolbar(c *ui.Context, fs float32, glassOn boo
 
 					zVal := ui.Button(c.Key("pdf-zreset"), fmt.Sprintf("%d%%", int(ts.Zoom*100+0.5))).KeepFocus().
 						Tooltip(i18n.T("点击重置为 100%", "Reset Zoom to 100%")).
-						FontSize(fs-0.5).Padding(2, 6).Radius(5).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(pal.fg)
+						FontSize(fs-0.5).FontFeatures("tnum").Padding(2, 6).Radius(5).Border(0, ui.Transparent).Background(ui.Transparent).TextColor(pal.fg)
 					if zVal.Hovered() {
 						zVal.Background(pal.hoverBg)
 					}

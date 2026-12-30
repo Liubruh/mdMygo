@@ -48,3 +48,22 @@ func TestBuildFontStackAndResolveFontChain(t *testing.T) {
 		t.Fatalf("expected Segoe UI installed and ActivePrimary: %+v", chain[2])
 	}
 }
+
+func TestUITypeScale(t *testing.T) {
+	def := UITypeScale(13)
+	if def != (TypeScale{Micro: 11, Caption: 12, Body: 13, Title: 14, Heading: 18}) {
+		t.Fatalf("unexpected default UITypeScale(13): %+v", def)
+	}
+	fallback := UITypeScale(0)
+	if fallback != def {
+		t.Fatalf("expected UITypeScale(0) to fall back to default 13 scale, got %+v", fallback)
+	}
+	minFloor := UITypeScale(11)
+	if minFloor.Micro != 11 || minFloor.Caption != 11 || minFloor.Body != 11 || minFloor.Title != 12 || minFloor.Heading != 16 {
+		t.Fatalf("expected 11px floor enforced for UITypeScale(11), got %+v", minFloor)
+	}
+	scaled := UITypeScale(15)
+	if scaled != (TypeScale{Micro: 13, Caption: 14, Body: 15, Title: 16, Heading: 20}) {
+		t.Fatalf("unexpected UITypeScale(15): %+v", scaled)
+	}
+}

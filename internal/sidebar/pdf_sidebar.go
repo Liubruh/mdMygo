@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
@@ -15,6 +16,7 @@ type pdfSubPillMatchKey struct{}
 
 func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 	t := c.Theme()
+	ts := fonts.UITypeScale(fs)
 	if s.pdfOutlineSub != "thumbs" {
 		s.pdfOutlineSub = "toc"
 	}
@@ -95,7 +97,7 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 			if len(p.PDFBookmarks) == 0 {
 				ui.Column(c).Grow(1).FillWidth().Center().Padding(20).Gap(10).Children(func() {
 					ui.Icon(c, icons.BenchoBookmark).FontSize(24).TextColor(t.TextMuted.Alpha(0.45))
-					ui.Text(c, i18n.T("无书签目录", "No Bookmarks")).FontSize(fs - 0.5).TextColor(t.TextMuted)
+					ui.Text(c, i18n.T("无书签目录", "No Bookmarks")).FontSize(ts.Caption).TextColor(t.TextMuted)
 					goThumbs := ui.Button(c.Key("pdf-toc-goto-thumbs"), "").KeepFocus().
 						Label(i18n.T("页面缩略图", "Thumbnails")).Tooltip(i18n.T("切换至页面缩略图", "Switch to Thumbnails")).
 						Size(30, 26).Padding(0).Radius(6).Center().Cursor(ui.CursorPointer).
@@ -133,13 +135,13 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 							row.Background(t.Border.Alpha(0.28))
 						}
 						row.Children(func() {
-							lbl := ui.Text(c, item.Title).FontSize(fs - 0.4).SingleLine().Grow(1).MinWidth(0)
+							lbl := ui.Text(c, item.Title).FontSize(ts.Body).SingleLine().Grow(1).MinWidth(0)
 							if active {
 								lbl.Bold().TextColor(t.Accent)
 							} else {
 								lbl.TextColor(t.Text)
 							}
-							ui.Text(c, fmt.Sprintf("p.%d", logicalPage+1)).FontSize(fs - 1.5).TextColor(t.TextMuted).Shrink(0)
+							ui.Text(c, fmt.Sprintf("p.%d", logicalPage+1)).FontSize(ts.Micro).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
 						})
 						if row.Clicked() && p.OnPDFJumpPage != nil {
 							p.OnPDFJumpPage(logicalPage)
@@ -227,7 +229,7 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 								})
 							} else {
 								ui.Column(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, fmt.Sprintf("P.%d", th.PageNum)).FontSize(fs).TextColor(t.TextMuted)
+									ui.Text(c, fmt.Sprintf("P.%d", th.PageNum)).FontSize(ts.Body).FontFeatures("tnum").TextColor(t.TextMuted)
 								})
 							}
 
@@ -282,13 +284,13 @@ func (s *State) renderPDFOutline(c *ui.Context, p Props, fs float32) {
 						})
 
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-							ui.Text(c, fmt.Sprintf("p.%d", th.PageNum)).FontSize(fs - 0.8).TextColor(t.TextMuted)
+							ui.Text(c, fmt.Sprintf("p.%d", th.PageNum)).FontSize(ts.Caption).FontFeatures("tnum").TextColor(t.TextMuted)
 							ui.Spacer(c)
 							if th.AnnCount > 0 {
 								annTip := i18n.Tf("%d 条批注", "%d annotations", th.AnnCount)
 								ui.Row(c).Padding(1, 5).Gap(3).Radius(999).Background(t.Accent.Alpha(0.14)).AlignItems(ui.Center).Tooltip(annTip).Children(func() {
-									ui.Icon(c, icons.BenchoMessage).FontSize(fs - 2).TextColor(t.Accent)
-									ui.Text(c, fmt.Sprintf("%d", th.AnnCount)).FontSize(fs - 1.5).TextColor(t.Accent).Bold()
+									ui.Icon(c, icons.BenchoMessage).FontSize(ts.Micro).TextColor(t.Accent)
+									ui.Text(c, fmt.Sprintf("%d", th.AnnCount)).FontSize(ts.Micro).FontFeatures("tnum").TextColor(t.Accent).Bold()
 								})
 							}
 						})

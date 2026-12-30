@@ -586,3 +586,60 @@ func TestSettingsViewAITabPresetsModelChipsAndTestCallback(t *testing.T) {
 		t.Fatalf("expected cleared aiDraftBaseURL not to snap back mid-edit, got %q", st.aiDraftBaseURL)
 	}
 }
+
+func TestSettingsViewProximityAndBounds(t *testing.T) {
+	prev := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prev))
+
+	cfg := config.Default()
+	if cfg.UIFontSize != 13 {
+		t.Fatalf("expected default UIFontSize=13, got %d", cfg.UIFontSize)
+	}
+	guard := safeguard.New()
+	guard.Register("livepreview")
+
+	cases := []struct {
+		tab    Tab
+		label  string
+		scroll float32
+	}{
+		{TabAppearance, "外观与主题", 0},
+		{TabAppearance, "界面语言", 0},
+		{TabAppearance, "正文纸张宽度", 900},
+		{TabTypography, "字体与排版", 0},
+		{TabTypography, "正文字号", 0},
+		{TabAI, "AI 助手与模型接口", 0},
+		{TabAI, "启用内联 AI 助手", 0},
+	}
+	for _, tc := range cases {
+		st := New()
+		st.OpenTab(tc.tab)
+		tester := ui.NewTester(func(c *ui.Context) {
+			st.View(c, Props{
+				Config:       cfg,
+				SettingsPath: "/tmp/settings.json",
+				Health:       guard.Snapshot(),
+				OnUpdateConfig: func(fn func(*config.Config)) {
+					fn(&cfg)
+					cfg.Normalize()
+				},
+			})
+		}, 1080, 780)
+		tester.Frame()
+		tester.Frame()
+		if tc.scroll > 0 {
+			tester.Scroll(700, 350, 0, tc.scroll)
+			tester.Frame()
+			tester.Frame()
+		}
+
+		rect, ok := tester.Find(tc.label)
+		if !ok || rect.H <= 0 || rect.W <= 0 {
+			t.Fatalf("tab %v: expected visible label %q with positive bounds, ok=%v rect=%+v", tc.tab, tc.label, ok, rect)
+		}
+		if rect.X < 0 || rect.Y < 0 || rect.X+rect.W > 1080 || rect.Y+rect.H > 780 {
+			t.Fatalf("tab %v: label %q out of 1080x780 viewport bounds: %+v", tc.tab, tc.label, rect)
+		}
+	}
+}

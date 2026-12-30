@@ -1159,7 +1159,7 @@ func Compute(st *editor.State, opts Options) Decorations {
 									textCol = t.TextMuted
 								}
 								btn.Children(func() {
-									ui.Text(c, label).FontSize(11.5).TextColor(textCol).SingleLine()
+									ui.Text(c, label).FontSize(12).FontFeatures("tnum").TextColor(textCol).SingleLine()
 								})
 								if btn.Clicked() && onFooterClick != nil {
 									onFooterClick()

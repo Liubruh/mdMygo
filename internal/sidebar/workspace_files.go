@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Liubruh/mdMygo/internal/config"
+	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
@@ -555,30 +556,30 @@ func (s *State) renderRootErrorCard(c *ui.Context, p Props, fs float32, root, er
 	}
 	card.Children(func() {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icons.AlertWarning).FontSize(fs + 0.5).TextColor(t.Danger).Shrink(0)
-			ui.Text(c, title).FontSize(fs - 0.5).Bold().TextColor(t.Text).Grow(1).MinWidth(0)
+			ui.Icon(c, icons.AlertWarning).FontSize(fonts.UITypeScale(fs).Body).TextColor(t.Danger).Shrink(0)
+			ui.Text(c, title).FontSize(fonts.UITypeScale(fs).Caption).Bold().TextColor(t.Text).Grow(1).MinWidth(0)
 		})
-		ui.Text(c, root).FontSize(fs - 1.5).TextColor(t.TextMuted).FillWidth()
+		ui.Text(c, root).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted).FillWidth()
 		if !missing && strings.TrimSpace(errMsg) != "" {
-			ui.Text(c, errMsg).FontSize(fs - 1.5).TextColor(t.Danger).FillWidth()
+			ui.Text(c, errMsg).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.Danger).FillWidth()
 		}
 		ui.Row(c).Gap(6).Wrap().FillWidth().Children(func() {
 			if !multiRoot {
 				if p.OnOpenFolder != nil {
 					if ui.PrimaryButton(c.Key("sb-root-err-switch-"+normRootKey(root)), i18n.T("切换文件夹…", "Switch Folder…")).
-						KeepFocus().Shrink(0).FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+						KeepFocus().Shrink(0).FontSize(fonts.UITypeScale(fs).Micro).Padding(4, 9).Radius(6).Clicked() {
 						p.OnOpenFolder()
 					}
 				}
 				if p.OnInitDefaultLibrary != nil {
 					if ui.Button(c.Key("sb-root-err-init-"+normRootKey(root)), i18n.T("初始化默认库", "Init Default Library")).
-						KeepFocus().Shrink(0).FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+						KeepFocus().Shrink(0).FontSize(fonts.UITypeScale(fs).Micro).Padding(4, 9).Radius(6).Clicked() {
 						p.OnInitDefaultLibrary()
 					}
 				}
 				if p.OnRefreshDir != nil {
 					if ui.Button(c.Key("sb-root-err-retry-"+normRootKey(root)), i18n.T("重试", "Retry")).
-						KeepFocus().Shrink(0).FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+						KeepFocus().Shrink(0).FontSize(fonts.UITypeScale(fs).Micro).Padding(4, 9).Radius(6).Clicked() {
 						p.OnRefreshDir()
 					}
 				}
@@ -586,13 +587,13 @@ func (s *State) renderRootErrorCard(c *ui.Context, p Props, fs float32, root, er
 			}
 			if p.OnRemoveProjectFolder != nil {
 				if ui.Button(c.Key("sb-root-err-rm-"+normRootKey(root)), i18n.T("从工作区移除", "Remove from Workspace")).
-					KeepFocus().Shrink(0).FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+					KeepFocus().Shrink(0).FontSize(fonts.UITypeScale(fs).Micro).Padding(4, 9).Radius(6).Clicked() {
 					p.OnRemoveProjectFolder(root)
 				}
 			}
 			if p.OnRefreshDir != nil {
 				if ui.Button(c.Key("sb-root-err-retry-"+normRootKey(root)), i18n.T("重试", "Retry")).
-					KeepFocus().Shrink(0).FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+					KeepFocus().Shrink(0).FontSize(fonts.UITypeScale(fs).Micro).Padding(4, 9).Radius(6).Clicked() {
 					p.OnRefreshDir()
 				}
 			}
@@ -687,7 +688,7 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 						Gap(4).Padding(2, 2).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 						Role(ui.RoleButton).Label(i18n.T("文档库", "Library")).Tooltip(libTip)
 					libSwitchBtn.Children(func() {
-						ui.Text(c, libName).FontSize(fs + 1).Bold().TextColor(t.Text).
+						ui.Text(c, libName).FontSize(fonts.UITypeScale(fs).Title).Bold().TextColor(t.Text).
 							SingleLine().Ellipsis("…").MinWidth(0)
 						ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted).Shrink(0)
 					})
@@ -707,7 +708,7 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 					}
 
 					if validHdrMove {
-						ui.Text(c, i18n.T("移至根目录", "Move to Root")).FontSize(fs - 1.5).Bold().TextColor(t.Accent).
+						ui.Text(c, i18n.T("移至根目录", "Move to Root")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Accent).
 							SingleLine().Ellipsis("…").Shrink(0)
 					} else if showHdrActions {
 						moreBtn := quietHoverIconBtn(c, "sb-lib-more", i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, 28, 15.5, s.openMenuID == menuMoreID)
@@ -778,7 +779,7 @@ func (s *State) renderFiles(c *ui.Context, p Props, fs float32) {
 					Gap(4).Padding(2, 2).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 					Role(ui.RoleButton).Label(i18n.T("工作区", "Workspace")).Tooltip(wsTip)
 				wsBtn.Children(func() {
-					ui.Text(c, wsName).FontSize(fs + 1).Bold().TextColor(t.Text).
+					ui.Text(c, wsName).FontSize(fonts.UITypeScale(fs).Title).Bold().TextColor(t.Text).
 						SingleLine().Ellipsis("…").MinWidth(0)
 					ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted).Shrink(0)
 				})
@@ -1294,13 +1295,13 @@ func (s *State) renderSingleLibraryTree(c *ui.Context, p Props, fs float32, root
 	treeBox.Children(func() {
 		if validRootMove {
 			ui.Row(c).FillWidth().Padding(4, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.BenchoFolderOpen).FontSize(fs - 0.5).TextColor(t.Accent)
-				ui.Text(c, i18n.T("松手移到文档库根目录", "Drop to move to Library root")).FontSize(fs - 1.5).Bold().TextColor(t.Accent)
+				ui.Icon(c, icons.BenchoFolderOpen).FontSize(fonts.UITypeScale(fs).Caption).TextColor(t.Accent)
+				ui.Text(c, i18n.T("松手移到文档库根目录", "Drop to move to Library root")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Accent)
 			})
 		} else if p.OnImportPaths != nil && treeBox.FileDragOver() {
 			ui.Row(c).FillWidth().Padding(4, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.BenchoImport).FontSize(fs - 0.5).TextColor(t.Accent)
-				ui.Text(c, i18n.T("松手复制导入到文档库", "Drop to copy-import into Library")).FontSize(fs - 1.5).Bold().TextColor(t.Accent)
+				ui.Icon(c, icons.BenchoImport).FontSize(fonts.UITypeScale(fs).Caption).TextColor(t.Accent)
+				ui.Text(c, i18n.T("松手复制导入到文档库", "Drop to copy-import into Library")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.Accent)
 			})
 		}
 		if tree == nil {
@@ -1315,7 +1316,7 @@ func (s *State) renderSingleLibraryTree(c *ui.Context, p Props, fs float32, root
 					})
 				})
 			}
-			ui.Text(c, i18n.T("正在加载目录…", "Loading folder…")).FontSize(fs-1.2).TextColor(t.TextMuted).Padding(3, 10, 6, 12)
+			ui.Text(c, i18n.T("正在加载目录…", "Loading folder…")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted).Padding(3, 10, 6, 12)
 			return
 		}
 		if creatingHere && sameFilePath(s.InlineTargetDir, tree.Root) {
@@ -1332,18 +1333,18 @@ func (s *State) renderSingleLibraryTree(c *ui.Context, p Props, fs float32, root
 				Border(1, t.Border.Alpha(0.55)).Children(func() {
 				ui.Icon(c, icons.BenchoImport).FontSize(fs + 4).TextColor(t.TextMuted.Alpha(0.75))
 				ui.Text(c, i18n.T("拖入文件或文件夹复制导入", "Drop files or folders to copy-import")).
-					FontSize(fs - 1.2).TextColor(t.TextMuted)
+					FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted)
 				if p.OnImportFiles != nil || p.OnImportFolder != nil {
 					ui.Row(c).Gap(6).Wrap().Justify(ui.Center).Children(func() {
 						if p.OnImportFiles != nil {
 							if ui.PrimaryButton(c.Key("sb-lib-empty-imp-files"), i18n.T("导入文件…", "Import Files…")).
-								FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+								FontSize(fonts.UITypeScale(fs).Micro).Padding(4, 9).Radius(6).Clicked() {
 								p.OnImportFiles(root)
 							}
 						}
 						if p.OnImportFolder != nil {
 							if ui.Button(c.Key("sb-lib-empty-imp-folder"), i18n.T("导入文件夹…", "Import Folder…")).
-								FontSize(fs-1.4).Padding(4, 9).Radius(6).Clicked() {
+								FontSize(fonts.UITypeScale(fs).Micro).Padding(4, 9).Radius(6).Clicked() {
 								p.OnImportFolder(root)
 							}
 						}
@@ -1359,7 +1360,7 @@ func (s *State) renderEmptyFilesState(c *ui.Context, p Props, fs float32) {
 	ui.Scroll(c.Key("ft-empty-scroll")).Grow(1).FillWidth().Padding(16).Children(func() {
 		ui.Column(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.BenchoLibrary).FontSize(26).TextColor(t.TextMuted.Alpha(0.45))
-			ui.Text(c, i18n.T("未配置文档库", "No Library Configured")).FontSize(fs - 0.2).Bold().TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("未配置文档库", "No Library Configured")).FontSize(fonts.UITypeScale(fs).Body).Bold().TextColor(t.TextMuted)
 			if p.OnInitDefaultLibrary != nil {
 				if ui.PrimaryButton(c.Key("ft-empty-init-lib"), i18n.T("初始化默认文档库", "Initialize Default Library")).FontSize(fs-0.5).Padding(6, 12).Radius(8).Clicked() {
 					p.OnInitDefaultLibrary()
@@ -1378,7 +1379,7 @@ func (s *State) renderEmptyFilesState(c *ui.Context, p Props, fs float32) {
 				}
 			}
 			if len(p.RecentFolders) > 0 {
-				ui.Text(c, i18n.T("最近打开", "Recent")).FontSize(fs-1.2).Bold().TextColor(t.TextMuted).Padding(8, 0, 0, 0)
+				ui.Text(c, i18n.T("最近打开", "Recent")).FontSize(fonts.UITypeScale(fs).Micro).Bold().TextColor(t.TextMuted).Padding(8, 0, 0, 0)
 				limit := min(len(p.RecentFolders), 6)
 				for i := 0; i < limit; i++ {
 					dirPath := p.RecentFolders[i]
@@ -1394,8 +1395,8 @@ func (s *State) renderEmptyFilesState(c *ui.Context, p Props, fs float32) {
 					card.Children(func() {
 						ui.Icon(c, icons.Folder).FontSize(fs + 1).TextColor(t.Accent.Alpha(0.85))
 						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							ui.Text(c, filepath.Base(dirPath)).FontSize(fs - 0.5).Bold().TextColor(t.Text).SingleLine()
-							ui.Text(c, dirPath).FontSize(fs - 2).TextColor(t.TextMuted).SingleLine()
+							ui.Text(c, filepath.Base(dirPath)).FontSize(fonts.UITypeScale(fs).Caption).Bold().TextColor(t.Text).SingleLine()
+							ui.Text(c, dirPath).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted).SingleLine()
 						})
 					})
 					if card.Clicked() && p.OnOpenRecentFolder != nil {
@@ -1442,11 +1443,11 @@ func (s *State) renderProjectBlock(
 			return len(matched)
 		}
 		if !scanned {
-			ui.Text(c, i18n.T("正在扫描 README…", "Scanning READMEs…")).FontSize(fs-1.2).TextColor(t.TextMuted).Padding(3, 10, 6, 26)
+			ui.Text(c, i18n.T("正在扫描 README…", "Scanning READMEs…")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted).Padding(3, 10, 6, 26)
 			return 0
 		}
 		if len(matched) == 0 {
-			ui.Text(c, i18n.T("此项目下暂无 README", "No READMEs in this project")).FontSize(fs-1.2).TextColor(t.TextMuted.Alpha(0.72)).Padding(2, 10, 6, 26)
+			ui.Text(c, i18n.T("此项目下暂无 README", "No READMEs in this project")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted.Alpha(0.72)).Padding(2, 10, 6, 26)
 			return 0
 		}
 		for _, d := range matched {
@@ -1486,7 +1487,7 @@ func (s *State) renderProjectBlock(
 		if creatingHere {
 			s.renderInlineTreeRow(c, p, fs, s.InlineMode == InlineNewFolder, "")
 		}
-		ui.Text(c, i18n.T("正在加载目录…", "Loading folder…")).FontSize(fs-1.2).TextColor(t.TextMuted).Padding(3, 10, 6, 26)
+		ui.Text(c, i18n.T("正在加载目录…", "Loading folder…")).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted).Padding(3, 10, 6, 26)
 		return 0
 	}
 
@@ -1512,7 +1513,7 @@ func (s *State) renderProjectBlock(
 			if allMode {
 				emptyMsg = i18n.T("空文件夹", "Empty folder")
 			}
-			ui.Text(c, emptyMsg).FontSize(fs-1.2).TextColor(t.TextMuted.Alpha(0.72)).Padding(2, 10, 6, 26)
+			ui.Text(c, emptyMsg).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted.Alpha(0.72)).Padding(2, 10, 6, 26)
 		}
 	})
 	return shown
@@ -1542,14 +1543,14 @@ func (s *State) renderProjectHeader(
 	}
 	row.Children(func() {
 		if collapsed {
-			ui.Icon(c, icons.ChevronRight).FontSize(fs - 1.5).TextColor(t.TextMuted)
+			ui.Icon(c, icons.ChevronRight).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted)
 		} else {
-			ui.Icon(c, icons.ChevronDown).FontSize(fs - 1.5).TextColor(t.TextMuted)
+			ui.Icon(c, icons.ChevronDown).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted)
 		}
 		ui.Box(c).Size(8, 8).Radius(2.5).Background(projCol).Shrink(0)
-		ui.Text(c, projName).FontSize(fs - 0.2).Bold().TextColor(t.Text).SingleLine().Grow(1)
+		ui.Text(c, projName).FontSize(fonts.UITypeScale(fs).Body).Bold().TextColor(t.Text).SingleLine().Grow(1)
 		if countLabel != "" {
-			ui.Text(c, countLabel).FontSize(fs - 1.8).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, countLabel).FontSize(fonts.UITypeScale(fs).Micro).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
 		}
 	})
 	row.ContextMenu(func(m *ui.Menu) {
@@ -1646,7 +1647,7 @@ func (s *State) renderReadmeRow(
 				dirTxt.TextColor(t.Text.Alpha(0.92))
 			}
 			if titleHint != "" {
-				ui.Text(c, titleHint).FontSize(fs - 1.5).TextColor(t.TextMuted.Alpha(0.8)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+				ui.Text(c, titleHint).FontSize(fonts.UITypeScale(fs).Micro).TextColor(t.TextMuted.Alpha(0.8)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 			} else {
 				ui.Box(c).Grow(1)
 			}
@@ -1879,7 +1880,7 @@ func (s *State) renderTreeChildren(
 							ui.Icon(c, dirIc).FontSize(15).TextColor(t.Text.Alpha(0.72))
 						}
 					})
-					ui.Text(c, entry.Name).FontSize(fs + 0.5).TextColor(t.Text.Alpha(0.90)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+					ui.Text(c, entry.Name).FontSize(fonts.UITypeScale(fs).Body).TextColor(t.Text.Alpha(0.90)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 					if showDirActions {
 						moreBtn := quietHoverIconBtn(c, "dir-more-"+path, i18n.T("更多操作", "More Actions"), icons.MoreHorizontal, 26, 14.5, s.openMenuID == dirMoreID)
 						if moreBtn.Clicked() {
@@ -2034,7 +2035,7 @@ func (s *State) renderTreeChildren(
 					ui.Icon(c, ic).FontSize(15).TextColor(col)
 				})
 
-				txt := ui.Text(c, entry.Name).FontSize(fs + 0.5).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+				txt := ui.Text(c, entry.Name).FontSize(fonts.UITypeScale(fs).Body).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 				if isActive {
 					txt.TextColor(t.Text)
 				} else if !supported {

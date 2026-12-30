@@ -16,7 +16,7 @@ func TestStoreSaveReloadAndNormalize(t *testing.T) {
 		t.Fatalf("LoadStore on missing file failed: %v", err)
 	}
 	def := s.Get()
-	if !def.EnableLivePreview || def.FontSize != 15 || def.UIFontSize != 12 || def.SameFolderOpenMode != OpenModeTab ||
+	if !def.EnableLivePreview || def.FontSize != 15 || def.UIFontSize != 13 || def.SameFolderOpenMode != OpenModeTab ||
 		def.ContentMaxWidth != 760 || !def.CompactBlankLines || def.LineHeight != 1.70 {
 		t.Fatalf("unexpected default config: %+v", def)
 	}
