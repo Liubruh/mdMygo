@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Liubruh/mdMygo/internal/config"
+	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
@@ -94,7 +95,7 @@ func RenderCompactTabTrack(c *ui.Context, keyPrefix string, matchKey any, glass 
 							cntBg = t.Accent.Alpha(0.14)
 							cntCol = t.Accent
 						}
-						ui.Text(c, fmt.Sprintf("%d", item.Count)).FontSize(11).Bold().TextColor(cntCol).
+						ui.Text(c, fmt.Sprintf("%d", item.Count)).FontSize(11).FontFeatures("tnum").Bold().TextColor(cntCol).
 							Padding(1, 5).Radius(999).Background(cntBg)
 					}
 				})
@@ -584,7 +585,7 @@ func (s *State) View(c *ui.Context, p Props) {
 	dir := s.tabDir
 	fs := p.UIFontSize
 	if fs < 11 {
-		fs = 12
+		fs = 13
 	}
 
 	hdrBorder := t.Border.Alpha(0.8)
@@ -686,6 +687,7 @@ func (s *State) View(c *ui.Context, p Props) {
 
 func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 	t := c.Theme()
+	ts := fonts.UITypeScale(fs)
 	if p.IsPDF {
 		s.renderPDFOutline(c, p, fs)
 		return
@@ -693,14 +695,14 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 	if !p.OutlineOn {
 		ui.Column(c).Fill().Center().Padding(20).Gap(8).Children(func() {
 			ui.Icon(c, icons.BenchoOutline).FontSize(24).TextColor(t.TextMuted.Alpha(0.45))
-			ui.Text(c, i18n.T("大纲已关闭", "Outline Disabled")).FontSize(fs - 0.5).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("大纲已关闭", "Outline Disabled")).FontSize(ts.Caption).TextColor(t.TextMuted)
 		})
 		return
 	}
 	if len(p.Headings) == 0 {
 		ui.Column(c).Fill().Center().Padding(20).Gap(8).Children(func() {
 			ui.Icon(c, icons.BenchoOutline).FontSize(24).TextColor(t.TextMuted.Alpha(0.45))
-			ui.Text(c, i18n.T("暂无标题", "No Headings")).FontSize(fs - 0.5).TextColor(t.TextMuted)
+			ui.Text(c, i18n.T("暂无标题", "No Headings")).FontSize(ts.Caption).TextColor(t.TextMuted)
 		})
 		return
 	}
@@ -801,17 +803,17 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 							}
 						}
 						// 语义化 H1/H2/H3 微标签
-						ui.Text(c, fmt.Sprintf("H%d", h.Level)).FontSize(fs - 2.5).
-							TextColor(t.TextMuted).Shrink(0)
+						ui.Text(c, fmt.Sprintf("H%d", h.Level)).FontSize(ts.Micro).FontFeatures("tnum").
+							TextColor(t.TextMuted.Alpha(0.75)).Shrink(0)
 
 						txt := ui.Text(c, h.Title).SingleLine().Grow(1)
 						switch h.Level {
 						case 1:
-							txt.FontSize(fs + 0.3).Bold().TextColor(t.Text)
+							txt.FontSize(ts.Body).Bold().TextColor(t.Text)
 						case 2:
-							txt.FontSize(fs - 0.1).Bold().TextColor(t.Text.Alpha(0.92))
+							txt.FontSize(ts.Body).FontWeight(600).TextColor(t.Text.Alpha(0.92))
 						default:
-							txt.FontSize(fs - 0.5).TextColor(t.Text.Alpha(0.88))
+							txt.FontSize(ts.Caption).TextColor(t.Text.Alpha(0.88))
 						}
 						if isActive {
 							txt.Bold().TextColor(t.Accent)
@@ -844,7 +846,7 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 		headTip := i18n.Tf("共 %d 个标题", "%d headings", len(p.Headings))
 		ui.Row(c).FillWidth().Padding(6, 12).Gap(8).AlignItems(ui.Center).
 			BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.75)).Children(func() {
-			ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(fs - 1.5).TextColor(t.TextMuted).Shrink(0).Tooltip(pctTip)
+			ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(ts.Micro).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0).Tooltip(pctTip)
 			track := ui.Box(c).Grow(1).Height(4).Radius(999).Background(t.Border.Alpha(0.65)).Clip()
 			accentCol := t.Accent
 			pctRatio := float32(pct) / 100.0
@@ -852,8 +854,8 @@ func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
 				painter.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * pctRatio, H: r.H}, accentCol, 2)
 			})
 			ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Tooltip(headTip).Children(func() {
-				ui.Icon(c, icons.BenchoHash).FontSize(fs - 1.5).TextColor(t.TextMuted)
-				ui.Text(c, fmt.Sprintf("%d", len(p.Headings))).FontSize(fs - 1.5).TextColor(t.TextMuted)
+				ui.Icon(c, icons.BenchoHash).FontSize(ts.Micro).TextColor(t.TextMuted)
+				ui.Text(c, fmt.Sprintf("%d", len(p.Headings))).FontSize(ts.Micro).FontFeatures("tnum").TextColor(t.TextMuted)
 			})
 			if anyFoldable {
 				foldTip := i18n.T("一键折叠全部子章节", "Collapse all subsections")

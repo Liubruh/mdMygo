@@ -22,7 +22,7 @@ func ApplyTheme(c *ui.Context, cfg config.Config) (*ui.Theme, themes.Spec) {
 	uiFont := fonts.BuildFontStack(cfg.UIFontFamily, cfg.UIFontFallbacks, livepreview.ProseFont)
 	uiSize := float32(cfg.UIFontSize)
 	if uiSize < 11 {
-		uiSize = 12
+		uiSize = 13
 	}
 
 	base := themes.BuildUITheme(spec, uiFont, uiSize)

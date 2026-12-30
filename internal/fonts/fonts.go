@@ -14,8 +14,31 @@ import (
 	"golang.org/x/image/font/sfnt"
 )
 
-// DefaultProseStack 是跨平台正文/UI 兜底无衬线字体栈。
-const DefaultProseStack = "Microsoft YaHei, PingFang SC, Segoe UI, sans-serif"
+// DefaultProseStack 是跨平台西文前置的无衬线正文/UI 兜底字体栈。
+const DefaultProseStack = "Inter, Segoe UI Variable Text, Segoe UI, SF Pro Text, PingFang SC, Microsoft YaHei UI, Microsoft YaHei, sans-serif"
+
+// TypeScale 定义以 UIFontSize（默认 13px）为基准的 5 档 UI 字号阶梯，锁定 11px 最小清晰下限。
+type TypeScale struct {
+	Micro   float32
+	Caption float32
+	Body    float32
+	Title   float32
+	Heading float32
+}
+
+// UITypeScale 按基准 UI 字号返回 5 档语义字号（小于 11 时回退默认 13）。
+func UITypeScale(base float32) TypeScale {
+	if base < 11 {
+		base = 13
+	}
+	return TypeScale{
+		Micro:   max(float32(11), base-2),
+		Caption: max(float32(11), base-1),
+		Body:    base,
+		Title:   base + 1,
+		Heading: base + 5,
+	}
+}
 
 // FontInfo 描述本机或已热注册的一个可用字体族。
 type FontInfo struct {

@@ -2096,7 +2096,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 				pgCol = t.Text
 			}
 			pgBtn.Children(func() {
-				ui.Text(c, pgLabel).FontSize(textSz).TextColor(pgCol).SingleLine()
+				ui.Text(c, pgLabel).FontSize(textSz).FontFeatures("tnum").TextColor(pgCol).SingleLine()
 			})
 			if pgBtn.Clicked() && activeTab.PDF.PageCount() > 0 {
 				activeTab.PDF.JumpToPage((activeTab.PDF.ActivePageIdx + 1) % activeTab.PDF.PageCount())
@@ -2104,7 +2104,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 
 			if !ultraNarrow {
 				ui.Text(c, fmt.Sprintf("%d%%", int(activeTab.PDF.Zoom*100+0.5))).
-					FontSize(textSz).TextColor(t.TextMuted.Alpha(0.70)).Padding(0, 3).SingleLine()
+					FontSize(textSz).FontFeatures("tnum").TextColor(t.TextMuted.Alpha(0.70)).Padding(0, 3).SingleLine()
 			}
 			noteCount = pdfMeaningfulNoteCount(activeTab.PDF.Annot.Items)
 		} else if activeTab != nil {
@@ -2141,7 +2141,7 @@ func (w *WindowController) renderStatusBar(c *ui.Context, cfg config.Config, imm
 		annBtn.Children(func() {
 			ui.Icon(c, icons.Comment).FontSize(iconSz).TextColor(annCol)
 			if noteCount > 0 {
-				ui.Text(c, fmt.Sprintf("%d", noteCount)).FontSize(max(float32(12), fs+0.5)).TextColor(annCol).SingleLine()
+				ui.Text(c, fmt.Sprintf("%d", noteCount)).FontSize(max(float32(12), fs+0.5)).FontFeatures("tnum").TextColor(annCol).SingleLine()
 			}
 		})
 		if annBtn.Clicked() {
@@ -2746,7 +2746,7 @@ func (w *WindowController) paletteItems() []palette.Item {
 					Items: func() []palette.Item {
 						cur := w.currentConfig().LineHeight
 						var out []palette.Item
-						for _, v := range []float32{1.45, 1.60, 1.75, 1.90, 2.10} {
+						for _, v := range []float32{1.45, 1.60, 1.70, 1.85, 2.00} {
 							lh := v
 							tag := ""
 							if math.Abs(float64(cur-lh)) < 0.04 {

@@ -2233,8 +2233,9 @@ func TestClickOutOfQuoteEditorOntoFollowingLineReleasesSuppressReveal(t *testing
 	if !ok0 || !ok2 {
 		t.Fatalf("expected valid rects for line 0 (%v) and blank line 2 (%v)", ok0, ok2)
 	}
-	if math.Abs(float64(emptyRect.H-listRect.H)) > 1.0 {
-		t.Fatalf("expected blank line 2 height (%.2f) to match normal line 0 height (%.2f)", emptyRect.H, listRect.H)
+	wantGap := float64(max(float32(10), float32(store.Get().FontSize)*0.85))
+	if math.Abs(float64(emptyRect.H)-wantGap) > 1.0 || emptyRect.H >= listRect.H {
+		t.Fatalf("expected default compact blank line 2 height (~%.2f, < %.2f), got %.2f", wantGap, listRect.H, emptyRect.H)
 	}
 
 	// 2. 再次打开引用块编辑器并点击第 3 行行内代码 `tail`：松手后反引号必须正常展开（验证 revealReleased 修复缓存污染）
