@@ -114,6 +114,7 @@ type Config struct {
 	FocusMode            bool               `json:"focusMode"`                   // 当前段落聚焦模式（淡化非当前编辑段落）
 	SameFolderOpenMode   SameFolderOpenMode `json:"sameFolderOpenMode"`          // 同文件夹下打开其他文件的方式（tab=多标签页 / replace=原地替换）
 	TabWidth             int                `json:"tabWidth"`                    // Tab 缩进宽度（2 / 4 / 8）
+	DecimalListNumbers   bool               `json:"decimalListNumbers"`          // 有序子列表显示完整编号路径
 	ShowSidebar          bool               `json:"showSidebar"`                 // 是否显示左侧边栏
 	SidebarWidth         float32            `json:"sidebarWidth"`                // 左侧边栏宽度（DIP）
 	SidebarTab           SidebarTab         `json:"sidebarTab"`                  // 侧边栏默认页签（outline / files / search）

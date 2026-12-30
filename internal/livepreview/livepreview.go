@@ -26,6 +26,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/mathfmt"
+	"github.com/Liubruh/mdMygo/internal/mdlist"
 	"github.com/Liubruh/mdMygo/internal/themes"
 	"github.com/Liubruh/mdMygo/internal/uianim"
 
@@ -271,6 +272,7 @@ type Options struct {
 	TopSpacerHeight     float32           // 顶部液态玻璃留白高度（滚动后内容自然滑入玻璃之下）
 	BottomSpacerHeight  float32           // 底部留白高度（打字机模式下让文档末行也能滚动至视口中央）
 	CompactBlankLines   bool              // 缩小正文空行的显示高度，保留可点击的编辑区域
+	DecimalListNumbers  bool              // 按父项路径显示有序子列表编号
 	ShowLineNumbers     bool              // 是否显示左侧行号槽（显示行号时不压缩空行高度，避免行号基线重叠）
 	GlassEffect         bool              // 是否为浮动菜单与读数胶囊启用液态玻璃材质
 	SubEditor           bool              // 是否为引用/提示/折叠块内部子编辑器（跳过块级卡片替换，保持内嵌文本直接可编辑）
@@ -430,6 +432,7 @@ func Compute(st *editor.State, opts Options) Decorations {
 	}
 
 	var alignStack []htmlContainerFrame
+	lists := mdlist.Counter{TabWidth: st.TabSize}
 
 	for i := 0; i < b.LineCount(); i++ {
 		// 0. 文档顶部 YAML Frontmatter（--- ... ---）：折叠为 Notion 风格属性胶囊卡片，绝不当成两条分割线渲染
@@ -458,6 +461,10 @@ func Compute(st *editor.State, opts Options) Decorations {
 
 		line := b.Line(i)
 		trimmed := strings.TrimSpace(strings.TrimRight(line, "\r"))
+		var item mdlist.Item
+		if !opts.InlineOnly {
+			item = lists.Next(line)
+		}
 
 		// 1. 围栏代码块（``` 或 ~~~）—— Mermaid 自动渲染为原生 GPU 矢量图表，其余渲染为 Typedown 极简圆角代码卡片
 		if !opts.SubEditor && !opts.InlineOnly && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
@@ -873,18 +880,11 @@ func Compute(st *editor.State, opts Options) Decorations {
 					bodyCol := 0
 					prefixBullet := ""
 					indentPx := float32(0)
-					if bm := reBullet.FindStringSubmatchIndex(bodyText); bm != nil {
-						indentPx = float32(len(bodyText[bm[2]:bm[3]])) * 10
-						prefixBullet = "•"
-						bodyCol = bm[1]
-						bodyText = bodyText[bm[1]:]
-					} else if om := reOrderedList.FindStringIndex(bodyText); om != nil {
-						rawPrefix := bodyText[:om[1]]
-						leadSpaces := len(rawPrefix) - len(strings.TrimLeft(rawPrefix, " \t"))
-						indentPx = float32(leadSpaces) * 10
-						prefixBullet = strings.TrimSpace(rawPrefix)
-						bodyCol = om[1]
-						bodyText = bodyText[om[1]:]
+					if item.Marker != "" {
+						indentPx = float32(mdlist.Columns(item.Indent, st.TabSize)) * baseSize * 0.27
+						prefixBullet = lists.Label(opts.DecimalListNumbers)
+						bodyCol = item.End() + 1
+						bodyText = bodyText[bodyCol:]
 					}
 					startOff, endOff := linesByteRange(b, i, i)
 					out.Replacements = append(out.Replacements, editor.Replacement{
@@ -916,14 +916,21 @@ func Compute(st *editor.State, opts Options) Decorations {
 			//    仅当光标回到前缀标记内部（空格之前）时才展开原始标记以便修改。
 			if m := reTask.FindStringSubmatchIndex(line); m != nil {
 				if !caretTouchesRange(sels, start+m[0], start+m[5]-1) {
-					out.Replacements = append(out.Replacements, taskCheckbox(st, start+m[0], start+m[5], opts.OnModify))
+					out.Replacements = append(out.Replacements, taskCheckbox(st, start+len(item.Indent), start+m[5], opts.OnModify))
 				}
-			} else if m := reBullet.FindStringSubmatchIndex(line); m != nil {
-				if !caretTouchesRange(sels, start+m[0], start+m[5]) {
+			} else if item.Marker != "" {
+				from, to := start+len(item.Indent), start+item.End()
+				label := lists.Label(opts.DecimalListNumbers)
+				// 撤销或点到编号两端时保持显示，只有进入数字内部才允许直接改原始序号。
+				reveal := caretTouchesRange(sels, from, to)
+				if item.Ordered() {
+					reveal = caretTouchesRange(sels, from+1, to-1)
+				}
+				if label != item.Marker && !reveal {
 					out.Replacements = append(out.Replacements, editor.Replacement{
-						Start: start + m[4],
-						End:   start + m[5],
-						Text:  "•",
+						Start: from,
+						End:   to,
+						Text:  label,
 					})
 				}
 			} else if m := reQuote.FindStringSubmatchIndex(line); m != nil {

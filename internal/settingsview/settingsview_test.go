@@ -16,6 +16,26 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestListNumberingControl(t *testing.T) {
+	st := New()
+	st.OpenTab(TabEditor)
+	cfg := config.Default()
+	v := ui.NewTester(func(c *ui.Context) {
+		st.View(c, Props{Config: cfg, OnUpdateConfig: func(fn func(*config.Config)) { fn(&cfg) }})
+	}, 1080, 950)
+	v.Frame()
+	v.Frame()
+	for _, label := range []string{"1. → 1.1 → 1.1.1", "1. → a. → i."} {
+		if err := v.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		v.Frame()
+		if cfg.DecimalListNumbers != (label == "1. → 1.1 → 1.1.1") {
+			t.Fatalf("wrong numbering mode after %q", label)
+		}
+	}
+}
+
 func TestBlankLineSpacingControl(t *testing.T) {
 	st := New()
 	st.Open = true

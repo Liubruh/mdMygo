@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/Liubruh/mdMygo/internal/integration"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
 	"github.com/Liubruh/mdMygo/internal/livepreview"
+	"github.com/Liubruh/mdMygo/internal/mdlist"
 	"github.com/Liubruh/mdMygo/internal/outline"
 	"github.com/Liubruh/mdMygo/internal/pdfview"
 	"github.com/Liubruh/mdMygo/internal/safeguard"
@@ -98,6 +98,8 @@ type EditorTab struct {
 	lastDecUIRev            uint64
 	lastDecEnabled          bool
 	lastDecCompactBlanks    bool
+	lastDecListNumbers      bool
+	lastDecTabWidth         int
 	lastDecSuppressReveal   bool
 	lastDecShowLineNumbers  bool
 	lastDecGlassEffect      bool
@@ -555,6 +557,9 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 			}
 		}
 	}
+	if ev.Kind == ui.InputKeyDown && ev.Mods == 0 && (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) && w.deleteListRows(tab) {
+		return true
+	}
 	// 2. Markdown 无序列表 / 有序列表 / 任务清单 / 引用块：回车自动续行与空项退出
 	if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEnter && ev.Mods == 0 {
 		if w.handleMarkdownListEnter(tab) {
@@ -870,8 +875,7 @@ func (w *WindowController) handleMarkdownListEnter(tab *EditorTab) bool {
 	b := tab.Editor.Buffer
 	off := sels[0].Head
 	pos := b.Pos(off)
-	// 在未闭合代码块（``` / ```` / ~~~）或块级公式（$$）内部回车时不注入 Markdown 列表前缀
-	if isInsideUnclosedFenceBefore(b, pos.Line) || isInsideUnclosedMathBefore(b, pos.Line) {
+	if protectedListLine(b, pos.Line) {
 		return false
 	}
 	lineRaw := strings.TrimRight(b.Line(pos.Line), "\r")
@@ -879,49 +883,33 @@ func (w *WindowController) handleMarkdownListEnter(tab *EditorTab) bool {
 	lineEnd := lineStart + len(lineRaw)
 	col := off - lineStart
 
-	var prefix string
-	var nextPrefix string
-	var body string
-
+	item := mdlist.Parse(lineRaw)
+	var nextPrefix, body string
 	switch {
 	case reMDTaskLine.MatchString(lineRaw):
 		m := reMDTaskLine.FindStringSubmatch(lineRaw)
-		prefix = m[1] + m[2] + " [ ] "
-		if strings.Contains(lineRaw[:min(len(lineRaw), len(m[1])+len(m[2])+5)], "[x]") ||
-			strings.Contains(lineRaw[:min(len(lineRaw), len(m[1])+len(m[2])+5)], "[X]") {
-			prefix = lineRaw[:len(m[1])+len(m[2])+6]
-		}
 		nextPrefix = m[1] + m[2] + " [ ] "
 		body = m[3]
-	case reMDBulletLine.MatchString(lineRaw):
-		m := reMDBulletLine.FindStringSubmatch(lineRaw)
-		prefix = m[1] + m[2] + " "
-		nextPrefix = prefix
-		body = m[3]
-	case reMDOrderedLine.MatchString(lineRaw):
-		m := reMDOrderedLine.FindStringSubmatch(lineRaw)
-		prefix = m[1] + m[2] + m[3] + " "
-		num, err := strconv.Atoi(m[2])
-		if err != nil {
-			return false
-		}
-		nextPrefix = fmt.Sprintf("%s%d%s ", m[1], num+1, m[3])
-		body = m[4]
+	case item.Marker != "":
+		nextPrefix = lineRaw[:item.End()+1]
+		body = lineRaw[len(nextPrefix):]
 	case reMDQuoteLine.MatchString(lineRaw):
 		m := reMDQuoteLine.FindStringSubmatch(lineRaw)
-		prefix = m[1] + m[2] + " "
-		nextPrefix = prefix
+		nextPrefix = m[1] + m[2] + " "
 		body = m[3]
 	default:
 		return false
 	}
 
 	// 光标位于前缀之前时不拦截，按普通换行处理
-	if col < len(prefix) {
+	if col < len(nextPrefix) {
 		return false
 	}
-	// 当前列表项为空且光标位于行尾：清除本行空列表前缀，退出列表（与 Typora / Notion 一致）
+	// 在空白子项上回车先退一级，顶层空项再退出列表。
 	if strings.TrimSpace(body) == "" && col == len(lineRaw) {
+		if item.Indent != "" {
+			return w.handleMarkdownListIndent(tab, true)
+		}
 		b.Edit(editor.Edit{Start: lineStart, End: lineEnd, Text: ""})
 		tab.Editor.Select(lineStart, lineStart)
 		w.syncTabBufferToHost(tab)
@@ -929,54 +917,12 @@ func (w *WindowController) handleMarkdownListEnter(tab *EditorTab) bool {
 	}
 
 	insert := "\n" + nextPrefix
-	b.Edit(editor.Edit{Start: off, End: off, Text: insert})
-	caret := off + len(insert)
-	tab.Editor.Select(caret, caret)
-	w.syncTabBufferToHost(tab)
-	return true
-}
-
-func (w *WindowController) handleMarkdownListIndent(tab *EditorTab, outdent bool) bool {
-	sels := tab.Editor.Selections()
-	if len(sels) != 1 || sels[0].Start() != sels[0].End() {
-		return false
-	}
-	b := tab.Editor.Buffer
-	off := sels[0].Head
-	pos := b.Pos(off)
-	// 在未闭合代码块（``` / ```` / ~~~）或块级公式（$$）内部回车时不注入 Markdown 列表前缀
-	if isInsideUnclosedFenceBefore(b, pos.Line) || isInsideUnclosedMathBefore(b, pos.Line) {
-		return false
-	}
-	lineRaw := strings.TrimRight(b.Line(pos.Line), "\r")
-	if !reMDTaskLine.MatchString(lineRaw) && !reMDBulletLine.MatchString(lineRaw) && !reMDOrderedLine.MatchString(lineRaw) {
-		return false
-	}
-	lineStart := b.Offset(editor.Pos{Line: pos.Line, Col: 0})
-	step := w.currentConfig().TabWidth
-	if step < 2 {
-		step = 2
-	}
-	if outdent {
-		remove := 0
-		for remove < step && remove < len(lineRaw) && lineRaw[remove] == ' ' {
-			remove++
-		}
-		if remove == 0 && len(lineRaw) > 0 && lineRaw[0] == '\t' {
-			remove = 1
-		}
-		if remove == 0 {
-			return true
-		}
-		b.Edit(editor.Edit{Start: lineStart, End: lineStart + remove, Text: ""})
-		nextCaret := max(lineStart, off-remove)
-		tab.Editor.Select(nextCaret, nextCaret)
-		w.syncTabBufferToHost(tab)
-		return true
-	}
-	spaces := strings.Repeat(" ", step)
-	b.Edit(editor.Edit{Start: lineStart, End: lineStart, Text: spaces})
-	tab.Editor.Select(off+step, off+step)
+	b.Transact(func() {
+		b.Edit(editor.Edit{Start: off, End: off, Text: insert})
+		caret := off + len(insert)
+		tab.Editor.Select(caret, caret)
+		renumberList(b, pos.Line+1, w.currentConfig().TabWidth, item)
+	})
 	w.syncTabBufferToHost(tab)
 	return true
 }
@@ -3919,6 +3865,7 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 			spec.ID != tab.lastDecThemeID || docPath != tab.lastDecPath ||
 			w.assetEpoch != tab.lastDecAssetEpoch || uiRev != tab.lastDecUIRev ||
 			cfg.CompactBlankLines != tab.lastDecCompactBlanks ||
+			cfg.DecimalListNumbers != tab.lastDecListNumbers || cfg.TabWidth != tab.lastDecTabWidth ||
 			cfg.ShowLineNumbers != tab.lastDecShowLineNumbers ||
 			cfg.GlassEffect != tab.lastDecGlassEffect ||
 			cfg.ShowAnnotations != tab.lastDecShowAnnotations ||
@@ -3948,6 +3895,7 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 					TopSpacerHeight:    topSpacer,
 					BottomSpacerHeight: bottomSpacer,
 					CompactBlankLines:  cfg.CompactBlankLines,
+					DecimalListNumbers: cfg.DecimalListNumbers,
 					ShowLineNumbers:    cfg.ShowLineNumbers,
 					GlassEffect:        cfg.GlassEffect,
 					SuppressReveal:     curTab.pointerSelecting,
@@ -4045,6 +3993,8 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 		tab.lastDecEnabled = liveActive
 		tab.lastDecComplex = tab.complexMounted
 		tab.lastDecCompactBlanks = cfg.CompactBlankLines
+		tab.lastDecListNumbers = cfg.DecimalListNumbers
+		tab.lastDecTabWidth = cfg.TabWidth
 		tab.lastDecSuppressReveal = liveActive && tab.pointerSelecting
 		tab.lastDecShowLineNumbers = cfg.ShowLineNumbers
 		tab.lastDecGlassEffect = cfg.GlassEffect
@@ -5074,10 +5024,14 @@ func (w *WindowController) SetCurrentLineHeading(level int) {
 
 // ToggleCurrentLinePrefix 切换当前行的块级前缀（无序列表 "- "、有序列表 "1. "、任务清单 "- [ ] "、引用 "> "）。
 func (w *WindowController) ToggleCurrentLinePrefix(prefix string) {
-	if w.Editor == nil || w.Editor.Buffer == nil {
+	if w.Editor == nil || w.Editor.Buffer == nil || w.Editor.ReadOnly {
 		return
 	}
 	w.escapeReplacedBlockForEdit(w.activeTab(), "")
+	if prefix == "1. " || prefix == "- " {
+		w.toggleListPrefix(prefix)
+		return
+	}
 	b := w.Editor.Buffer
 	pos := w.Editor.CursorPos()
 	lineStart := b.Offset(editor.Pos{Line: pos.Line, Col: 0})
