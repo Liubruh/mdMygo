@@ -26,6 +26,26 @@ func openExternalTest(t *testing.T, content string) (*WindowController, *docstor
 	return ctrl, ctrl.Host.(*docstore.Manager), path
 }
 
+func TestExternalExplicitRefreshWithUnchangedMetadata(t *testing.T) {
+	ctrl, m, path := openExternalTest(t, "# 旧标题\n")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟上一轮后台检查刚结束，显式刷新仍须立即读盘。
+	m.ReadExternalChange(false)
+	const disk = "# 新标题\n"
+	if err := os.WriteFile(path, []byte(disk), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if r, c := ctrl.CheckExternalChanges(); !r || c || m.Content() != disk || ctrl.Editor.Buffer.String() != disk {
+		t.Fatalf("reload=%v conflict=%v editor=%q", r, c, ctrl.Editor.Buffer.String())
+	}
+}
+
 func TestExternalUpdateKeepsReadingAndSelectionAcrossPanes(t *testing.T) {
 	var src strings.Builder
 	src.WriteString("# 外部文件\n\n")

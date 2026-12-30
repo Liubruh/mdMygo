@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -72,7 +73,16 @@ func TestExternalChangeDuringEditAndSave(t *testing.T) {
 	m, path := externalFile(t, "alpha\nbeta\n")
 	write := func(s string) {
 		t.Helper()
+		before, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(path, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Save 会原子替换文件。每次都从当前文件的时间推进，不依赖两次写入的间隔。
+		next := before.ModTime().Add(2 * time.Second)
+		if err := os.Chtimes(path, next, next); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -111,6 +121,96 @@ func TestExternalChangeDuringEditAndSave(t *testing.T) {
 	}
 	if disk, err = os.ReadFile(path); err != nil || string(disk) != m.Content() {
 		t.Fatal("explicit overwrite did not write the local version")
+	}
+}
+
+// overwriteSameMetadata 固定文件大小和修改时间，复现文件系统时钟碰撞或外部工具保留时间戳。
+func overwriteSameMetadata(t *testing.T, path, text string) {
+	t.Helper()
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("expected matching size and modification time")
+	}
+}
+
+func TestExternalSameMetadataCheck(t *testing.T) {
+	const base = "another change\nalpha!\nbeta\n"
+	const disk = "another change\nshared\nbeta\n"
+	const draft = "another change\npersonal\nbeta\n"
+	for _, tc := range []struct {
+		name, local, want string
+		edited, conflict  bool
+	}{
+		{"clean reload", base, disk, false, false},
+		{"independent edits", "local\nalpha!\nbeta\n", "local\nshared\nbeta\n", true, false},
+		{"same edit", disk, disk, false, false},
+		{"overlap after save", draft, draft, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, path := externalFile(t, "initial")
+			m.Set(base)
+			if err := m.Save(); err != nil {
+				t.Fatal(err)
+			}
+			// 即使后台刚核对过旧版本，显式刷新也不能沿用这次结果。
+			m.ReadExternalChange(false)
+			overwriteSameMetadata(t, path, disk)
+			m.Set(tc.local)
+			reloaded, conflict := m.CheckExternalChange()
+			st := m.State()
+			if reloaded != (tc.local != tc.want) || conflict != tc.conflict || st.Conflict != tc.conflict || st.Edited != tc.edited || m.Content() != tc.want {
+				t.Fatalf("reloaded=%v conflict=%v state=%+v content=%q", reloaded, conflict, st, m.Content())
+			}
+			if conflict && !errors.Is(m.Save(), ErrExternalChange) {
+				t.Fatal("conflict should block a normal save")
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != disk {
+				t.Fatal("disk content lost")
+			}
+		})
+	}
+}
+
+func TestExternalSameMetadataPolling(t *testing.T) {
+	const base, disk = "alpha!\n", "shared\n"
+	now := time.Now()
+	m, path := externalFile(t, base)
+	if change := m.readExternalChange(false, now); change != nil {
+		t.Fatal("unchanged document should not schedule a UI update")
+	}
+	overwriteSameMetadata(t, path, disk)
+	if change := m.readExternalChange(false, now.Add(contentVerifyInterval-time.Nanosecond)); change != nil {
+		t.Fatal("clean document should use the fast path between content checks")
+	}
+	due := now.Add(contentVerifyInterval)
+	if r, c := m.ApplyExternalChange(m.readExternalChange(false, due)); !r || c || m.Content() != disk {
+		t.Fatal("poll missed an equal-size overwrite after the verification interval")
+	}
+
+	// 有未保存修改时，即使上一次核对刚结束也必须检测冲突。
+	m.readExternalChange(false, due)
+	m.Set("personal\n")
+	overwriteSameMetadata(t, path, base)
+	if r, c := m.ApplyExternalChange(m.readExternalChange(false, due)); r || !c || !m.State().Conflict {
+		t.Fatal("poll missed a conflict with a local edit")
+	}
+	overwriteSameMetadata(t, path, disk)
+	m.ApplyExternalChange(m.readExternalChange(false, due))
+	if m.State().Conflict || !m.HasUnsavedChanges() || m.Content() != "personal\n" {
+		t.Fatal("external undo should clear the conflict and preserve the draft")
 	}
 }
 

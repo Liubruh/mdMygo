@@ -66,7 +66,7 @@ func (w *WindowController) watchDocument(mgr *docstore.Manager) {
 // CheckExternalChanges 在 UI 线程同步检查全部文档，用于显式刷新。
 func (w *WindowController) CheckExternalChanges() (anyReloaded, anyConflict bool) {
 	for _, mgr := range w.snapshotDocManagers() {
-		reloaded, conflict := w.applyExternalChange(mgr, mgr.ReadExternalChange(false))
+		reloaded, conflict := w.applyExternalChange(mgr, mgr.ReadExternalChange(true))
 		anyReloaded = anyReloaded || reloaded
 		anyConflict = anyConflict || conflict
 	}
