@@ -424,9 +424,9 @@ func (w *WindowController) executeActiveFileImport(snap activeFileImportSnap) ac
 		_ = pdfannot.Save(snap.srcPath, snap.pdfSnap)
 	} else {
 		if snap.dirtyHost && snap.host != nil {
-			_ = w.Guard.RunWithError("docstore", func() error {
-				return snap.host.Save()
-			})
+			if out.err = w.saveDocument(snap.host.Save); out.err != nil {
+				return out
+			}
 		}
 		if len(snap.notesSnap) > 0 {
 			_ = annotations.Save(snap.srcPath, snap.notesSnap)

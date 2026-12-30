@@ -49,6 +49,18 @@ func TestOutlineDepthAndCollapsedReadingPosition(t *testing.T) {
 	}
 }
 
+func TestOutlineFoldFollowsHeadingAfterExternalInsert(t *testing.T) {
+	const src = "# 任务\n## 申请\n### 示例\n## 申请\n### 参数"
+	before := outline.Extract(src)
+	var st OutlineState
+	st.toggle(before[1].ID)
+	after := outline.Extract("# 新增章节\n\nAI 补充的说明。\n\n" + src)
+	tree := buildOutline(after, after[3].Line, st.folded)
+	if tree.active != 2 || !tree.nodes[3].hidden || tree.nodes[5].hidden {
+		t.Fatalf("lost fold or folded another heading: %+v", tree)
+	}
+}
+
 func TestOutlineControlsAndAlignment(t *testing.T) {
 	s := New()
 	doc1, doc2 := &OutlineState{}, &OutlineState{}

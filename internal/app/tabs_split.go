@@ -1122,7 +1122,9 @@ func (w *WindowController) openFileWithMode(paneIdx int, path string, forceNewTa
 
 	curTab := pane.activeTab()
 	prevSnap := w.captureTabPosition(curTab)
-	w.autoSaveTabIfNeeded(curTab)
+	if !w.autoSaveTabIfNeeded(curTab) {
+		forceNewTab = true
+	}
 
 	// 判断是否应当打开新标签页还是原地替换当前标签页
 	cfg := w.currentConfig()
@@ -1242,16 +1244,22 @@ func (w *WindowController) openFileWithMode(paneIdx int, path string, forceNewTa
 	return nil
 }
 
-func (w *WindowController) autoSaveTabIfNeeded(tab *EditorTab) {
+// 未能落盘的标签页必须保留，尤其是尚未解决的外部编辑冲突。
+func (w *WindowController) autoSaveTabIfNeeded(tab *EditorTab) bool {
 	if tab == nil || tab.Host == nil {
-		return
+		return true
 	}
 	st := tab.Host.State()
 	if st.Path != "" && st.Edited {
-		_ = w.Guard.RunWithError("docstore", func() error {
-			return tab.Host.Save()
-		})
+		if st.Conflict {
+			return false
+		}
+		if err := w.saveDocument(tab.Host.Save); err != nil {
+			w.notify(i18n.T("已保留未保存的标签页", "Unsaved tab kept open"), err.Error(), "warning")
+			return false
+		}
 	}
+	return true
 }
 
 func (w *WindowController) bindDocManagerRefresh(mgr *docstore.Manager) {
@@ -1315,8 +1323,8 @@ func (w *WindowController) CloseTab(paneIdx, tabIdx int) {
 			w.syncTabBufferToHost(closing)
 		}
 	}
-	if !w.isHostShared(closing.Host, closing) {
-		w.autoSaveTabIfNeeded(closing)
+	if !w.isHostShared(closing.Host, closing) && !w.autoSaveTabIfNeeded(closing) {
+		return
 	}
 	if closing.IsPDF && closing.PDF != nil {
 		pdfShared := false
@@ -1406,8 +1414,13 @@ func (w *WindowController) CloseOtherTabs(paneIdx, keepIdx int) {
 				w.syncTabBufferToHost(t)
 			}
 		}
-		if !w.isHostShared(t.Host, t) {
-			w.autoSaveTabIfNeeded(t)
+		if !w.isHostShared(t.Host, t) && !w.autoSaveTabIfNeeded(t) {
+			return
+		}
+	}
+	for i, t := range pane.Tabs {
+		if i == keepIdx || t == nil {
+			continue
 		}
 		w.closeTabPDFIfUnused(t)
 		if !t.IsPDF && t.LiveUI != nil {
@@ -1547,8 +1560,13 @@ func (w *WindowController) CloseSplit(paneIdx int) {
 					w.syncTabBufferToHost(t)
 				}
 			}
-			if !w.isHostShared(t.Host, t) {
-				w.autoSaveTabIfNeeded(t)
+			if !w.isHostShared(t.Host, t) && !w.autoSaveTabIfNeeded(t) {
+				return
+			}
+		}
+		for _, t := range closingPane.Tabs {
+			if t == nil {
+				continue
 			}
 			w.closeTabPDFIfUnused(t)
 			if !t.IsPDF && t.LiveUI != nil {
@@ -1601,7 +1619,7 @@ func (w *WindowController) SaveAllModified() {
 			}
 			seen[tab.Host] = true
 			st := tab.Host.State()
-			if st.Path != "" && st.Edited {
+			if st.Path != "" && st.Edited && !st.Conflict {
 				_ = tab.Host.Save()
 			}
 		}
@@ -1623,9 +1641,12 @@ func (w *WindowController) SnapshotDirtyDrafts() []docstore.DraftSnapshot {
 			}
 			seen[tab.Host] = true
 			st := tab.Host.State()
+			if st.Path != "" && !st.Edited {
+				continue
+			}
 			content := tab.Host.Content()
 			if tab.Editor != nil && tab.Editor.Buffer != nil {
-				content = tab.Editor.Buffer.String()
+				content = docstore.BufferText(tab.Editor.Buffer)
 			}
 			if st.Path == "" {
 				if strings.TrimSpace(content) == "" {
@@ -1647,12 +1668,17 @@ func (w *WindowController) SnapshotDirtyDrafts() []docstore.DraftSnapshot {
 				continue
 			}
 			if st.Edited {
+				var base *string
+				if mgr, ok := tab.Host.(*docstore.Manager); ok {
+					base = mgr.DraftBase()
+				}
 				out = append(out, docstore.DraftSnapshot{
-					ID:       fmt.Sprintf("file-%d", tab.ID),
-					OrigPath: st.Path,
-					Name:     st.Name,
-					Content:  content,
-					SavedAt:  now,
+					ID:          fmt.Sprintf("file-%d", tab.ID),
+					OrigPath:    st.Path,
+					BaseContent: base,
+					Name:        st.Name,
+					Content:     content,
+					SavedAt:     now,
 				})
 			}
 		}
@@ -2160,11 +2186,12 @@ func (w *WindowController) applyDraftSnapshots(backupDir string, drafts []docsto
 			}
 			if openErr == nil && w.Panes[0] != nil {
 				if tab := w.Panes[0].activeTab(); tab != nil && !tab.IsPDF && tab.Host != nil && tab.Editor != nil && tab.Editor.Buffer != nil && sameFilePathClean(tab.Host.State().Path, d.OrigPath) {
-					tab.Editor.Buffer.EditRemote(editor.Edit{Start: 0, End: tab.Editor.Buffer.Len(), Text: d.Content})
-					tab.Host.Set(d.Content)
-					tab.lastObservedEditVer = tab.Editor.Buffer.Version()
-					w.cachedValid = false
-					w.syncActivePointers()
+					if mgr, ok := tab.Host.(*docstore.Manager); ok {
+						mgr.RestoreDraft(d)
+					} else {
+						tab.Host.Set(d.Content)
+					}
+					w.reloadTabsForHost(tab.Host)
 					restored++
 				}
 			}
@@ -2220,110 +2247,6 @@ func (w *WindowController) applyDraftSnapshots(backupDir string, drafts []docsto
 	return restored
 }
 
-// CheckExternalChanges 轮询全部打开的文档标签页是否被外部程序修改，
-// 干净时静默重载，脏状态时触发冲突提示。
-// 注意：本方法会遍历 Panes/Tabs，只能在 UI 线程调用；后台定时轮询请使用 PollExternalChangesAsync。
-func (w *WindowController) CheckExternalChanges() (anyReloaded bool, anyConflict bool) {
-	reloaded, conflict := checkDocManagers(w.snapshotDocManagers())
-	w.applyExternalChangeResult(reloaded, conflict)
-	return len(reloaded) > 0, conflict
-}
-
-// PollExternalChangesAsync 可在任意协程调用：先回到 UI 线程快照文档管理器列表（不在后台读写 Panes/Tabs 切片），
-// 再在后台协程中做 os.Stat / 读盘比对（docstore.Manager 自身带锁），最后回到 UI 线程刷新受影响的标签页。
-func (w *WindowController) PollExternalChangesAsync() {
-	if !w.extPollBusy.CompareAndSwap(false, true) {
-		return // 上一轮尚未完成（磁盘缓慢 / 网络盘），跳过本轮
-	}
-	w.runOnUI(func() {
-		mgrs := w.snapshotDocManagers()
-		if len(mgrs) == 0 {
-			w.extPollBusy.Store(false)
-			return
-		}
-		go func() {
-			defer w.extPollBusy.Store(false)
-			reloaded, conflict := checkDocManagers(mgrs)
-			w.applyExternalChangeResult(reloaded, conflict)
-		}()
-	})
-}
-
-// snapshotDocManagers 收集当前全部打开标签页绑定的去重文档管理器（仅限 UI 线程调用）。
-func (w *WindowController) snapshotDocManagers() []*docstore.Manager {
-	seen := make(map[*docstore.Manager]bool)
-	var out []*docstore.Manager
-	for _, pane := range w.Panes {
-		if pane == nil {
-			continue
-		}
-		for _, tab := range pane.Tabs {
-			if tab == nil || tab.Host == nil {
-				continue
-			}
-			mgr, ok := tab.Host.(*docstore.Manager)
-			if !ok || seen[mgr] {
-				continue
-			}
-			seen[mgr] = true
-			out = append(out, mgr)
-		}
-	}
-	return out
-}
-
-// checkDocManagers 只访问 docstore.Manager（内部加锁），可在任意协程执行。
-func checkDocManagers(mgrs []*docstore.Manager) (reloaded []*docstore.Manager, anyConflict bool) {
-	for _, mgr := range mgrs {
-		r, c := mgr.CheckExternalChange()
-		if r {
-			reloaded = append(reloaded, mgr)
-		}
-		if c {
-			anyConflict = true
-		}
-	}
-	return reloaded, anyConflict
-}
-
-func (w *WindowController) applyExternalChangeResult(reloaded []*docstore.Manager, anyConflict bool) {
-	if len(reloaded) > 0 {
-		w.runOnUI(func() {
-			for _, mgr := range reloaded {
-				w.reloadTabsForHost(mgr)
-			}
-		})
-	} else if anyConflict {
-		w.runOnUI(func() {})
-	}
-}
-
-func (w *WindowController) reloadTabsForHost(host DocumentHost) {
-	if host == nil {
-		return
-	}
-	next := host.Content()
-	updatedBufs := make(map[*editor.Buffer]bool)
-	for _, pane := range w.Panes {
-		if pane == nil {
-			continue
-		}
-		for _, tab := range pane.Tabs {
-			if tab == nil || tab.Host != host || tab.Editor == nil || tab.Editor.Buffer == nil {
-				continue
-			}
-			if !updatedBufs[tab.Editor.Buffer] {
-				tab.Editor.Buffer.EditRemote(editor.Edit{Start: 0, End: tab.Editor.Buffer.Len(), Text: next})
-				updatedBufs[tab.Editor.Buffer] = true
-			}
-			tab.lastObservedEditVer = tab.Editor.Buffer.Version()
-			tab.lastDecVer = 0
-		}
-	}
-	w.cachedValid = false
-	w.syncActivePointers()
-}
-
 // resetPrimaryTabsForFolder 切换工作区文件夹时，将主窗格标签重置为新文件夹的首个文档。
 func (w *WindowController) resetPrimaryTabsForFolder() {
 	if w.SplitMode != SplitNone {
@@ -2334,7 +2257,9 @@ func (w *WindowController) resetPrimaryTabsForFolder() {
 		return
 	}
 	for _, t := range pane.Tabs {
-		w.autoSaveTabIfNeeded(t)
+		if !w.autoSaveTabIfNeeded(t) {
+			return
+		}
 	}
 	keep := pane.activeTab()
 	w.observeTabReadingPosition(keep)
@@ -2348,7 +2273,14 @@ func (w *WindowController) resetPrimaryTabsForFolder() {
 				w.syncTabBufferToHost(t)
 			}
 		}
-		w.autoSaveTabIfNeeded(t)
+		if !w.autoSaveTabIfNeeded(t) {
+			return
+		}
+	}
+	for _, t := range pane.Tabs {
+		if t == nil || t == keep {
+			continue
+		}
 		w.closeTabPDFIfUnused(t)
 		if !t.IsPDF && t.LiveUI != nil {
 			t.LiveUI.Reset()
@@ -4414,7 +4346,7 @@ func (w *WindowController) checkTabBufferEdited(tab *EditorTab) {
 
 func (w *WindowController) syncTabBufferToHost(tab *EditorTab) {
 	if tab != nil && tab.Host != nil && tab.Editor != nil && tab.Editor.Buffer != nil {
-		tab.Host.Set(tab.Editor.Buffer.String())
+		tab.Host.Set(docstore.BufferText(tab.Editor.Buffer))
 	}
 }
 

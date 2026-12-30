@@ -17,9 +17,14 @@ import (
 // ErrNoPath 表示当前草稿尚未绑定磁盘路径，需通过另存为指定位置。
 var ErrNoPath = errors.New("文档尚未指定保存路径")
 
+// ErrExternalChange 防止普通保存或自动保存覆盖尚未合并的磁盘内容。
+var ErrExternalChange = errors.New("磁盘内容已改变，请等待同步或处理冲突后再保存")
+
 // Manager 管理当前窗口的活动文档内容、路径、保存状态与外部修改冲突。
 type Manager struct {
 	mu           sync.RWMutex
+	saveMu       sync.Mutex
+	revision     uint64
 	content      string
 	savedContent string
 	path         string
@@ -70,6 +75,9 @@ func (m *Manager) Content() string {
 // Set 更新内存中的文档内容并维护 Edited 脏标记。
 func (m *Manager) Set(content string) {
 	m.mu.Lock()
+	if content != m.content {
+		m.revision++
+	}
 	m.content = content
 	m.edited = content != m.savedContent
 	m.mu.Unlock()
@@ -125,6 +133,7 @@ func (m *Manager) OpenFile(path string) (string, error) {
 	text := string(data)
 
 	m.mu.Lock()
+	m.revision++
 	m.path = abs
 	m.name = filepath.Base(abs)
 	m.content = text
@@ -146,6 +155,7 @@ func (m *Manager) NewUntitled(initialContent, name string) {
 		name = "Untitled"
 	}
 	m.mu.Lock()
+	m.revision++
 	m.path = ""
 	m.name = name
 	m.content = initialContent
@@ -173,11 +183,25 @@ func (m *Manager) Save() error {
 
 // SaveAnyway 忽略外部修改冲突，强制覆盖保存当前内容。
 func (m *Manager) SaveAnyway() error {
-	return m.Save()
+	return m.saveAs(m.Path(), true)
 }
 
 // SaveAs 将当前文档原子写入目标路径并绑定为当前活动文件。
 func (m *Manager) SaveAs(path string) error {
+	return m.saveAs(path, false)
+}
+
+func (m *Manager) saveAs(path string, force bool) error {
+	m.saveMu.Lock()
+	err := m.write(path, force)
+	m.saveMu.Unlock()
+	if err == nil {
+		m.notify()
+	}
+	return err
+}
+
+func (m *Manager) write(path string, force bool) error {
 	if path == "" {
 		return ErrNoPath
 	}
@@ -187,8 +211,24 @@ func (m *Manager) SaveAs(path string) error {
 	}
 
 	m.mu.RLock()
-	content := m.content
+	content, saved := m.content, m.savedContent
+	checkDisk := !force && abs == m.path
+	conflict := m.conflict
 	m.mu.RUnlock()
+
+	// 文件监听的通知可能还在防抖期，不能覆盖抢先写入的版本。
+	if checkDisk {
+		if conflict {
+			return ErrExternalChange
+		}
+		disk, err := os.ReadFile(abs)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err == nil && string(disk) != saved && string(disk) != content {
+			return ErrExternalChange
+		}
+	}
 
 	if err := writeFileAtomic(abs, []byte(content)); err != nil {
 		return err
@@ -196,6 +236,7 @@ func (m *Manager) SaveAs(path string) error {
 	info, _ := os.Stat(abs)
 
 	m.mu.Lock()
+	m.revision++
 	m.path = abs
 	m.name = filepath.Base(abs)
 	m.savedContent = content
@@ -208,7 +249,6 @@ func (m *Manager) SaveAs(path string) error {
 	}
 	m.mu.Unlock()
 
-	m.notify()
 	return nil
 }
 
@@ -224,62 +264,9 @@ func (m *Manager) Revert() error {
 	return err
 }
 
-// CheckExternalChange 检查磁盘文件是否被外部程序修改。
-//   - 若当前无未保存修改，自动静默重载并返回 reloaded=true；
-//   - 若当前存在未保存修改，标记 Conflict=true 并返回 conflict=true。
+// CheckExternalChange 同步检查并应用磁盘更新。实际窗口在后台准备，在 UI 线程确认并应用。
 func (m *Manager) CheckExternalChange() (reloaded bool, conflict bool) {
-	m.mu.RLock()
-	path := m.path
-	prevMod := m.modTime
-	prevSize := m.size
-	edited := m.edited
-	alreadyConflict := m.conflict
-	m.mu.RUnlock()
-
-	if path == "" {
-		return false, false
-	}
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
-		return false, false
-	}
-	if info.ModTime().Equal(prevMod) && info.Size() == prevSize {
-		return false, false
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false, false
-	}
-	diskText := string(data)
-
-	m.mu.Lock()
-	if diskText == m.content {
-		m.savedContent = diskText
-		m.modTime = info.ModTime()
-		m.size = info.Size()
-		m.edited = false
-		m.conflict = false
-		m.mu.Unlock()
-		return false, false
-	}
-	if !edited {
-		m.content = diskText
-		m.savedContent = diskText
-		m.modTime = info.ModTime()
-		m.size = info.Size()
-		m.edited = false
-		m.conflict = false
-		m.mu.Unlock()
-		m.notify()
-		return true, false
-	}
-	m.conflict = true
-	m.mu.Unlock()
-	if !alreadyConflict {
-		m.notify()
-	}
-	return false, true
+	return m.ApplyExternalChange(m.ReadExternalChange(false))
 }
 
 func writeFileAtomic(path string, data []byte) error {
