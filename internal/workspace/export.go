@@ -19,17 +19,17 @@ import (
 // ExportOptions 配置自包含单文件 HTML / PDF 导出的主题、图片内嵌、目录与图表渲染能力。
 type ExportOptions struct {
 	Title         string
-	BaseDir       string                   // 文档所在目录，用于解析相对路径本地图片
-	EmbedImages   bool                     // 将本地图片编码为 Base64 data URI 内嵌到单文件 HTML
-	IncludeTOC    bool                     // 自动生成带标题锚点 id 的侧边悬浮目录（打印时自动隐藏）
-	DarkTheme     bool                     // 跟随当前亮/暗主题配色
-	BgColor       string                   // 页面背景色（CSS hex，留空按亮/暗默认）
-	SurfaceColor  string                   // 卡片/代码块底色
-	TextColor     string                   // 正文主色
-	MutedColor    string                   // 次级文字色
-	BorderColor   string                   // 边框/分隔线色
-	AccentColor   string                   // 强调色（链接/TOC 激活态）
-	RenderMermaid func(src string) string  // 将 ```mermaid 源码渲染为内联 SVG 字符串的回调
+	BaseDir       string                  // 文档所在目录，用于解析相对路径本地图片
+	EmbedImages   bool                    // 将本地图片编码为 Base64 data URI 内嵌到单文件 HTML
+	IncludeTOC    bool                    // 自动生成带标题锚点 id 的侧边悬浮目录（打印时自动隐藏）
+	DarkTheme     bool                    // 跟随当前亮/暗主题配色
+	BgColor       string                  // 页面背景色（CSS hex，留空按亮/暗默认）
+	SurfaceColor  string                  // 卡片/代码块底色
+	TextColor     string                  // 正文主色
+	MutedColor    string                  // 次级文字色
+	BorderColor   string                  // 边框/分隔线色
+	AccentColor   string                  // 强调色（链接/TOC 激活态）
+	RenderMermaid func(src string) string // 将 ```mermaid 源码渲染为内联 SVG 字符串的回调
 }
 
 var (
@@ -124,23 +124,28 @@ func ExportHTMLWithOptions(markdownSrc string, opts ExportOptions) string {
   body {
     margin: 0;
     padding: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     font-size: 16px;
-    line-height: 1.75;
+    line-height: 1.7;
+    font-kerning: normal;
+    text-autospace: normal;
+    -webkit-font-smoothing: antialiased;
     color: var(--text);
     background: var(--bg);
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
   .doc-shell {
-    max-width: 860px;
+    max-width: 740px;
+    max-width: min(44ic, 740px);
     margin: 0 auto;
     padding: 40px 28px 72px;
   }
   .doc-shell.has-toc {
-    max-width: 1120px;
+    max-width: 1060px;
     display: grid;
-    grid-template-columns: 230px minmax(0, 820px);
+    grid-template-columns: 230px minmax(0, 740px);
+    grid-template-columns: 230px minmax(0, min(44ic, 740px));
     gap: 36px;
     align-items: start;
   }
@@ -155,6 +160,7 @@ func ExportHTMLWithOptions(markdownSrc string, opts ExportOptions) string {
     border: 1px solid var(--border);
     font-size: 13px;
     line-height: 1.5;
+    font-variant-numeric: tabular-nums;
   }
   .toc-title {
     font-weight: 700;
@@ -189,6 +195,7 @@ func ExportHTMLWithOptions(markdownSrc string, opts ExportOptions) string {
     background: var(--surface);
     border: 1px solid var(--border);
     font-size: 13px;
+    font-variant-numeric: tabular-nums;
   }
   .fm-item { display: inline-flex; align-items: center; gap: 6px; }
   .fm-key { color: var(--muted); font-weight: 600; }
@@ -201,16 +208,29 @@ func ExportHTMLWithOptions(markdownSrc string, opts ExportOptions) string {
     color: var(--accent);
     font-size: 12px;
   }
-  h1, h2, h3, h4, h5, h6 { font-weight: 600; line-height: 1.35; margin-top: 1.6em; scroll-margin-top: 20px; }
-  h1 { font-size: 2em; border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
-  h2 { font-size: 1.5em; border-bottom: 1px solid var(--border); padding-bottom: 0.25em; }
+  p { margin: 0 0 0.85em; text-wrap: pretty; }
+  ul, ol { margin: 0 0 0.9em; padding-left: 1.6em; }
+  li { margin: 0.25em 0; text-wrap: pretty; }
+  h1, h2, h3, h4, h5, h6 {
+    font-weight: 600;
+    color: var(--text);
+    text-wrap: balance;
+    margin-bottom: 0.4em;
+    scroll-margin-top: 20px;
+  }
+  .doc-article > h1:first-child, .doc-article > h2:first-child { margin-top: 0; }
+  h1 { font-size: 1.75em; font-weight: 700; line-height: 1.25; letter-spacing: -0.025em; margin-top: 1.6em; }
+  h2 { font-size: 1.38em; font-weight: 700; line-height: 1.30; letter-spacing: -0.018em; margin-top: 1.8em; }
+  h3 { font-size: 1.18em; font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; margin-top: 1.5em; }
+  h4 { font-size: 1.06em; font-weight: 600; line-height: 1.40; margin-top: 1.35em; }
+  h5, h6 { font-size: 1em; font-weight: 600; line-height: 1.45; margin-top: 1.2em; color: var(--muted); }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
   code {
     background: var(--surface);
     padding: 0.15em 0.42em;
     border-radius: 4px;
-    font-size: 0.9em;
+    font-size: 0.875em;
     font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
   }
   pre {
@@ -218,15 +238,18 @@ func ExportHTMLWithOptions(markdownSrc string, opts ExportOptions) string {
     border: 1px solid var(--border);
     padding: 14px 16px;
     border-radius: 8px;
+    font-size: 0.875em;
+    line-height: 1.58;
     overflow-x: auto;
   }
-  pre code { background: transparent; padding: 0; border: none; }
+  pre code { background: transparent; padding: 0; border: none; font-size: 1em; }
   blockquote {
     margin: 1em 0;
     padding: 0.25em 1em;
     border-left: 4px solid var(--border);
     color: var(--muted);
   }
+  blockquote p:last-child, .md-alert p:last-child { margin-bottom: 0; }
   .md-alert {
     margin: 1.1em 0;
     padding: 12px 16px;
@@ -246,7 +269,7 @@ func ExportHTMLWithOptions(markdownSrc string, opts ExportOptions) string {
   .md-alert-warning .md-alert-title { color: #D97706; }
   .md-alert-caution { border-left-color: #DC2626; background: rgba(220, 38, 38, 0.08); }
   .md-alert-caution .md-alert-title { color: #DC2626; }
-  table { border-collapse: collapse; width: 100%%; margin: 1.1em 0; }
+  table { border-collapse: collapse; width: 100%%; margin: 1.1em 0; font-variant-numeric: tabular-nums; }
   th, td { border: 1px solid var(--border); padding: 7px 12px; text-align: left; }
   th { background: var(--surface); font-weight: 600; }
   img { max-width: 100%%; border-radius: 6px; }
