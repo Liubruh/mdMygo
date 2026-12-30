@@ -287,7 +287,10 @@ type WindowController struct {
 	closed bool
 
 	// extPollBusy 防止外部文件变更轮询在磁盘缓慢时重叠执行。
-	extPollBusy atomic.Bool
+	extPollBusy  atomic.Bool
+	watchedDoc   *docstore.Manager
+	watchedPath  string
+	stopDocWatch context.CancelFunc
 
 	// Hot Exit / 未保存草稿崩溃恢复备份目录与状态（单测可重定向至 t.TempDir()）。
 	BackupDir          string
@@ -475,6 +478,7 @@ func (w *WindowController) AttachWindow(win *mygo.Window) {
 
 // DetachWindow 在原生窗口关闭时解除绑定，防止后台回调操作已销毁窗口。
 func (w *WindowController) DetachWindow() {
+	w.watchDocument(nil)
 	themes.SetIconImageLoadedCallback(nil)
 	w.winMu.Lock()
 	w.closed = true
@@ -846,10 +850,10 @@ func (w *WindowController) NewDocumentInPlace() {
 	}
 	curTab := pane.activeTab()
 	prevSnap := w.captureTabPosition(curTab)
-	w.autoSaveTabIfNeeded(curTab)
+	canReplace := w.autoSaveTabIfNeeded(curTab)
 
 	cfg := w.currentConfig()
-	if curTab != nil && curTab.Host != nil && curTab.Host.State().Path != "" && cfg.SameFolderOpenMode != config.OpenModeReplace {
+	if !canReplace || (curTab != nil && curTab.Host != nil && curTab.Host.State().Path != "" && cfg.SameFolderOpenMode != config.OpenModeReplace) {
 		mgr := docstore.New("", "Untitled.md")
 		w.bindDocManagerRefresh(mgr)
 		newTab := w.newEditorTab(mgr, nil, "document.md")
@@ -962,6 +966,10 @@ func (w *WindowController) View(c *ui.Context) {
 	// 先检测上一帧键盘输入导致的 Buffer 变化（让 ``` / $$ + 回车在当前帧零闪烁立刻变块！）
 	w.checkVisibleBuffersEdited()
 	w.syncActivePointers()
+	if w.Win != nil {
+		mgr, _ := w.Host.(*docstore.Manager)
+		w.watchDocument(mgr)
+	}
 	w.refreshDerivedData(cfg)
 
 	tb := c.TitleBar()
@@ -1830,28 +1838,36 @@ func (w *WindowController) refreshDerivedData(cfg config.Config) {
 }
 
 func (w *WindowController) renderConflictBanner(c *ui.Context) {
-	if w.Host == nil || !w.Host.State().Conflict {
+	host := w.Host
+	if host == nil || !host.State().Conflict {
 		return
 	}
 	t := c.Theme()
 	ui.Row(c.Key("conflict-bar")).FillWidth().Padding(8, 16).Gap(8).AlignItems(ui.Center).
 		Background(t.Warning.Alpha(0.15)).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).
 		Clip().Transition(uianim.Collapse()).Children(func() {
-		ui.Text(c, i18n.T("检测到磁盘文件已被外部程序修改，你可以恢复磁盘版本或强制覆盖保存。", "File changed on disk by another program. Revert to disk version or overwrite.")).FontSize(t.FontSize).Grow(1)
+		ui.Text(c, i18n.T("本地和磁盘改动有重叠，已暂停自动保存。另存为可保留两个版本。", "Edits overlap. Auto-save is paused. Use Save As to keep both versions.")).FontSize(t.FontSize).Grow(1)
+		if ui.Button(c.Key("btn-conflict-save-as"), i18n.T("另存为…", "Save As…")).Padding(4, 12).Radius(8).Clicked() {
+			w.SaveAsDialog()
+		}
 		if ui.Button(c.Key("btn-revert"), i18n.T("恢复磁盘版本", "Revert to Disk")).Padding(4, 12).Radius(8).Clicked() {
 			go func() {
-				if err := w.Host.Revert(); err == nil {
+				if err := host.Revert(); err == nil {
 					w.runOnUI(func() {
-						w.ReloadFromHost()
+						w.reloadTabsForHost(host)
 						w.notify(i18n.T("已恢复磁盘版本", "Reverted to Disk"), "", "success")
 					})
+				} else {
+					w.runOnUI(func() { w.notify(i18n.T("恢复失败", "Reload Failed"), err.Error(), "error") })
 				}
 			}()
 		}
 		if ui.PrimaryButton(c.Key("btn-save-anyway"), i18n.T("覆盖保存", "Overwrite")).Padding(4, 12).Radius(8).Clicked() {
 			go func() {
-				if err := w.Host.SaveAnyway(); err == nil {
+				if err := host.SaveAnyway(); err == nil {
 					w.runOnUI(func() { w.notify(i18n.T("已覆盖保存", "Overwritten"), "", "success") })
+				} else {
+					w.runOnUI(func() { w.notify(i18n.T("保存失败", "Save Failed"), err.Error(), "error") })
 				}
 			}()
 		}
@@ -3875,33 +3891,33 @@ func (w *WindowController) JumpToLine(line int) {
 }
 
 func (w *WindowController) SaveCurrentOrSaveAs() {
-	if w.Host == nil {
+	host := w.Host
+	if host == nil {
 		return
 	}
-	if w.Host.State().Path == "" {
+	if host.State().Path == "" {
 		w.SaveAsDialog()
 		return
 	}
 	go func() {
-		err := w.Guard.RunWithError("docstore", func() error {
-			return w.Host.Save()
-		})
+		err := w.saveDocument(host.Save)
 		w.runOnUI(func() {
 			if err != nil {
 				w.notify(i18n.T("保存失败", "Save Failed"), err.Error(), "error")
 			} else {
-				w.notify(i18n.T("已保存", "Saved"), filepath.Base(w.Host.State().Path), "success")
+				w.notify(i18n.T("已保存", "Saved"), filepath.Base(host.State().Path), "success")
 			}
 		})
 	}()
 }
 
 func (w *WindowController) SaveAsDialog() {
-	if w.Host == nil {
+	host := w.Host
+	if host == nil {
 		return
 	}
 	defaultName := "Untitled.md"
-	if st := w.Host.State(); st.Name != "" {
+	if st := host.State(); st.Name != "" {
 		defaultName = st.Name
 		if filepath.Ext(defaultName) == "" {
 			defaultName += ".md"
@@ -3920,8 +3936,8 @@ func (w *WindowController) SaveAsDialog() {
 		if err != nil || dest == "" {
 			return
 		}
-		saveErr := w.Guard.RunWithError("docstore", func() error {
-			return w.Host.SaveAs(dest)
+		saveErr := w.saveDocument(func() error {
+			return host.SaveAs(dest)
 		})
 		w.runOnUI(func() {
 			if saveErr != nil {
@@ -4795,7 +4811,7 @@ func (w *WindowController) syncBufferToHost() {
 		return
 	}
 	if w.Host != nil && w.Editor != nil && w.Editor.Buffer != nil {
-		w.Host.Set(w.Editor.Buffer.String())
+		w.Host.Set(docstore.BufferText(w.Editor.Buffer))
 	}
 }
 

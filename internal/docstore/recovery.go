@@ -13,11 +13,12 @@ import (
 
 // DraftSnapshot 表示一份用于 Hot Exit / 崩溃恢复的未命名或未保存文档快照。
 type DraftSnapshot struct {
-	ID       string    `json:"id"`
-	OrigPath string    `json:"origPath,omitempty"` // 原始磁盘路径（未命名文档为空）
-	Name     string    `json:"name"`
-	Content  string    `json:"content"`
-	SavedAt  time.Time `json:"savedAt"`
+	ID          string    `json:"id"`
+	OrigPath    string    `json:"origPath,omitempty"` // 原始磁盘路径（未命名文档为空）
+	Name        string    `json:"name"`
+	Content     string    `json:"content"`
+	BaseContent *string   `json:"baseContent,omitempty"` // 已绑定文件的草稿基线，兼容没有此字段的旧快照
+	SavedAt     time.Time `json:"savedAt"`
 }
 
 type draftManifest struct {
@@ -48,6 +49,10 @@ func DraftsSignature(drafts []DraftSnapshot) string {
 		_, _ = h.Write([]byte(d.Name))
 		_, _ = h.Write([]byte{0})
 		_, _ = h.Write([]byte(d.Content))
+		if d.BaseContent != nil {
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(*d.BaseContent))
+		}
 		_, _ = h.Write([]byte{1})
 	}
 	return hex.EncodeToString(h.Sum(nil))

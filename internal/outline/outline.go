@@ -35,6 +35,13 @@ func Extract(src string) []Heading {
 	}
 	doc := parser.Parse(src)
 	var out []Heading
+	// 行号会随外部插入的段落改变。用级别、标题和同名序号保持原来的折叠状态。
+	seen := make(map[string]int)
+	headingID := func(level int, title string) string {
+		key := fmt.Sprintf("h%d:%s", level, title)
+		seen[key]++
+		return fmt.Sprintf("%d:%s", seen[key], key)
+	}
 	for i := 1; i < doc.Len(); i++ {
 		b := doc.Block(i)
 		switch b.Kind {
@@ -45,7 +52,7 @@ func Extract(src string) []Heading {
 			}
 			line := lineAtOffset(src, b.Start)
 			out = append(out, Heading{
-				ID:     fmt.Sprintf("h-%d-%d", line, i),
+				ID:     headingID(b.Level, title),
 				Level:  b.Level,
 				Title:  title,
 				Line:   line,
@@ -66,7 +73,7 @@ func Extract(src string) []Heading {
 						absOff := b.Start + relOff
 						line := lineAtOffset(src, absOff)
 						out = append(out, Heading{
-							ID:     fmt.Sprintf("h-%d-%d", line, absOff),
+							ID:     headingID(lvl, title),
 							Level:  lvl,
 							Title:  title,
 							Line:   line,
