@@ -1727,6 +1727,17 @@ func (w *WindowController) insertBlockSnippet(snippet string, selectInsideOffset
 	w.insertBlockSnippetCore(w.activeTab(), snippet, selectInsideOffset, false)
 }
 
+// YAML 的闭合分隔线可能被 Markdown 解析器当作 Setext 标题下划线。
+// 与正文共用属性区识别规则，并保留原始行号和字节偏移。
+func bodyHeadings(buf *editor.Buffer, headings []outline.Heading) []outline.Heading {
+	if _, end, ok := livepreview.ParseFrontmatter(buf); ok {
+		for len(headings) > 0 && headings[0].Line <= end {
+			headings = headings[1:]
+		}
+	}
+	return headings
+}
+
 func (w *WindowController) refreshDerivedData(cfg config.Config) {
 	if w.Editor == nil || w.Editor.Buffer == nil {
 		return
@@ -1786,7 +1797,7 @@ func (w *WindowController) refreshDerivedData(cfg config.Config) {
 				}
 				if w.Editor != nil && w.Editor.Buffer == targetBuf && targetBuf.Version() == targetVer {
 					if hasHeadings {
-						w.cachedHeadings = headings
+						w.cachedHeadings = bodyHeadings(targetBuf, headings)
 					}
 					if hasStats {
 						w.cachedStats = st
@@ -1805,7 +1816,7 @@ func (w *WindowController) refreshDerivedData(cfg config.Config) {
 		headings, _ := safeguard.RunWithFallback(w.Guard, "outline", w.cachedHeadings, func() []outline.Heading {
 			return outline.Extract(src)
 		})
-		w.cachedHeadings = headings
+		w.cachedHeadings = bodyHeadings(buf, headings)
 	}
 	if cfg.EnableStats && w.Guard.IsHealthy("stats") {
 		st, _ := safeguard.RunWithFallback(w.Guard, "stats", w.cachedStats, func() stats.DocumentStats {
@@ -1891,9 +1902,12 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 			}
 			w.Settings.Toggle()
 		},
-		ActiveTab:             cfg.SidebarTab,
-		Headings:              w.cachedHeadings,
-		CurrentLine:           w.Editor.CursorPos().Line,
+		ActiveTab:         cfg.SidebarTab,
+		Headings:          w.cachedHeadings,
+		ShowOutlineLevels: cfg.ShowOutlineLevels,
+		OnShowOutlineLevels: func(show bool) {
+			w.updateConfig(func(x *config.Config) { x.ShowOutlineLevels = show })
+		},
 		TotalLines:            totalLines,
 		ActivePath:            activePath,
 		OutlineOn:             cfg.EnableOutline,
@@ -1972,6 +1986,10 @@ func (w *WindowController) renderSidebar(c *ui.Context, cfg config.Config, topIn
 		OnOpenDefault: w.openWithDefaultApp,
 	}
 
+	if tab := w.activeTab(); tab != nil && !tab.IsPDF && tab.Editor != nil && tab.Editor.Buffer != nil {
+		props.Outline = &tab.outlineState
+		props.CurrentLine = tab.outlineLine()
+	}
 	if tab := w.activeTab(); tab != nil && tab.IsPDF && tab.PDF != nil {
 		ts := tab.PDF
 		props.IsPDF = true
@@ -3838,6 +3856,7 @@ func (w *WindowController) PasteClipboardImage() {
 func (w *WindowController) JumpToLine(line int) {
 	if tab := w.activeTab(); tab != nil {
 		tab.restoreScrollFrames = 0
+		tab.outlinePos.cursor = -1
 	}
 	if line < 0 {
 		line = 0

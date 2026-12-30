@@ -1039,6 +1039,13 @@ func (s *State) renderEditor(c *ui.Context, p Props, l i18n.Lang, fs float32) {
 		}
 	})
 
+	levels := cfg.ShowOutlineLevels
+	settingRow(c, l.T("显示大纲层级标识", "Show Outline Level Labels"), l.T("在侧边栏的标题前显示 H1–H6", "Show H1–H6 before headings in the sidebar"), fs, func() {
+		if ui.Switch(c.Key("sv-sw-outline-levels"), &levels).Changed() {
+			updateCfg(p, func(x *config.Config) { x.ShowOutlineLevels = levels })
+		}
+	})
+
 	st := cfg.EnableStats
 	settingRow(c, l.T("文末字数与阅读时长统计", "Document-End Word Count"), l.T("在文档末尾安静显示词数与阅读时间，点击查看详细指标与当前光标", "Show word count and reading time at document end; click for detailed metrics and cursor position"), fs, func() {
 		if ui.Switch(c.Key("sv-sw-stats"), &st).Changed() {

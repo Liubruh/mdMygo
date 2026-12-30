@@ -1,6 +1,6 @@
 // Package sidebar 实现突出清晰的左侧圆弧卡片边栏：
 //   - 高对比度分段胶囊页签（大纲 / 文件）带清晰矢量图标，一眼辨识当前视图
-//   - 大纲带左侧强调色定位条与清晰标题层级；文件树带目录工具条（打开文件夹/刷新）与 VS Code 彩色图标
+//   - 大纲随阅读位置高亮并支持逐级折叠；文件树带目录工具条（打开文件夹/刷新）与 VS Code 彩色图标
 //   - 右键菜单支持原地打开、默认程序打开、资源管理器定位与切换最近项目
 package sidebar
 
@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/Liubruh/mdMygo/internal/config"
-	"github.com/Liubruh/mdMygo/internal/fonts"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/Liubruh/mdMygo/internal/icons"
 	"github.com/Liubruh/mdMygo/internal/liquidglass"
@@ -128,9 +127,9 @@ type State struct {
 	LastError    string
 
 	// 大纲章节折叠与视口自动跟随状态
-	OutlineFilter       string
 	FileFilter          string
-	CollapsedHeadings   map[string]bool
+	outline             OutlineState
+	lastOutline         *OutlineState
 	lastActiveHeadingID string
 	pdfThumbsScroll     ui.ScrollState
 
@@ -162,10 +161,7 @@ type State struct {
 	menuRenderedThisFrame bool
 }
 
-type (
-	sbPillMatchKey     struct{}
-	outlineBarMatchKey struct{}
-)
+type sbPillMatchKey struct{}
 
 func sidebarTabOrder(tab config.SidebarTab) int {
 	switch tab {
@@ -181,7 +177,6 @@ func New() *State {
 	// 不启用 List.Selected 内置深色选中条，统一以 ActivePath 驱动单源高亮，彻底避免双重高亮与切换延迟。
 	return &State{
 		LoadingDirs:       make(map[string]bool),
-		CollapsedHeadings: make(map[string]bool),
 		ProjectTrees:      make(map[string]*workspace.TreeIndex),
 		ProjectAllTrees:   make(map[string]*workspace.TreeIndex),
 		ProjectReadmes:    make(map[string][]workspace.DocMeta),
@@ -496,6 +491,9 @@ type PDFThumbInfo struct {
 type Props struct {
 	ActiveTab                 config.SidebarTab
 	Headings                  []outline.Heading
+	Outline                   *OutlineState
+	ShowOutlineLevels         bool
+	OnShowOutlineLevels       func(bool)
 	CurrentLine               int
 	TotalLines                int
 	ActivePath                string
@@ -570,6 +568,9 @@ func (s *State) View(c *ui.Context, p Props) {
 	activeTab := p.ActiveTab
 	if activeTab != config.SidebarFiles {
 		activeTab = config.SidebarOutline
+	}
+	if activeTab != config.SidebarOutline || p.IsPDF || !p.OutlineOn || len(p.Headings) == 0 {
+		s.lastOutline = nil
 	}
 	if s.lastTab != "" && s.lastTab != activeTab {
 		if sidebarTabOrder(activeTab) >= sidebarTabOrder(s.lastTab) {
@@ -683,207 +684,6 @@ func (s *State) View(c *ui.Context, p Props) {
 	if s.openMenuID != "" && !s.menuRenderedThisFrame {
 		s.openMenuID = ""
 	}
-}
-
-func (s *State) renderOutline(c *ui.Context, p Props, fs float32) {
-	t := c.Theme()
-	ts := fonts.UITypeScale(fs)
-	if p.IsPDF {
-		s.renderPDFOutline(c, p, fs)
-		return
-	}
-	if !p.OutlineOn {
-		ui.Column(c).Fill().Center().Padding(20).Gap(8).Children(func() {
-			ui.Icon(c, icons.BenchoOutline).FontSize(24).TextColor(t.TextMuted.Alpha(0.45))
-			ui.Text(c, i18n.T("大纲已关闭", "Outline Disabled")).FontSize(ts.Caption).TextColor(t.TextMuted)
-		})
-		return
-	}
-	if len(p.Headings) == 0 {
-		ui.Column(c).Fill().Center().Padding(20).Gap(8).Children(func() {
-			ui.Icon(c, icons.BenchoOutline).FontSize(24).TextColor(t.TextMuted.Alpha(0.45))
-			ui.Text(c, i18n.T("暂无标题", "No Headings")).FontSize(ts.Caption).TextColor(t.TextMuted)
-		})
-		return
-	}
-
-	activeIdx := -1
-	for i, h := range p.Headings {
-		if h.Line <= p.CurrentLine {
-			activeIdx = i
-		}
-	}
-	activeID := ""
-	if activeIdx >= 0 && activeIdx < len(p.Headings) {
-		activeID = p.Headings[activeIdx].ID
-	}
-	needScrollActive := activeID != "" && activeID != s.lastActiveHeadingID
-	if activeID != "" {
-		s.lastActiveHeadingID = activeID
-	}
-
-	// 计算每个 H1/H2 是否拥有子标题（支持章节折叠与一键全折叠/全展开）
-	hasChildren := make([]bool, len(p.Headings))
-	anyFoldable := false
-	allFolded := true
-	for i, h := range p.Headings {
-		if h.Level <= 2 && i+1 < len(p.Headings) && p.Headings[i+1].Level > h.Level {
-			hasChildren[i] = true
-			anyFoldable = true
-			if s.CollapsedHeadings == nil || !s.CollapsedHeadings[h.ID] {
-				allFolded = false
-			}
-		}
-	}
-	if s.CollapsedHeadings == nil {
-		s.CollapsedHeadings = make(map[string]bool)
-	}
-
-	ui.Column(c).Fill().Children(func() {
-		ui.Scroll(c.Key("outline-scroll")).Grow(1).FillWidth().Padding(6, 12, 8, 8).Children(func() {
-			ui.Column(c).FillWidth().Gap(1.5).Children(func() {
-				collapsedLevel := 0
-				for i, h := range p.Headings {
-					if collapsedLevel > 0 {
-						if h.Level > collapsedLevel {
-							continue
-						}
-						collapsedLevel = 0
-					}
-					if hasChildren[i] && s.CollapsedHeadings[h.ID] {
-						collapsedLevel = h.Level
-					}
-
-					indent := float32((h.Level - 1) * 12)
-					isActive := i == activeIdx
-					row := ui.Row(c.Key("oh-"+h.ID)).FillWidth().Padding(5, 8, 5, 6+indent).Gap(5).Radius(7).AlignItems(ui.Center).
-						Transition(uianim.ColorFade())
-					if isActive {
-						row.Background(t.Accent.Alpha(0.13))
-					} else if row.Hovered() {
-						row.Background(t.Border.Alpha(0.28))
-					}
-
-					// 树形垂直缩进导引细线（Tree Guides）：为 H2+ 子标题绘制左侧层级竖线，长文多级目录一目了然
-					lvl := h.Level
-					if lvl > 1 {
-						guideCol := t.Border.Alpha(0.85)
-						row.DrawOver(func(painter *ui.Painter, r ui.Rect) {
-							for g := 1; g < lvl && g <= 4; g++ {
-								gx := r.X + 10 + float32((g-1)*12)
-								painter.Fill(ui.Rect{X: gx, Y: r.Y, W: 1, H: r.H}, guideCol, 0)
-							}
-						})
-					}
-
-					var toggleFoldClicked bool
-					row.Children(func() {
-						if isActive {
-							ui.Box(c.Key("oh-active-bar-" + h.ID)).Width(2.5).Height(13).Radius(1.5).Background(t.Accent).Shrink(0).
-								Transition(uianim.SlidingPill(outlineBarMatchKey{}))
-						}
-						// H1/H2 含子标题时显示可折叠小箭头
-						if hasChildren[i] {
-							folded := s.CollapsedHeadings[h.ID]
-							foldBtn := ui.Button(c.Key("oh-fold-"+h.ID), "").Label(i18n.T("折叠/展开章节", "Toggle section")).
-								Size(20, 20).Padding(0).Radius(5).Center().
-								Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-							if foldBtn.Hovered() {
-								foldBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
-							}
-							foldBtn.Children(func() {
-								if folded {
-									ui.Icon(c, icons.ChevronRight).FontSize(fs - 2)
-								} else {
-									ui.Icon(c, icons.ChevronDown).FontSize(fs - 2)
-								}
-							})
-							if foldBtn.Clicked() {
-								toggleFoldClicked = true
-							}
-						}
-						// 语义化 H1/H2/H3 微标签
-						ui.Text(c, fmt.Sprintf("H%d", h.Level)).FontSize(ts.Micro).FontFeatures("tnum").
-							TextColor(t.TextMuted.Alpha(0.75)).Shrink(0)
-
-						txt := ui.Text(c, h.Title).SingleLine().Grow(1)
-						switch h.Level {
-						case 1:
-							txt.FontSize(ts.Body).Bold().TextColor(t.Text)
-						case 2:
-							txt.FontSize(ts.Body).FontWeight(600).TextColor(t.Text.Alpha(0.92))
-						default:
-							txt.FontSize(ts.Caption).TextColor(t.Text.Alpha(0.88))
-						}
-						if isActive {
-							txt.Bold().TextColor(t.Accent)
-						}
-					})
-					if isActive && needScrollActive {
-						row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
-					}
-					if toggleFoldClicked {
-						s.CollapsedHeadings[h.ID] = !s.CollapsedHeadings[h.ID]
-						c.AnimationFrame()
-					} else if row.Clicked() && p.OnJumpHeading != nil {
-						p.OnJumpHeading(h.Line)
-					}
-				}
-			})
-		})
-
-		// 大纲底部阅读进度条与章节总数摘要
-		pct := 100
-		if p.TotalLines > 1 {
-			pct = int(float32(p.CurrentLine+1) / float32(p.TotalLines) * 100)
-			if pct < 5 {
-				pct = 5
-			} else if pct > 100 {
-				pct = 100
-			}
-		}
-		pctTip := i18n.Tf("阅读进度 %d%%", "Reading progress %d%%", pct)
-		headTip := i18n.Tf("共 %d 个标题", "%d headings", len(p.Headings))
-		ui.Row(c).FillWidth().Padding(6, 12).Gap(8).AlignItems(ui.Center).
-			BorderWidth(1, 0, 0, 0).BorderColor(t.Border.Alpha(0.75)).Children(func() {
-			ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(ts.Micro).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0).Tooltip(pctTip)
-			track := ui.Box(c).Grow(1).Height(4).Radius(999).Background(t.Border.Alpha(0.65)).Clip()
-			accentCol := t.Accent
-			pctRatio := float32(pct) / 100.0
-			track.DrawOver(func(painter *ui.Painter, r ui.Rect) {
-				painter.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * pctRatio, H: r.H}, accentCol, 2)
-			})
-			ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Tooltip(headTip).Children(func() {
-				ui.Icon(c, icons.BenchoHash).FontSize(ts.Micro).TextColor(t.TextMuted)
-				ui.Text(c, fmt.Sprintf("%d", len(p.Headings))).FontSize(ts.Micro).FontFeatures("tnum").TextColor(t.TextMuted)
-			})
-			if anyFoldable {
-				foldTip := i18n.T("一键折叠全部子章节", "Collapse all subsections")
-				foldIcon := icons.CollapseAll
-				if allFolded {
-					foldTip = i18n.T("一键展开全部子章节", "Expand all subsections")
-					foldIcon = icons.ExpandAll
-				}
-				foldAllBtn := ui.Button(c.Key("outline-fold-all"), "").Label(foldTip).Tooltip(foldTip).
-					Size(22, 22).Padding(0).Radius(5).Center().Cursor(ui.CursorPointer).
-					Border(0, ui.Transparent).Background(ui.Transparent).TextColor(t.TextMuted)
-				if foldAllBtn.Hovered() {
-					foldAllBtn.Background(t.Border.Alpha(0.35)).TextColor(t.Text)
-				}
-				foldAllBtn.Children(func() {
-					ui.Icon(c, foldIcon).FontSize(fs - 0.5)
-				})
-				if foldAllBtn.Clicked() {
-					for i, h := range p.Headings {
-						if hasChildren[i] {
-							s.CollapsedHeadings[h.ID] = !allFolded
-						}
-					}
-					c.AnimationFrame()
-				}
-			}
-		})
-	})
 }
 
 // renderInlineTreeRow 在文件树目标目录同层级原地渲染 VS Code 风格输入框（图标 + 强调色细框 + 回车确认 / Esc 或点击外部取消）。

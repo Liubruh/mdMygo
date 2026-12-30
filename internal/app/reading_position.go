@@ -15,6 +15,45 @@ type tabPositionSnapshot struct {
 	seq uint64
 }
 
+type outlinePosition struct {
+	cursor       int
+	scrollY      float64
+	followCursor bool
+}
+
+// 编辑、跳转时跟随光标，单独滚动时用视口上方的阅读位置。大纲和顶栏共用此行号。
+func (tab *EditorTab) outlineLine() int {
+	ed := tab.Editor
+	pos := &tab.outlinePos
+	y, height, cursor := ed.ScrollY(), ed.ViewportHeight(), ed.Cursor()
+	if cursor != pos.cursor {
+		pos.followCursor = true
+	} else if y != pos.scrollY {
+		pos.followCursor = false
+	}
+	pos.cursor, pos.scrollY = cursor, y
+	n := ed.Buffer.LineCount()
+	// 文档全部可见时没有滚动阅读位置，布局收敛产生的位移也不应改变当前章节。
+	if height <= 0 || ed.LineTop(n) <= height {
+		return ed.CursorPos().Line
+	}
+	if pos.followCursor {
+		line := ed.CursorPos().Line
+		if ed.LineTop(line) < y+height && ed.LineTop(line+1) > y {
+			return line
+		}
+	}
+	if y <= 0 {
+		return 0
+	}
+	if y+height >= ed.LineTop(n)-1 {
+		return n - 1
+	}
+	// 避开悬浮顶栏，使用实际行高以兼容软换行、图片和代码块。
+	target := y + min(128, height*0.2)
+	return min(n-1, sort.Search(n, func(i int) bool { return ed.LineTop(i+1) > target }))
+}
+
 func sameReadingPos(a, b docstore.SessionTab) bool {
 	if a.HasPDFPos || b.HasPDFPos {
 		return a.HasPDFPos == b.HasPDFPos &&
