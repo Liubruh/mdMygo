@@ -875,7 +875,7 @@ func (w *WindowController) handleMarkdownListEnter(tab *EditorTab) bool {
 	b := tab.Editor.Buffer
 	off := sels[0].Head
 	pos := b.Pos(off)
-	if protectedListLine(b, pos.Line) {
+	if protectedListLine(b, pos.Line, w.currentConfig().TabWidth) {
 		return false
 	}
 	lineRaw := strings.TrimRight(b.Line(pos.Line), "\r")

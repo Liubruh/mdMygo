@@ -1189,7 +1189,7 @@ func detectActiveSlashQuery(tab *EditorTab) (slashTrigger, bool) {
 	head := sels[0].Head
 	pos := b.Pos(head)
 	// 代码块围栏（``` / ```` / ~~~）与块级公式（$$）内部绝不弹出 "/" / "\" 组件菜单
-	if isInsideUnclosedFenceBefore(b, pos.Line) || isInsideUnclosedMathBefore(b, pos.Line) {
+	if isInsideUnclosedFenceBefore(b, pos.Line, tab.Editor.TabSize) || isInsideUnclosedMathBefore(b, pos.Line) {
 		return slashTrigger{}, false
 	}
 	raw := strings.TrimRight(b.Line(pos.Line), "\r")

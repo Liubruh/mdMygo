@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Liubruh/mdMygo/internal/docstore"
 	"github.com/egoist/mygo/ui"
@@ -26,13 +27,22 @@ func openExternalTest(t *testing.T, content string) (*WindowController, *docstor
 	return ctrl, ctrl.Host.(*docstore.Manager), path
 }
 
+func checkExternalChangesForTest(ctrl *WindowController) (anyReloaded, anyConflict bool) {
+	for _, mgr := range ctrl.snapshotDocManagers() {
+		reloaded, conflict := ctrl.applyExternalChange(mgr, mgr.ReadExternalChange(true))
+		anyReloaded = anyReloaded || reloaded
+		anyConflict = anyConflict || conflict
+	}
+	return
+}
+
 func TestExternalExplicitRefreshWithUnchangedMetadata(t *testing.T) {
 	ctrl, m, path := openExternalTest(t, "# 旧标题\n")
 	before, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 模拟上一轮后台检查刚结束，显式刷新仍须立即读盘。
+	// 模拟上一轮后台检查刚结束，显式刷新仍须立即在后台读盘。
 	m.ReadExternalChange(false)
 	const disk = "# 新标题\n"
 	if err := os.WriteFile(path, []byte(disk), 0600); err != nil {
@@ -41,8 +51,16 @@ func TestExternalExplicitRefreshWithUnchangedMetadata(t *testing.T) {
 	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	if r, c := ctrl.CheckExternalChanges(); !r || c || m.Content() != disk || ctrl.Editor.Buffer.String() != disk {
-		t.Fatalf("reload=%v conflict=%v editor=%q", r, c, ctrl.Editor.Buffer.String())
+	ctrl.RefreshExternalChangesAsync()
+	deadline := time.Now().Add(2 * time.Second)
+	for ctrl.extRefreshBusy.Load() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if ctrl.extRefreshBusy.Load() {
+		t.Fatal("async refresh did not finish")
+	}
+	if !ctrl.Guard.IsHealthy("docstore") || m.Content() != disk || ctrl.Editor.Buffer.String() != disk {
+		t.Fatalf("healthy=%v content=%q editor=%q", ctrl.Guard.IsHealthy("docstore"), m.Content(), ctrl.Editor.Buffer.String())
 	}
 }
 
@@ -82,7 +100,7 @@ func TestExternalUpdateKeepsReadingAndSelectionAcrossPanes(t *testing.T) {
 	if err := os.WriteFile(path, []byte(next), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if r, c := ctrl.CheckExternalChanges(); !r || c {
+	if r, c := checkExternalChangesForTest(ctrl); !r || c {
 		t.Fatalf("reload=%v conflict=%v", r, c)
 	}
 	settle()
@@ -120,7 +138,7 @@ func TestExternalOverlapCannotSilentlyOverwrite(t *testing.T) {
 	if err := os.WriteFile(path, []byte(disk), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if r, c := ctrl.CheckExternalChanges(); r || !c || !m.State().Conflict {
+	if r, c := checkExternalChangesForTest(ctrl); r || !c || !m.State().Conflict {
 		t.Fatalf("reload=%v, conflict=%v", r, c)
 	}
 	if err := ctrl.saveDocument(m.Save); !errors.Is(err, docstore.ErrExternalChange) || !ctrl.Guard.IsHealthy("docstore") {

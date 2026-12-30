@@ -286,11 +286,12 @@ type WindowController struct {
 	winMu  sync.Mutex
 	closed bool
 
-	// extPollBusy 防止外部文件变更轮询在磁盘缓慢时重叠执行。
-	extPollBusy  atomic.Bool
-	watchedDoc   *docstore.Manager
-	watchedPath  string
-	stopDocWatch context.CancelFunc
+	// extPollBusy / extRefreshBusy 分别防止后台轮询与显式刷新在磁盘缓慢时重叠执行。
+	extPollBusy    atomic.Bool
+	extRefreshBusy atomic.Bool
+	watchedDoc     *docstore.Manager
+	watchedPath    string
+	stopDocWatch   context.CancelFunc
 
 	// Hot Exit / 未保存草稿崩溃恢复备份目录与状态（单测可重定向至 t.TempDir()）。
 	BackupDir          string
@@ -1648,7 +1649,7 @@ func (w *WindowController) tryAutoCreateBlockOnEnterForTab(tab *EditorTab) {
 	prevLine := strings.TrimSpace(strings.TrimRight(b.Line(prevIdx), "\r"))
 
 	// 1. 输入 ``` / ````markdown / ~~~python 后回车 -> 原样保留围栏符号与长度（支持 4+ 反引号嵌套围栏）
-	if marker, fenceLen, lang, isFence := livepreview.FencePrefix(prevLine); isFence && !isInsideUnclosedFenceBefore(b, prevIdx) {
+	if marker, fenceLen, lang, isFence := livepreview.FencePrefix(prevLine); isFence && !isInsideUnclosedFenceBefore(b, prevIdx, w.currentConfig().TabWidth) {
 		fence := strings.Repeat(string(marker), fenceLen)
 		lineStart := b.Offset(editor.Pos{Line: pos.Line, Col: 0})
 		lineEnd := b.Offset(editor.Pos{Line: pos.Line, Col: len(curLineRaw)})
@@ -1680,23 +1681,25 @@ func (w *WindowController) tryAutoCreateBlockOnEnterForTab(tab *EditorTab) {
 	}
 }
 
-// isInsideUnclosedFenceBefore 按 CommonMark 规范扫描 0..lineIdx-1，正确追踪 ``` / ```` / ~~~ / ~~~~ 嵌套围栏状态。
-func isInsideUnclosedFenceBefore(b *editor.Buffer, lineIdx int) bool {
-	var openMarker byte
-	openLen := 0
+// isInsideUnclosedFenceBefore 按 CommonMark 规范扫描 0..lineIdx-1，正确追踪 ``` / ```` / ~~~ / ~~~~ 与列表内围栏状态。
+func isInsideUnclosedFenceBefore(b *editor.Buffer, lineIdx, tabWidth int) bool {
+	if tabWidth <= 0 {
+		tabWidth = 4
+	}
+	fs := fenceState{openLine: -1, containerCol: -1}
 	for i := 0; i < lineIdx && i < b.LineCount(); i++ {
-		t := strings.TrimSpace(strings.TrimRight(b.Line(i), "\r"))
-		if openLen == 0 {
-			if m, n, _, ok := livepreview.FencePrefix(t); ok {
-				openMarker = m
-				openLen = n
-			}
-		} else if livepreview.IsClosingFence(t, openMarker, openLen) {
-			openMarker = 0
-			openLen = 0
+		fs.step(i, b.Line(i), tabWidth)
+	}
+	if fs.minLen == 0 {
+		return false
+	}
+	if fs.containerCol >= 0 && lineIdx < b.LineCount() {
+		line := b.Line(lineIdx)
+		if strings.TrimSpace(line) != "" && lineIndentColumns(line, tabWidth) < fs.containerCol {
+			return false
 		}
 	}
-	return openLen > 0
+	return true
 }
 
 func isInsideUnclosedMathBefore(b *editor.Buffer, lineIdx int) bool {

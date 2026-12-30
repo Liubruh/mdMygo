@@ -20,8 +20,11 @@ type ExternalChange struct {
 }
 
 // 文件系统可能合并时间戳，外部编辑器也可能主动保留它。即使未收到文件通知，
-// 也要定期核对内容，同时避免每两秒重读所有未编辑的文档。
-const contentVerifyInterval = 10 * time.Second
+// 也要定期核对内容，同时避免空闲文件和大体积未保存文件每两秒全量重读磁盘。
+const (
+	contentVerifyInterval    = 10 * time.Second
+	largeFilePollVerifyBytes = 512 * 1024
+)
 
 // ReadExternalChange 文件通知和显式刷新使用 force，只有后台轮询可以延后内容复核。
 func (m *Manager) ReadExternalChange(force bool) *ExternalChange {
@@ -42,7 +45,8 @@ func (m *Manager) readExternalChange(force bool, now time.Time) *ExternalChange 
 		return nil
 	}
 	sameMetadata := info.ModTime().Equal(mod) && info.Size() == size
-	if !force && !edited && !conflict && sameMetadata && now.Before(verifyAfter) {
+	canDefer := !edited || info.Size() > largeFilePollVerifyBytes
+	if !force && !conflict && canDefer && sameMetadata && now.Before(verifyAfter) {
 		return nil
 	}
 	data, err := os.ReadFile(path)
@@ -56,7 +60,7 @@ func (m *Manager) readExternalChange(force bool, now time.Time) *ExternalChange 
 	}
 	// 只缓存已确认未变的结果。读取失败、冲突或尚未在 UI 应用的更新都需要下轮重试。
 	if !force && !conflict && sameMetadata && string(data) == base {
-		if !edited {
+		if canDefer {
 			m.mu.Lock()
 			if m.revision == revision {
 				m.verifyAfter = now.Add(contentVerifyInterval)
