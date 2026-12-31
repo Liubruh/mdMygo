@@ -959,8 +959,8 @@ func Compute(st *editor.State, opts Options) Decorations {
 			}
 		}
 
-		// 10. 支持任意嵌套的行内强调 / 删除线 / 行内代码标记隐藏（如 **`one`**、***粗斜体***、~~**删除加粗**~~、**含 `code` 文本**）
-		//     仅光标触碰对应语法单元时展开该单元标记；同时为行内代码区间附加淡雅底纹，使 **`one`** 同时保留加粗与行内代码双重样式！
+		// 10. 行内强调 / 删除线 / 行内代码标记在即时渲染模式下始终隐藏（仅源码模式 Ctrl+/ 可见），
+		//     同时为行内代码区间附加淡雅底纹，使 **`one`** 同时保留加粗与行内代码双重样式。
 		inlineCodeBg := opts.ThemeSpec.InlineCodeBg
 		if inlineCodeBg.A == 0 {
 			inlineCodeBg = opts.ThemeSpec.TokInline.Alpha(0.11)
@@ -968,6 +968,7 @@ func Compute(st *editor.State, opts Options) Decorations {
 		if inlineCodeBg.A == 0 {
 			inlineCodeBg = ui.RGBA(128, 128, 140, 0.14)
 		}
+		inlineHidden := make([][2]int, 0, len(inlineSpans)*2)
 		for _, sp := range inlineSpans {
 			if sp.isCode && sp.openEnd < sp.closeStart {
 				out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
@@ -976,9 +977,10 @@ func Compute(st *editor.State, opts Options) Decorations {
 					Color: inlineCodeBg,
 				})
 			}
-			if caretTouchesRange(sels, start+sp.openStart, start+sp.closeEnd) {
-				continue
-			}
+			inlineHidden = append(inlineHidden,
+				[2]int{sp.openStart, sp.openEnd},
+				[2]int{sp.closeStart, sp.closeEnd},
+			)
 			out.Replacements = append(out.Replacements,
 				editor.Replacement{Start: start + sp.openStart, End: start + sp.openEnd},
 				editor.Replacement{Start: start + sp.closeStart, End: start + sp.closeEnd},
@@ -1046,7 +1048,7 @@ func Compute(st *editor.State, opts Options) Decorations {
 			out.Replacements = append(out.Replacements, footnoteBadge(start+fn.start, start+fn.end, fn.id, def, hasDef, i, opts.UIState))
 		}
 
-		// 14. 词元级行内 HTML 标签与实体（当光标落在该行或存在批注高亮时，仅展开光标触碰的 HTML 标签）
+		// 14. 词元级行内 HTML 标签与实体（行内 HTML 标签始终隐藏，仅 HTML 注释与实体在光标触碰时保留源码可见）
 		htmlExclude := make([][2]int, 0, len(mathSpans)+len(codeBounds)+len(mdLinkBounds))
 		htmlExclude = append(htmlExclude, mathSpans...)
 		htmlExclude = append(htmlExclude, codeBounds...)
@@ -1068,7 +1070,7 @@ func Compute(st *editor.State, opts Options) Decorations {
 		for idx, hs := range htmlSpans {
 			if hs.openEnd < hs.closeStart {
 				if color, ok := inlineTextColor(line[hs.start:hs.openEnd], line[hs.openEnd:hs.closeStart], &remaining); ok {
-					appendInlineColoredReplacements(&out.Replacements, line, start, hs, color, htmlSpans, idx, handledEntity, sels)
+					appendInlineColoredReplacements(&out.Replacements, line, start, hs, color, htmlSpans, idx, handledEntity, sels, inlineHidden)
 				}
 				switch {
 				case hs.isCode:
@@ -1091,7 +1093,7 @@ func Compute(st *editor.State, opts Options) Decorations {
 					})
 				}
 			}
-			if caretTouchesRange(sels, start+hs.start, start+hs.end) {
+			if hs.tag == "entity" && caretTouchesRange(sels, start+hs.start, start+hs.end) {
 				continue
 			}
 			if hs.isBR {

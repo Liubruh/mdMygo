@@ -1178,12 +1178,15 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 	}
 	if w.Palette.Open || w.Settings.Open || w.Finding || w.WorkspaceSearchOpen || w.QuickFinderOpen || w.BlockPickerOpen || (w.AI.open && w.AI.target.tab == tab) {
 		w.textColorPicker.open = false
+		w.textColorPicker.caretMode = false
 		w.annColorPicker.Reset()
 		return
 	}
 	sels := tab.Editor.Selections()
 	if len(sels) != 1 || sels[0].End() <= sels[0].Start() {
-		w.textColorPicker.open = false
+		if !w.textColorPicker.caretMode {
+			w.textColorPicker.open = false
+		}
 		w.annColorPicker.Reset()
 		return
 	}

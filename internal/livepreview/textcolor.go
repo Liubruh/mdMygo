@@ -86,9 +86,21 @@ func appendInlineColoredReplacements(
 	spanIdx int,
 	handled []bool,
 	sels []editor.Selection,
+	hiddenRanges [][2]int,
 ) {
 	j := spanIdx + 1
 	for pos := hs.openEnd; pos < hs.closeStart; {
+		skipped := false
+		for _, hr := range hiddenRanges {
+			if hr[0] <= pos && pos < hr[1] {
+				pos = min(hr[1], hs.closeStart)
+				skipped = true
+				break
+			}
+		}
+		if skipped {
+			continue
+		}
 		for j < len(htmlSpans) && (htmlSpans[j].tag != "entity" || htmlSpans[j].end <= pos) {
 			j++
 		}

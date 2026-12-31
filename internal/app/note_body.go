@@ -568,6 +568,14 @@ func (w *WindowController) renderNoteBody(c *ui.Context, v noteBodyView, fs floa
 				return true
 			}
 		}
+		if ev.Mods == 0 && (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) {
+			if livepreview.DeleteInlineBoundary(ed, ev.Key == ui.KeyDelete) {
+				if v.Changed != nil {
+					v.Changed()
+				}
+				return true
+			}
+		}
 		if ev.Mods == 0 && ev.Key == ui.KeyEnter {
 			sels := ed.Selections()
 			if len(sels) == 1 && sels[0].Start() == sels[0].End() {
@@ -587,6 +595,12 @@ func (w *WindowController) renderNoteBody(c *ui.Context, v noteBodyView, fs floa
 						nextOff := b.Offset(editor.Pos{Line: mLast + 1, Col: 0})
 						ed.Select(nextOff, nextOff)
 					}
+					if v.Changed != nil {
+						v.Changed()
+					}
+					return true
+				}
+				if livepreview.PrepareEnterInInlineWrappers(ed) {
 					if v.Changed != nil {
 						v.Changed()
 					}

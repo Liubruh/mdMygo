@@ -202,6 +202,7 @@ type WindowController struct {
 	AnnotationColorPopID    string    // 正在弹出 5 色微浮层的批注 ID
 	AnnotationColorPopOpen  bool      // 色点微浮层开关
 	SelBarCopiedUntil       time.Time // 划选悬浮条「复制摘录」绿色 ✓ 提示截止时间
+	lastTextColor           string
 	textColorPicker         textColorPicker
 	annColorPicker          colorpicker.State
 	annColorPickerSel       editor.Selection
@@ -1554,6 +1555,7 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 		return
 	}
 	inNonDocInput := w.EditingAnnotationID != "" ||
+		w.mdNotePopEditingID != "" ||
 		(w.AI.open && w.AI.target.tab == activeTab) ||
 		w.rightDrawerHasFocus ||
 		w.sidebarHasFocus ||
@@ -1570,6 +1572,14 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 	}
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyI) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyI)) {
 		w.InsertLocalImageDialog()
+	}
+	if !inNonDocInput && (c.Shortcut(ui.Cmd|ui.Alt, ui.KeyC) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Alt, ui.KeyC))) {
+		w.openCaretTextColorPicker(activeTab)
+		return
+	}
+	if !inNonDocInput && (c.Shortcut(ui.Cmd|ui.Shift|ui.Alt, ui.KeyC) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift|ui.Alt, ui.KeyC))) {
+		w.applyTypingTextColor(activeTab, w.lastUsedTextColor())
+		return
 	}
 	if !inNonDocInput && (c.Shortcut(ui.Cmd|ui.Shift, ui.KeyV) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyV))) {
 		w.PasteClipboardImage()
@@ -1593,8 +1603,8 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyQ) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyQ)) {
 		w.ToggleCurrentLinePrefix("> ")
 	}
-	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyX) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyX)) {
-		w.wrapSelection("~~", "~~", "删除线文本")
+	if !inNonDocInput && (c.Shortcut(ui.Cmd|ui.Shift, ui.KeyX) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyX))) {
+		w.toggleInlineFormat(activeTab, "~~")
 	}
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyH) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyH)) {
 		w.InsertHorizontalRule()
@@ -1612,14 +1622,14 @@ func (w *WindowController) handleShortcuts(c *ui.Context) {
 	if c.Shortcut(ui.Cmd, ui.KeyMinus) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyMinus)) {
 		w.updateConfig(func(c *config.Config) { c.FontSize-- })
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyB) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyB)) {
-		w.wrapSelection("**", "**", "加粗文本")
+	if !inNonDocInput && (c.Shortcut(ui.Cmd, ui.KeyB) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyB))) {
+		w.toggleInlineFormat(activeTab, "**")
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyI) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyI)) {
-		w.wrapSelection("*", "*", "斜体文本")
+	if !inNonDocInput && (c.Shortcut(ui.Cmd, ui.KeyI) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyI))) {
+		w.toggleInlineFormat(activeTab, "*")
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyE) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyE)) {
-		w.wrapSelection("`", "`", "code")
+	if !inNonDocInput && (c.Shortcut(ui.Cmd, ui.KeyE) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyE))) {
+		w.toggleInlineFormat(activeTab, "`")
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyK) || (ui.Cmd != ui.Ctrl && c.Shortcut(ui.Ctrl, ui.KeyK)) {
 		w.wrapSelection("[", "](https://)", "链接文字")
@@ -2622,6 +2632,22 @@ func (w *WindowController) paletteItems() []palette.Item {
 			Run:      func() bool { w.TriggerNewFolderInSidebar(); return false },
 		},
 		{
+			ID: "text-color-picker", Category: i18n.T("格式", "Format"), Title: i18n.T("设置字体颜色…", "Text Color…"), Shortcut: "Ctrl+Alt+C",
+			Desc:     i18n.T("在光标或选区处打开字体颜色选择器，直接续写延续颜色", "Open text color picker at caret or selection"),
+			Keywords: "color text colour font 字体 颜色 变色",
+			Run:      func() bool { w.openCaretTextColorPicker(w.activeTab()); return false },
+		},
+		{
+			ID: "text-color-last", Category: i18n.T("格式", "Format"), Title: i18n.T("应用上次字体颜色", "Apply Last Text Color"), Shortcut: "Ctrl+Shift+Alt+C",
+			Keywords: "color last repeat 上次 颜色",
+			Run:      func() bool { w.applyTypingTextColor(w.activeTab(), w.lastUsedTextColor()); return false },
+		},
+		{
+			ID: "text-color-reset", Category: i18n.T("格式", "Format"), Title: i18n.T("恢复默认文字颜色", "Reset Text Color"),
+			Keywords: "color reset default 恢复 默认 颜色",
+			Run:      func() bool { w.applyTypingTextColor(w.activeTab(), ""); return false },
+		},
+		{
 			ID: "toggle-bullet-list", Category: i18n.T("格式", "Format"), Title: i18n.T("切换无序列表 (- )", "Toggle Bullet List (- )"), Shortcut: "Ctrl+Shift+U",
 			Keywords: "list bullet unordered ul 无序 列表",
 			Run:      func() bool { w.ToggleCurrentLinePrefix("- "); return false },
@@ -3231,6 +3257,9 @@ var paletteIDIcons = map[string]*ui.SVG{
 	"split-switch-pane":          icons.Workspace,
 	"split-close":                icons.Workspace,
 	"toggle-source-mode":         icons.CodeSource,
+	"text-color-picker":          icons.TextColor,
+	"text-color-last":            icons.TextColor,
+	"text-color-reset":           icons.TextColor,
 	"zen-mode":                   icons.FocusTarget,
 	"typewriter-mode":            icons.FocusTarget,
 	"focus-mode":                 icons.FocusTarget,
@@ -4449,7 +4478,18 @@ func (w *WindowController) updateConfig(mutate func(*config.Config)) {
 	// Update 会把内存中的最新配置（含防抖中未落盘的部分）一并写盘，因此取消待执行的防抖写入
 	w.cancelPendingConfigSave()
 	_ = w.Store.Update(mutate)
-	i18n.Set(string(w.Store.Get().Language))
+	cfg := w.Store.Get()
+	if !cfg.EnableLivePreview {
+		for _, pane := range w.Panes {
+			if pane == nil {
+				continue
+			}
+			for _, tab := range pane.Tabs {
+				w.clearTypingStyle(tab)
+			}
+		}
+	}
+	i18n.Set(string(cfg.Language))
 }
 
 // configSaveDebounce 是滑块等高频控件变更后延迟落盘的防抖间隔。

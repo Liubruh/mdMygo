@@ -1056,6 +1056,7 @@ const (
 	slashGroupHeading
 	slashGroupList
 	slashGroupBlock
+	slashGroupColor
 )
 
 type slashHighlightMatch struct {
@@ -1063,16 +1064,17 @@ type slashHighlightMatch struct {
 }
 
 type slashCommand struct {
-	id       string
-	group    slashGroup
-	icon     *ui.SVG
-	glyph    string
-	kbd      string
-	title    string
-	desc     string
-	keywords string
-	inline   bool // true 表示行内组件（如行内公式/行内代码/加粗/链接），在行间触发时优先排在顶部
-	run      func(w *WindowController)
+	id          string
+	group       slashGroup
+	icon        *ui.SVG
+	glyph       string
+	swatchColor ui.Color
+	kbd         string
+	title       string
+	desc        string
+	keywords    string
+	inline      bool // true 表示行内组件（如行内公式/行内代码/加粗/链接），在行间触发时优先排在顶部
+	run         func(w *WindowController)
 }
 
 type slashTrigger struct {
@@ -1085,12 +1087,13 @@ type slashTrigger struct {
 }
 
 func getBuiltinSlashCommands() []slashCommand {
-	return []slashCommand{
+	cmds := []slashCommand{
 		// 行内组件（支持在段落中间随时插入）
 		{id: "inline-math", group: slashGroupInline, icon: icons.MathFormula, kbd: "$", title: i18n.T("行内公式", "Inline Math"), desc: i18n.T("$LaTeX$ 行内数学", "$LaTeX$ inline math"), keywords: "inline math latex formula gs 行内 数学 公式 $", inline: true, run: func(w *WindowController) { w.InsertInlineMath() }},
-		{id: "inline-code", group: slashGroupInline, icon: icons.CodeSource, kbd: "`", title: i18n.T("行内代码", "Inline Code"), desc: i18n.T("`code` 代码片段", "`code` snippet"), keywords: "inline code dm 行内 代码", inline: true, run: func(w *WindowController) { w.wrapSelection("`", "`", "code") }},
-		{id: "bold", group: slashGroupInline, icon: icons.TextBold, kbd: "**", title: i18n.T("加粗文本", "Bold"), desc: i18n.T("**粗体**", "**bold**"), keywords: "bold strong jc 加粗 粗体", inline: true, run: func(w *WindowController) { w.wrapSelection("**", "**", i18n.T("加粗文本", "bold text")) }},
-		{id: "italic", group: slashGroupInline, icon: icons.TextItalic, kbd: "*", title: i18n.T("斜体文本", "Italic"), desc: i18n.T("*斜体*", "*italic*"), keywords: "italic em xt 斜体", inline: true, run: func(w *WindowController) { w.wrapSelection("*", "*", i18n.T("斜体文本", "italic text")) }},
+		{id: "inline-code", group: slashGroupInline, icon: icons.CodeSource, kbd: "`", title: i18n.T("行内代码", "Inline Code"), desc: i18n.T("`code` 代码片段", "`code` snippet"), keywords: "inline code dm 行内 代码", inline: true, run: func(w *WindowController) { w.toggleInlineFormat(w.activeTab(), "`") }},
+		{id: "bold", group: slashGroupInline, icon: icons.TextBold, kbd: "**", title: i18n.T("加粗文本", "Bold"), desc: i18n.T("**粗体**", "**bold**"), keywords: "bold strong jc 加粗 粗体", inline: true, run: func(w *WindowController) { w.toggleInlineFormat(w.activeTab(), "**") }},
+		{id: "italic", group: slashGroupInline, icon: icons.TextItalic, kbd: "*", title: i18n.T("斜体文本", "Italic"), desc: i18n.T("*斜体*", "*italic*"), keywords: "italic em xt 斜体", inline: true, run: func(w *WindowController) { w.toggleInlineFormat(w.activeTab(), "*") }},
+		{id: "text-color", group: slashGroupInline, icon: icons.TextColor, kbd: "A", title: i18n.T("文字颜色", "Text Color"), desc: i18n.T("打开取色器并延续输入颜色", "Pick text color for typing"), keywords: "color text colour font 颜色 字体 变色 彩色", inline: true, run: func(w *WindowController) { w.openCaretTextColorPicker(w.activeTab()) }},
 		{id: "link", group: slashGroupInline, icon: icons.Link, kbd: "[]()", title: i18n.T("超链接", "Link"), desc: i18n.T("[文本](https://)", "[text](https://)"), keywords: "link url lj 链接 超链接", inline: true, run: func(w *WindowController) { w.wrapSelection("[", "](https://)", i18n.T("链接文本", "link text")) }},
 		{id: "image", group: slashGroupInline, icon: icons.Image, kbd: "![]", title: i18n.T("图片", "Image"), desc: i18n.T("插入本地图片", "Insert local image"), keywords: "image img pic photo tp 图片 插图", inline: true, run: func(w *WindowController) { w.InsertLocalImageDialog() }},
 		{id: "ai", group: slashGroupInline, icon: icons.Sparkles, kbd: "Ctrl+J", title: i18n.T("AI 助手", "AI Assistant"), desc: i18n.T("翻译 / 转表格 / 提炼要点 (Ctrl+J)", "Translate / Table / Key Points (Ctrl+J)"), keywords: "ai agent llm translate table summary 翻译 表格 要点 助手", inline: true, run: func(w *WindowController) { w.OpenAIInline("") }},
@@ -1112,7 +1115,24 @@ func getBuiltinSlashCommands() []slashCommand {
 		{id: "mermaid", group: slashGroupBlock, icon: icons.MermaidDiagram, kbd: "mmd", title: i18n.T("Mermaid 图表", "Mermaid Diagram"), desc: i18n.T("流程图 / 时序图 / 饼图", "Flowchart / Sequence / Pie"), keywords: "mermaid diagram chart lct 流程图 图表", run: func(w *WindowController) { w.InsertMermaidBlock() }},
 		{id: "hr", group: slashGroupBlock, icon: icons.Divider, kbd: "---", title: i18n.T("水平分隔线", "Divider"), desc: i18n.T("--- 极简分割线", "--- Horizontal rule"), keywords: "hr divider line fgx 分隔线 分割线", run: func(w *WindowController) { w.InsertHorizontalRule() }},
 		{id: "meeting", group: slashGroupBlock, icon: icons.MeetingNotes, kbd: "tpl", title: i18n.T("插入会议记录", "Meeting Notes"), desc: i18n.T("参会人 / 讨论要点 / 行动项", "Attendees / Notes / Action items"), keywords: "meeting notes hy 会议 记录 模板", run: func(w *WindowController) { w.InsertMeetingNotes() }},
+		// Notion 风格快捷文字颜色（输入 /red /蓝 /默认色 直接切换后续输入颜色）
+		{id: "color-default", group: slashGroupColor, icon: icons.TextColor, title: i18n.T("默认文字颜色", "Default Color"), desc: i18n.T("恢复默认黑色/正文色", "Reset to default text color"), keywords: "default reset plain color 默认 默认色 黑色 清除 恢复 颜色", inline: true, run: func(w *WindowController) { w.applyTypingTextColor(w.activeTab(), "") }},
 	}
+	for _, p := range textColorPresets() {
+		hex := p.hex
+		cmds = append(cmds, slashCommand{
+			id:          p.id,
+			group:       slashGroupColor,
+			glyph:       "A",
+			swatchColor: ui.Hex(hex),
+			title:       i18n.T(p.zhLabel+"文字", p.enLabel),
+			desc:        hex,
+			keywords:    p.keywords,
+			inline:      true,
+			run:         func(w *WindowController) { w.applyTypingTextColor(w.activeTab(), hex) },
+		})
+	}
+	return cmds
 }
 
 func slashSectionTitle(cmd slashCommand, idx int, isMidLine bool, query string) string {
@@ -1126,6 +1146,8 @@ func slashSectionTitle(cmd slashCommand, idx int, isMidLine bool, query string) 
 		return i18n.T("文本与标题", "Text & Headings")
 	case slashGroupList:
 		return i18n.T("列表与引用", "Lists & Quote")
+	case slashGroupColor:
+		return i18n.T("文字颜色", "Text Color")
 	default:
 		return i18n.T("插入组件", "Blocks")
 	}
@@ -1233,7 +1255,7 @@ func detectActiveSlashQuery(tab *EditorTab) (slashTrigger, bool) {
 	// 检查触发符之前的字符，避免误触网址、路径、闭合标签等普通文本
 	if trigIdx > 0 {
 		prev, _ := utf8.DecodeLastRuneInString(before[:trigIdx])
-		allowedPrev := prev == ' ' || prev == '\t' || prev > 0x7F || prev == '(' || prev == '[' || prev == '{'
+		allowedPrev := prev == ' ' || prev == '\t' || prev > 0x7F || prev == '(' || prev == '[' || prev == '{' || livepreview.EndsWithInlineCloser(raw, trigIdx)
 		if !allowedPrev {
 			return slashTrigger{}, false
 		}
@@ -1297,13 +1319,17 @@ func filterSlashCommands(query string, isMidLine bool, customOrder []string) []s
 		return out
 	}
 
-	var inlineHits, blockHits []slashCommand
+	var inlineHits, blockHits, colorHits []slashCommand
 	for _, cmd := range getBuiltinSlashCommands() {
 		if query != "" {
 			hay := strings.ToLower(cmd.id + " " + cmd.title + " " + cmd.desc + " " + cmd.keywords)
 			if !strings.Contains(hay, query) {
 				continue
 			}
+		}
+		if query == "" && cmd.group == slashGroupColor {
+			colorHits = append(colorHits, cmd)
+			continue
 		}
 		if cmd.inline {
 			inlineHits = append(inlineHits, cmd)
@@ -1313,11 +1339,12 @@ func filterSlashCommands(query string, isMidLine bool, customOrder []string) []s
 	}
 	if isMidLine {
 		// 行间触发时将行内公式/行内代码/加粗/链接排在最前面
-		return append(inlineHits, blockHits...)
+		out := append(inlineHits, blockHits...)
+		return append(out, colorHits...)
 	}
 	// 行首触发时常用块级组件在前，行内公式与图片紧随其后（无搜索词时确保两者都能一眼看到）
 	if query == "" {
-		out := make([]slashCommand, 0, len(blockHits)+len(inlineHits))
+		out := make([]slashCommand, 0, len(blockHits)+len(inlineHits)+len(colorHits))
 		// 先放最常用的行内公式，再放块级组件与其余行内组件，方便行首也能快速找到行内公式
 		for _, c := range inlineHits {
 			if c.id == "inline-math" {
@@ -1330,9 +1357,28 @@ func filterSlashCommands(query string, isMidLine bool, customOrder []string) []s
 				out = append(out, c)
 			}
 		}
-		return out
+		return append(out, colorHits...)
 	}
-	return append(blockHits, inlineHits...)
+	combined := append(blockHits, inlineHits...)
+	exactHits := make([]slashCommand, 0, 2)
+	otherHits := make([]slashCommand, 0, len(combined))
+	for _, cmd := range combined {
+		isExact := cmd.id == query
+		if !isExact {
+			for _, kw := range strings.Fields(strings.ToLower(cmd.keywords)) {
+				if kw == query {
+					isExact = true
+					break
+				}
+			}
+		}
+		if isExact {
+			exactHits = append(exactHits, cmd)
+		} else {
+			otherHits = append(otherHits, cmd)
+		}
+	}
+	return append(exactHits, otherHits...)
 }
 
 // ReorderSlashCommand 将源组件 draggedID 拖拽移动到目标组件 targetID 所在位置，并持久化到配置。
@@ -1551,7 +1597,14 @@ func (w *WindowController) renderSlashMenuForTab(c *ui.Context, cfg config.Confi
 							iconCol = t.Text
 						}
 						ui.Box(c).Width(18).Center().Shrink(0).Children(func() {
-							if cmd.icon != nil {
+							if cmd.swatchColor.A > 0 {
+								ui.Box(c).Size(18, 18).Radius(5).Center().
+									Background(cmd.swatchColor.Alpha(0.14)).
+									Border(1, cmd.swatchColor.Alpha(0.45)).
+									Children(func() {
+										ui.Text(c, cmd.glyph).FontSize(max(10, fs-1.5)).Bold().TextColor(cmd.swatchColor).SingleLine()
+									})
+							} else if cmd.icon != nil {
 								ui.Icon(c, cmd.icon).FontSize(fs + 0.5).TextColor(iconCol)
 							} else if cmd.glyph != "" {
 								ui.Text(c, cmd.glyph).FontSize(max(9.5, fs-2)).Bold().TextColor(iconCol).SingleLine()

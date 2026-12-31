@@ -403,14 +403,14 @@ func TestTokenLevelInlineRevealOnlyTouchesActiveToken(t *testing.T) {
 
 	dec := Compute(st, Options{BaseFontSize: 15})
 
-	// 1. 行首的 "- " 依然渲染为 "•"（不应展开）
+	// 1. 行首的 "- " 依然渲染为 "•"
 	hasBullet := false
-	// 2. "**路径**" 的双星号依然隐藏（不应展开）
+	// 2. "**路径**" 的双星号始终隐藏
 	hiddenBoldMarks := 0
-	// 3. 光标所在的反引号 "`Program...`" 必须展开（不应被隐藏）
+	// 3. 光标所在的反引号 "`Program...`" 在即时渲染模式下也始终隐藏（仅 Ctrl+/ 源码模式可见）
 	firstTick := strings.Index(line, "`")
 	lastTick := strings.LastIndex(line, "`")
-	hidCodeTick := false
+	hidOpenTick, hidCloseTick := false, false
 
 	for _, r := range dec.Replacements {
 		if r.Text == "•" {
@@ -420,8 +420,11 @@ func TestTokenLevelInlineRevealOnlyTouchesActiveToken(t *testing.T) {
 		if seg == "**" {
 			hiddenBoldMarks++
 		}
-		if r.Start == firstTick || r.Start == lastTick {
-			hidCodeTick = true
+		if r.Start == firstTick && r.End == firstTick+1 {
+			hidOpenTick = true
+		}
+		if r.Start == lastTick && r.End == lastTick+1 {
+			hidCloseTick = true
 		}
 	}
 
@@ -431,8 +434,8 @@ func TestTokenLevelInlineRevealOnlyTouchesActiveToken(t *testing.T) {
 	if hiddenBoldMarks != 2 {
 		t.Fatalf("expected '**路径**' delimiters to stay hidden while editing inline code, got %d hidden", hiddenBoldMarks)
 	}
-	if hidCodeTick {
-		t.Fatalf("expected active inline code backticks to be revealed when caret is inside it")
+	if !hidOpenTick || !hidCloseTick {
+		t.Fatalf("expected inline code backticks to stay hidden in live preview (open=%v close=%v)", hidOpenTick, hidCloseTick)
 	}
 }
 

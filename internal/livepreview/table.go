@@ -1234,6 +1234,12 @@ func compactNoteTableBlock(st *editor.State, first, last int, fontFamily string,
 								uiState.CellNeedFocus = true
 								return false
 							}
+							if HandleSubEditorInlineKeys(cellEd, ev, false, func() {
+								flushCellEdit()
+								c.AnimationFrame()
+							}) {
+								return true
+							}
 							if ev.Kind == ui.InputKeyDown {
 								if ev.Key == ui.KeyEscape {
 									flushCellEdit()
@@ -2182,6 +2188,12 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 													CollapseMainEditorSelection(st, uiState)
 													uiState.CellNeedFocus = true
 													return false
+												}
+												if inlineMode && HandleSubEditorInlineKeys(cellEd, ev, false, func() {
+													flushCellEdit()
+													c.AnimationFrame()
+												}) {
+													return true
 												}
 												if ev.Kind == ui.InputKeyDown {
 													if ev.Key == ui.KeyEscape {

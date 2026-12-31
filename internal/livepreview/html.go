@@ -1434,6 +1434,10 @@ func htmlDetailsBlock(
 								uiState.DetailsNeedFocus = true
 								return false
 							}
+							if HandleSubEditorInlineKeys(ed, ev, true, onModify) {
+								c.AnimationFrame()
+								return true
+							}
 							if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
 								uiState.CloseDetailsEditor()
 								uiState.NeedMainEditorFocus = true

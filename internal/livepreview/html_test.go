@@ -490,44 +490,48 @@ func TestSubEditorFocusCollapsesMainInlineMarkdown(t *testing.T) {
 	st := &editor.State{Buffer: editor.NewBuffer(md)}
 	uiState := NewInteractiveState()
 
-	// 1. 光标落在行内代码 `Ctrl+Shift+E` 内部时，反引号应展开可见
+	openTick := strings.Index(md, "`")
+	closeTick := strings.LastIndex(md[:strings.Index(md, "\n")], "`")
+	hasBothTicksHidden := func(reps []editor.Replacement) bool {
+		openH, closeH := false, false
+		for _, r := range reps {
+			if r.Start <= openTick && r.End >= openTick+1 {
+				openH = true
+			}
+			if r.Start <= closeTick && r.End >= closeTick+1 {
+				closeH = true
+			}
+		}
+		return openH && closeH
+	}
+
+	// 1. 光标落在行内代码 `Ctrl+Shift+E` 内部时，即时渲染模式下反引号始终隐藏
 	inCodeOff := strings.Index(md, "Ctrl+Shift+E") + 2
 	st.Select(inCodeOff, inCodeOff)
 	dec1 := Compute(st, Options{BaseFontSize: 15, UIState: uiState})
-	if hasReplacementCovering(dec1.Replacements, "`", md) {
-		t.Fatalf("expected inline code backticks unfolded when caret is inside `Ctrl+Shift+E`")
+	if !hasBothTicksHidden(dec1.Replacements) {
+		t.Fatalf("expected inline code backticks to stay hidden when caret is inside `Ctrl+Shift+E`")
 	}
 
-	// 2. 点击/聚焦下方代码块后，主编辑器行内代码反引号应立刻重新收起隐藏
+	// 2. 点击/聚焦下方代码块后，主编辑器行内代码反引号保持隐藏
 	uiState.EnsureCodeSession(2, "bash", "go install example")
 	uiState.FocusCodeBlock(2, "bash")
 	if !uiState.HasActiveSubEditor() || !uiState.HasPendingSubEditorFocus() {
 		t.Fatalf("expected active and pending sub-editor focus after FocusCodeBlock")
 	}
 	dec2 := Compute(st, Options{BaseFontSize: 15, UIState: uiState})
-	openTick := strings.Index(md, "`")
-	closeTick := strings.LastIndex(md[:strings.Index(md, "\n")], "`")
-	hasOpenHide, hasCloseHide := false, false
-	for _, r := range dec2.Replacements {
-		if r.Start <= openTick && r.End >= openTick+1 {
-			hasOpenHide = true
-		}
-		if r.Start <= closeTick && r.End >= closeTick+1 {
-			hasCloseHide = true
-		}
-	}
-	if !hasOpenHide || !hasCloseHide {
-		t.Fatalf("expected inline backticks re-collapsed while code block sub-editor is active (open=%v close=%v)", hasOpenHide, hasCloseHide)
+	if !hasBothTicksHidden(dec2.Replacements) {
+		t.Fatalf("expected inline backticks to stay hidden while code block sub-editor is active")
 	}
 
-	// 3. 退出代码块激活态后，若主编辑器光标仍在 `Ctrl+Shift+E` 内，恢复展开
+	// 3. 退出代码块激活态后，反引号仍保持隐藏
 	uiState.CloseCodeEditor()
 	if uiState.HasActiveSubEditor() {
 		t.Fatalf("expected HasActiveSubEditor false after CloseCodeEditor")
 	}
 	dec3 := Compute(st, Options{BaseFontSize: 15, UIState: uiState})
-	if hasReplacementCovering(dec3.Replacements, "`Ctrl+Shift+E`", md) {
-		t.Fatalf("expected inline code unfolded again after closing sub-editor")
+	if !hasBothTicksHidden(dec3.Replacements) {
+		t.Fatalf("expected inline code backticks to stay hidden after closing sub-editor")
 	}
 }
 
