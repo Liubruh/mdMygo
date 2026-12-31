@@ -464,3 +464,224 @@ func TestTextColorHTMLCodeAndNestedWrappers(t *testing.T) {
 		}
 	}
 }
+
+func TestTextColorIncludesInlineCodeAndMath(t *testing.T) {
+	const red = `<span style="color:#EF4444">`
+	const blue = `<span style="color:#0000FF">`
+	wantRed := ui.Hex("#EF4444")
+
+	// 1. Coloring prose containing inline code wraps outside backticks and renders all runes red inline.
+	const src = "以 `//` 开头的文字叫作注释（comment）"
+	st := &editor.State{Buffer: editor.NewBuffer(src)}
+	st.Select(0, st.Buffer.Len())
+	if !SetSelectionTextColor(st, "#EF4444") {
+		t.Fatal("expected color edit on inline code line")
+	}
+	colored := st.Buffer.String()
+	wantColored := red + "以</span> " + red + "`//`</span> " + red + "开头的文字叫作注释（comment）</span>"
+	if colored != wantColored {
+		t.Fatalf("got %q, want %q", colored, wantColored)
+	}
+	// Also test the single-wrapper form from Issue #15 directly (<span ...>以 `//` ...</span>).
+	for _, tc := range []struct {
+		name, md string
+	}{
+		{"multi_span", colored},
+		{"single_span", red + src + `</span>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stC := &editor.State{Buffer: editor.NewBuffer(tc.md)}
+			stC.Select(0, 0)
+			dec := Compute(stC, Options{})
+			if len(dec.Blocks) != 0 {
+				t.Fatalf("expected inline rendering for colored inline code, got %d blocks", len(dec.Blocks))
+			}
+			// Verify zero overlapping Replacement ranges and red color covers "//".
+			var slashColored strings.Builder
+			for i := 0; i < len(dec.Replacements); i++ {
+				r := dec.Replacements[i]
+				for j := i + 1; j < len(dec.Replacements); j++ {
+					o := dec.Replacements[j]
+					if r.Start < o.End && o.Start < r.End {
+						t.Fatalf("overlapping replacements: %+v vs %+v", r, o)
+					}
+				}
+				if r.Color == wantRed && r.Text != "" {
+					slashColored.WriteString(r.Text)
+				}
+			}
+			if !strings.Contains(slashColored.String(), "//") {
+				t.Fatalf("expected inline code // colored red, got %q", slashColored.String())
+			}
+			if len(dec.TextBackgrounds) == 0 {
+				t.Fatal("expected inlineCodeBg TextBackground for //")
+			}
+		})
+	}
+	st.Select(0, st.Buffer.Len())
+	if !SetSelectionTextColor(st, "") || st.Buffer.String() != src {
+		t.Fatalf("reset failed: got %q, want %q", st.Buffer.String(), src)
+	}
+
+	// 2. Recoloring/resetting only the inline code inside an existing color span wraps outside backticks.
+	const wrappedBT = red + "a `//` b</span>"
+	stRe := &editor.State{Buffer: editor.NewBuffer(wrappedBT)}
+	idx := strings.Index(wrappedBT, "//")
+	stRe.Select(idx, idx+2)
+	if !SetSelectionTextColor(stRe, "#0000FF") {
+		t.Fatal("expected recolor edit on inline code")
+	}
+	if got, want := stRe.Buffer.String(), red+"a </span>"+blue+"`//`</span>"+red+" b</span>"; got != want {
+		t.Fatalf("recolor got %q, want %q", got, want)
+	}
+	if !SetSelectionTextColor(stRe, "") {
+		t.Fatal("expected reset edit on inline code")
+	}
+	if got, want := stRe.Buffer.String(), red+"a </span>`//`"+red+" b</span>"; got != want {
+		t.Fatalf("reset got %q, want %q", got, want)
+	}
+
+	// 3. HTML <code> inside color span renders red both off-caret (rich block) and on-caret (inline),
+	//    and selecting <code>//</code> wraps outside <code>.
+	const htmlCodePlain = `<code>//</code>`
+	stHC := &editor.State{Buffer: editor.NewBuffer(htmlCodePlain)}
+	stHC.Select(0, stHC.Buffer.Len())
+	if !SetSelectionTextColor(stHC, "#EF4444") {
+		t.Fatal("expected color edit on HTML <code>")
+	}
+	if got, want := stHC.Buffer.String(), red+htmlCodePlain+`</span>`; got != want {
+		t.Fatalf("HTML code color got %q, want %q", got, want)
+	}
+	stHCOff := &editor.State{Buffer: editor.NewBuffer(red + htmlCodePlain + "</span>\nnext")}
+	stHCOff.Select(stHCOff.Buffer.Len(), stHCOff.Buffer.Len())
+	if d := Compute(stHCOff, Options{}); len(d.Blocks) != 1 {
+		t.Fatalf("expected rich block off-caret for colored <code>, got %d blocks", len(d.Blocks))
+	}
+	stHCOn := &editor.State{Buffer: editor.NewBuffer(red + htmlCodePlain + "</span>\nnext")}
+	stHCOn.Select(0, 0)
+	dOn := Compute(stHCOn, Options{})
+	var hcRed strings.Builder
+	for _, r := range dOn.Replacements {
+		if r.Color == wantRed {
+			hcRed.WriteString(r.Text)
+		}
+	}
+	if hcRed.String() != "//" || len(dOn.TextBackgrounds) == 0 {
+		t.Fatalf("expected red inline replacement and background for on-caret <code>, got %q bg=%d", hcRed.String(), len(dOn.TextBackgrounds))
+	}
+
+	// 4. Inline math inside color span inherits color on Step 9 replacement and wraps outside $x$.
+	const mathSrc = `$x$`
+	stMath := &editor.State{Buffer: editor.NewBuffer(mathSrc)}
+	stMath.Select(0, stMath.Buffer.Len())
+	if !SetSelectionTextColor(stMath, "#EF4444") || stMath.Buffer.String() != red+mathSrc+`</span>` {
+		t.Fatalf("math color got %q", stMath.Buffer.String())
+	}
+	stMath.Select(0, 0)
+	dMath := Compute(stMath, Options{})
+	foundMathRed := false
+	for _, r := range dMath.Replacements {
+		if r.Color == wantRed && r.Text != "" {
+			foundMathRed = true
+		}
+	}
+	if !foundMathRed {
+		t.Fatalf("expected inline math replacement to inherit red color, got %+v", dMath.Replacements)
+	}
+
+	// 5. Literal HTML inside backticks must NOT be parsed as a color tag, even when wrapped in a color span.
+	const litHTML = "`" + red + "x</span>`"
+	stLit := &editor.State{Buffer: editor.NewBuffer(litHTML)}
+	stLit.Select(0, 0)
+	dLit := Compute(stLit, Options{})
+	for _, r := range dLit.Replacements {
+		if r.Color == wantRed {
+			t.Fatalf("literal HTML inside backticks must not be parsed as color tag: %+v", r)
+		}
+	}
+	for _, inner := range []string{"`</span>`", "`<span>`"} {
+		wrapped := red + inner + "</span>"
+		stW := &editor.State{Buffer: editor.NewBuffer(wrapped)}
+		stW.Select(0, 0)
+		dW := Compute(stW, Options{})
+		var coloredTxt strings.Builder
+		for _, r := range dW.Replacements {
+			if r.Color == wantRed {
+				coloredTxt.WriteString(r.Text)
+			}
+		}
+		if !strings.Contains(coloredTxt.String(), strings.Trim(inner, "`")) {
+			t.Fatalf("expected wrapped literal tag %q colored red, got %q", wrapped, coloredTxt.String())
+		}
+		stW.Select(0, stW.Buffer.Len())
+		if !SetSelectionTextColor(stW, "") || stW.Buffer.String() != inner {
+			t.Fatalf("resetting wrapped literal tag %q failed: got %q", wrapped, stW.Buffer.String())
+		}
+	}
+
+	// 6. Colored wrapper containing both inline code and a Markdown link has zero overlapping replacements on-caret.
+	const codeAndLink = red + "`code` [label](https://example.com)</span>"
+	stCL := &editor.State{Buffer: editor.NewBuffer(codeAndLink)}
+	stCL.Select(0, 0)
+	dCL := Compute(stCL, Options{OnOpenLink: func(string) {}})
+	for i := 0; i < len(dCL.Replacements); i++ {
+		r := dCL.Replacements[i]
+		for j := i + 1; j < len(dCL.Replacements); j++ {
+			o := dCL.Replacements[j]
+			if r.Start < o.End && o.Start < r.End {
+				t.Fatalf("overlapping replacements on code+link: %+v vs %+v", r, o)
+			}
+		}
+	}
+
+	// 7. Partial reset beside a protected image containing $x$ must not inject tags inside image syntax.
+	const imgMath = red + "a ![$x$](img.png) b</span>"
+	stIM := &editor.State{Buffer: editor.NewBuffer(imgMath)}
+	aPos := strings.Index(imgMath, "a ")
+	stIM.Select(aPos, aPos+1)
+	if !SetSelectionTextColor(stIM, "") {
+		t.Fatal("expected reset edit for 'a' beside image with math")
+	}
+	if got := stIM.Buffer.String(); got != "a ![$x$](img.png)"+red+" b</span>" {
+		t.Fatalf("partial reset injected tags inside image syntax: got %q", got)
+	}
+
+	// 8. Colored HTML <code> containing $x$ or <!-- c --> keeps literal code colored with zero overlaps.
+	for _, tc := range []struct {
+		name, md, wantCode string
+		caret              int
+	}{
+		{"math_on_caret", red + `<code>$x$</code></span>`, `$x$`, 0},
+		{"math_in_task_off_caret", `- [ ] ` + red + `<code>$x$</code></span>`, `$x$`, -1},
+		{"comment_on_caret", red + `<code><!-- c --></code></span>`, `<!-- c -->`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stC := &editor.State{Buffer: editor.NewBuffer(tc.md)}
+			if tc.caret >= 0 {
+				stC.Select(tc.caret, tc.caret)
+			} else {
+				stC.Select(stC.Buffer.Len(), stC.Buffer.Len())
+			}
+			d := Compute(stC, Options{})
+			var codeRed strings.Builder
+			for i := 0; i < len(d.Replacements); i++ {
+				r := d.Replacements[i]
+				for j := i + 1; j < len(d.Replacements); j++ {
+					o := d.Replacements[j]
+					if r.Start < o.End && o.Start < r.End {
+						t.Fatalf("overlapping replacements: %+v vs %+v", r, o)
+					}
+				}
+				if r.Color == wantRed {
+					codeRed.WriteString(r.Text)
+				}
+			}
+			if codeRed.String() != tc.wantCode {
+				t.Fatalf("got literal red code %q, want %q", codeRed.String(), tc.wantCode)
+			}
+			if len(d.TextBackgrounds) == 0 {
+				t.Fatal("expected inlineCodeBg TextBackground for HTML code")
+			}
+		})
+	}
+}

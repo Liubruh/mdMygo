@@ -259,11 +259,56 @@ func parseInlineHTMLOpenTag(s string) (tagName string, openLen int, attrs string
 	return name, end + 1, rawAttrs, sc, true
 }
 
+// matchBacktickCodeSpan matches a balanced 1- or 2-backtick inline code span starting at start.
+func matchBacktickCodeSpan(s string, start int) (closeEnd int, ok bool) {
+	n := len(s)
+	if start < 0 || start >= n || s[start] != '`' {
+		return 0, false
+	}
+	run := 1
+	for start+run < n && s[start+run] == '`' {
+		run++
+	}
+	if run > 2 {
+		return 0, false
+	}
+	for j := start + run; j < n; {
+		if s[j] != '`' {
+			j++
+			continue
+		}
+		cRun := 1
+		for j+cRun < n && s[j+cRun] == '`' {
+			cRun++
+		}
+		if cRun == run {
+			return j + run, true
+		}
+		j += cRun
+	}
+	return 0, false
+}
+
 // findMatchingHTMLCloseTag 从 contentStart 起查找与 tagName 平衡配对的闭合标签 </tagName>。
 func findMatchingHTMLCloseTag(s string, contentStart int, tagName string) (closeStart, closeEnd int, ok bool) {
 	depth := 1
 	n := len(s)
+	skipCode := tagName != "code"
 	for i := contentStart; i < n; {
+		if skipCode && s[i] == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		if skipCode && s[i] == '`' {
+			if end, ok := matchBacktickCodeSpan(s, i); ok {
+				i = end
+				continue
+			}
+			for i < n && s[i] == '`' {
+				i++
+			}
+			continue
+		}
 		if s[i] != '<' {
 			i++
 			continue
@@ -427,8 +472,8 @@ func lineHasStyledInlineHTML(line string, mathSpans, codeSpans [][2]int) bool {
 						mdLinkBounds = markdownLinkExcludeBounds(line, mathSpans)
 						mdLinksComputed = true
 					}
-					// Only treat plain color wrappers as inline when Compute's HTML scanner will not exclude them.
-					if !overlapsAny(i, closeEnd, mathSpans) && !overlapsAny(i, closeEnd, codeSpans) && !overlapsAny(i, closeEnd, mdLinkBounds) {
+					// Route wrappers containing Markdown links to the rich block off-caret; on-caret Step 14 skips hidden link ranges.
+					if !overlapsAny(i, closeEnd, mathSpans) && !overlapsAny(i, i+openLen, codeSpans) && !overlapsAny(closeStart, closeEnd, codeSpans) && !overlapsAny(i, closeEnd, mdLinkBounds) {
 						if _, ok := inlineTextColor(line[i:i+openLen], line[i+openLen:closeStart], &remaining); ok {
 							i += openLen
 							continue
@@ -516,7 +561,7 @@ func findInlineHTMLSpans(line string, exclude [][2]int) []inlineHTMLSpan {
 			}
 			if tagName, openLen, attrs, sc, ok := parseInlineHTMLOpenTag(line[i:]); ok && !sc {
 				if closeStart, closeEnd, found := findMatchingHTMLCloseTag(line, i+openLen, tagName); found {
-					if !overlapsAny(i, closeEnd, exclude) {
+					if !overlapsAny(i, i+openLen, exclude) && !overlapsAny(closeStart, closeEnd, exclude) {
 						href := ""
 						if tagName == "a" {
 							href = extractHTMLAttr(attrs, "href")
