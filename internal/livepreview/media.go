@@ -944,8 +944,7 @@ func compactNoteImageBlock(st *editor.State, line int, spec imageSpec, baseDir s
 
 func fitBlockImage(width, height int, spec imageSpec, availW float32) (float32, float32) {
 	if spec.WidthPx > 0 || spec.HeightPx > 0 || spec.ZoomPct > 0 {
-		fitMaxW := max(availW, min(float32(2400), max(spec.WidthPx, float32(width)*2.5)))
-		return fitImageSize(width, height, spec, fitMaxW, 0)
+		return fitImageSize(width, height, spec, availW, 0)
 	}
 	return fitImageSize(width, height, spec, availW, max(float32(520), availW*0.72))
 }
@@ -957,7 +956,7 @@ func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir st
 
 	availW := float32(860)
 	if viewportW > 200 {
-		availW = viewportW - 36
+		availW = max(float32(120), viewportW-36)
 	}
 	estH := float32(74)
 	if width, height := cachedImageSize(resolved); width > 0 && height > 0 {
@@ -1002,8 +1001,12 @@ func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir st
 
 			e.Padding(6, 0).Children(func() {
 				if entry != nil && (entry.src != nil || (entry.loading && entry.width > 0 && entry.height > 0)) {
-					imgW, imgH := fitBlockImage(entry.width, entry.height, spec, availW)
-					maxDragW := min(float32(2400), max(availW, float32(entry.width)*2.5, float32(1600)))
+					liveAvailW := availW
+					if bnd := e.LayoutBounds(); bnd.W > 48 {
+						liveAvailW = max(float32(80), bnd.W-8)
+					}
+					imgW, imgH := fitBlockImage(entry.width, entry.height, spec, liveAvailW)
+					maxDragW := min(float32(2400), max(liveAvailW, float32(entry.width)*2.5, float32(1600)))
 					now := c.Now()
 					reduceMotion := c.Preferences().ReduceMotion
 					draggingThis := uiState != nil && uiState.DragImgLine == blk.Line && uiState.DragImgTargetW > 0
@@ -1057,7 +1060,7 @@ func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir st
 
 					box := ui.Column(c).FillWidth().AlignItems(spec.Align).Gap(4)
 					boxHovered := box.Hovered()
-					stageAvailW := availW
+					stageAvailW := liveAvailW
 					if bnd := box.LayoutBounds(); bnd.W > 40 {
 						stageAvailW = bnd.W
 					}
@@ -1227,7 +1230,11 @@ func imageBlock(st *editor.State, line, lastLine int, spec imageSpec, baseDir st
 													if prevCurW > 0 && math.Abs(float64(prevCurW)-float64(finalW)) > 0.5 {
 														uiState.ImgAnimLine = blk.Line
 														uiState.ImgAnimCurW = prevCurW
-														uiState.ImgAnimTargetW = float32(finalW)
+														if float32(finalW) > liveAvailW {
+															uiState.ImgAnimTargetW = 0
+														} else {
+															uiState.ImgAnimTargetW = float32(finalW)
+														}
 														uiState.ImgAnimLastAt = now
 													}
 													writeImageWidthToBuffer(st.Buffer, blk.Line, blk.Line+(lastLine-line), spec, finalW)
@@ -1809,6 +1816,10 @@ func badgeRowBlock(
 				row := ui.Row(c.Key(fmt.Sprintf("badge-row-%d", blk.Line))).
 					FillWidth().Wrap().Gap(6).Justify(align).AlignItems(ui.Center)
 				rowHovered := row.Hovered()
+				rowMaxW := float32(320)
+				if bnd := e.LayoutBounds(); bnd.W > 48 {
+					rowMaxW = min(rowMaxW, max(float32(80), bnd.W-8))
+				}
 				var itemHandled bool
 				row.Children(func() {
 					for idx, sp := range specs {
@@ -1818,10 +1829,10 @@ func badgeRowBlock(
 
 						if entry != nil && entry.src != nil {
 							maxH := float32(160)
-							maxW := float32(320)
+							maxW := rowMaxW
 							if isLikelyBadgeSpec(sp) && sp.WidthPx == 0 && sp.HeightPx == 0 && sp.ZoomPct == 0 {
 								maxH = 26
-								maxW = 280
+								maxW = min(rowMaxW, float32(280))
 							}
 							w, h := fitImageSize(entry.width, entry.height, sp, maxW, maxH)
 							imgEl := ui.Image(c.Key(itemKey), entry.src).Size(w, h).Fit(ui.Contain).Radius(3)
