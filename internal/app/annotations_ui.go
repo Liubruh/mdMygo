@@ -1172,14 +1172,25 @@ func (w *WindowController) setAnnotationColorPreference(colName string) {
 	}
 }
 
-func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg config.Config, tab *EditorTab, viewW, viewH, minTop float32) {
+func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg config.Config, tab *EditorTab, edBounds ui.Rect, minTop float32) {
+	viewW, viewH := edBounds.W, edBounds.H
 	if tab == nil || tab.Editor == nil || tab.Editor.Buffer == nil {
 		return
 	}
 	if w.Palette.Open || w.Settings.Open || w.Finding || w.WorkspaceSearchOpen || w.QuickFinderOpen || w.BlockPickerOpen || (w.AI.open && w.AI.target.tab == tab) {
 		w.textColorPicker.open = false
 		w.annColorPicker.Reset()
+		if tab.LiveUI != nil {
+			tab.LiveUI.CellFormatBarRect = ui.Rect{}
+		}
 		return
+	}
+	if cellEd, ok := canFormatTableCell(tab); ok {
+		w.renderTableCellFormatBarForTab(c, cfg, tab, cellEd, edBounds, minTop)
+		return
+	}
+	if tab.LiveUI != nil {
+		tab.LiveUI.CellFormatBarRect = ui.Rect{}
 	}
 	sels := tab.Editor.Selections()
 	if len(sels) != 1 || sels[0].End() <= sels[0].Start() {
@@ -1331,6 +1342,155 @@ func (w *WindowController) renderSelectionAnnotationBarForTab(c *ui.Context, cfg
 		opts.Left = max(10, viewW-width-10)
 	}
 	annotbar.Render(c, opts)
+}
+
+func (w *WindowController) renderTableCellFormatBarForTab(c *ui.Context, cfg config.Config, tab *EditorTab, cellEd *editor.State, edBounds ui.Rect, minTop float32) {
+	resetBarAndPicker := func() {
+		tab.LiveUI.CellFormatBarRect = ui.Rect{}
+		if w.textColorPicker.targetEd == cellEd {
+			w.textColorPicker.open = false
+			w.textColorPicker.state.Reset()
+		}
+	}
+	cellSels := cellEd.Selections()
+	if len(cellSels) != 1 || cellSels[0].End() <= cellSels[0].Start() {
+		resetBarAndPicker()
+		return
+	}
+	selText := strings.TrimSpace(cellEd.Buffer.Slice(cellSels[0].Start(), cellSels[0].End()))
+	if selText == "" {
+		resetBarAndPicker()
+		return
+	}
+	cellBounds := tab.LiveUI.CellEditorBounds
+	if cellBounds.W <= 0 || cellBounds.H <= 0 {
+		resetBarAndPicker()
+		return
+	}
+	cr, ok := cellEd.Rect(cellSels[0].Start())
+	if ok {
+		cr.X += cellBounds.X - edBounds.X
+		cr.Y += cellBounds.Y - edBounds.Y
+	} else {
+		cr = ui.Rect{
+			X: cellBounds.X - edBounds.X,
+			Y: cellBounds.Y - edBounds.Y,
+			W: cellBounds.W,
+			H: min(cellBounds.H, float32(cfg.FontSize)*cfg.LineHeight),
+		}
+		ok = true
+	}
+	if !ok || cr.H <= 0 {
+		resetBarAndPicker()
+		return
+	}
+
+	const barH = float32(32)
+	if minTop < 10 {
+		minTop = 10
+	}
+	px := max(12, cr.X)
+	py := cr.Y - barH - 8
+	if py < minTop {
+		py = cr.Y + cr.H + 8
+	}
+	if edBounds.H > 0 && py+barH > edBounds.H-8 {
+		py = max(minTop, edBounds.H-barH-8)
+	}
+	maxBarW := float32(0)
+	if edBounds.W > 24 {
+		maxBarW = edBounds.W - 20
+	}
+
+	t := c.Theme()
+	copied := c.Now().Before(w.SelBarCopiedUntil)
+	if copied {
+		c.AnimationFrame()
+	}
+	copyIcon := icons.Copy
+	var copyCol *ui.Color
+	if copied {
+		copyIcon = icons.Check
+		okCol := t.Success
+		copyCol = &okCol
+	}
+
+	var pendingAction func()
+	wrapAction := func(key string, icon *ui.SVG, label, prefix, suffix, placeholder string) annotbar.Action {
+		return annotbar.Action{
+			Key: key, Icon: icon, Label: label,
+			OnClick: func() {
+				pendingAction = func() {
+					if toggleWrapInEditor(cellEd, prefix, suffix, placeholder) {
+						w.syncActiveTableCellToHost(tab)
+					}
+					c.AnimationFrame()
+				}
+			},
+		}
+	}
+
+	styleActions := []annotbar.Action{
+		wrapAction("cell-bold", icons.TextBold, i18n.T("加粗 (Ctrl+B)", "Bold (Ctrl+B)"), "**", "**", i18n.T("加粗文本", "bold")),
+		wrapAction("cell-italic", icons.TextItalic, i18n.T("斜体 (Ctrl+I)", "Italic (Ctrl+I)"), "*", "*", i18n.T("斜体文本", "italic")),
+		wrapAction("cell-strike", icons.TextStrike, i18n.T("删除线 (Ctrl+Shift+X)", "Strikethrough (Ctrl+Shift+X)"), "~~", "~~", i18n.T("删除线文本", "strikethrough")),
+		wrapAction("cell-code", icons.CodeSource, i18n.T("行内代码 (Ctrl+E)", "Inline Code (Ctrl+E)"), "`", "`", "code"),
+		wrapAction("cell-link", icons.Link, i18n.T("超链接 (Ctrl+K)", "Link (Ctrl+K)"), "[", "](https://)", i18n.T("链接文字", "link text")),
+	}
+	extraActions := []annotbar.Action{
+		w.textColorActionForEditor(c, tab, cellEd, cellSels[0], func() {
+			w.syncActiveTableCellToHost(tab)
+		}),
+		{
+			Key: "cell-copy", Icon: copyIcon, Label: i18n.T("复制", "Copy"), Color: copyCol,
+			OnClick: func() {
+				pendingAction = func() {
+					clipText := selText
+					if w.currentConfig().EnableLivePreview {
+						if md := livepreview.CopyMarkdownForSelections(cellEd.Buffer, cellEd.Selections()); md != "" {
+							clipText = md
+						}
+					}
+					c.WriteClipboard(clipText)
+					w.SelBarCopiedUntil = c.Now().Add(900 * time.Millisecond)
+					c.AnimationFrame()
+				}
+			},
+		},
+	}
+
+	opts := annotbar.Options{
+		Key:          "table-cell-fmt-bar",
+		Left:         px,
+		Top:          py,
+		MaxWidth:     maxBarW,
+		GlassEffect:  cfg.GlassEffect,
+		DarkSurface:  t.Dark,
+		StyleActions: styleActions,
+		ExtraActions: extraActions,
+	}
+	barW := opts.Width()
+	if maxBarW > 0 && barW > maxBarW {
+		barW = maxBarW
+	}
+	if edBounds.W > 0 && px+barW > edBounds.W-12 {
+		px = max(12, edBounds.W-barW-12)
+		opts.Left = px
+	}
+	tab.LiveUI.CellFormatBarRect = ui.Rect{X: px, Y: py, W: barW, H: barH}
+	if tab.LiveUI.TableCellPopoverOpen {
+		// Lift above the math-cell ui.Overlay popover using window-space coordinates.
+		ui.Overlay(c, func() {
+			opts.Left = edBounds.X + px
+			opts.Top = edBounds.Y + py
+			annotbar.Render(c, opts)
+		})
+	} else {
+		annotbar.Render(c, opts)
+	}
+	if pendingAction != nil {
+		pendingAction()
+	}
 }
 
 // renderAnnotationPanel 渲染右侧极简 Typora 即时渲染批注侧栏：
