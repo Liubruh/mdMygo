@@ -51,14 +51,49 @@ func TextColorAt(b *editor.Buffer, offset int) (ui.Color, bool) {
 	return ui.Color{}, false
 }
 
+func enclosingTextColor(line string, htmlSpans []inlineHTMLSpan, lo, hi int) (ui.Color, bool) {
+	for i := len(htmlSpans) - 1; i >= 0; i-- {
+		hs := htmlSpans[i]
+		if hs.openEnd > hs.start && hs.openEnd <= lo && hi <= hs.closeStart {
+			if col, ok := textColorTag(line[hs.start:hs.openEnd]); ok {
+				return col, true
+			}
+		}
+	}
+	return ui.Color{}, false
+}
+
 // A MyGo replacement is one cursor step. Short highlights can be colored one
 // character at a time. The editor overlays replacements on all previous runs,
 // so use the existing rich paragraph renderer for large amounts of color.
 const maxInlineColorRunes = 160
 
+func bodyHasNonCodeSpecial(body string) bool {
+	n := len(body)
+	for i := 0; i < n; {
+		if body[i] == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		if body[i] == '`' {
+			end, ok := matchBacktickCodeSpan(body, i)
+			if !ok {
+				return true
+			}
+			i = end
+			continue
+		}
+		if body[i] == '<' || body[i] == '$' {
+			return true
+		}
+		i++
+	}
+	return false
+}
+
 func inlineTextColor(open, body string, remaining *int) (ui.Color, bool) {
 	color, ok := textColorTag(open)
-	if !ok || strings.ContainsAny(body, "<`$") {
+	if !ok || bodyHasNonCodeSpecial(body) {
 		return ui.Color{}, false
 	}
 	*remaining -= utf8.RuneCountInString(body)
@@ -90,15 +125,8 @@ func appendInlineColoredReplacements(
 ) {
 	j := spanIdx + 1
 	for pos := hs.openEnd; pos < hs.closeStart; {
-		skipped := false
-		for _, hr := range hiddenRanges {
-			if hr[0] <= pos && pos < hr[1] {
-				pos = min(hr[1], hs.closeStart)
-				skipped = true
-				break
-			}
-		}
-		if skipped {
+		if end := spanEndAtRange(pos, hiddenRanges); end > pos {
+			pos = min(end, hs.closeStart)
 			continue
 		}
 		for j < len(htmlSpans) && (htmlSpans[j].tag != "entity" || htmlSpans[j].end <= pos) {
@@ -444,6 +472,20 @@ func (lc *lineColorCursor) codeElementBounds(seg mdInlineSeg, minStart, limitEnd
 }
 
 func (lc *lineColorCursor) applyOutsideSeg(seg mdInlineSeg) {
+	if seg.kind == mdSpanCode || seg.kind == mdSpanMath {
+		cs, ce, ok := lc.codeElementBounds(seg, 0, len(lc.line))
+		if !ok || lc.lineSelEnd <= cs || lc.lineSelStart >= ce || overlapsAny(cs, ce, lc.protected) {
+			return
+		}
+		if lc.open == "" {
+			lc.trackSel(lc.base+max(cs, lc.lineSelStart)+*lc.delta, lc.base+min(ce, lc.lineSelEnd)+*lc.delta)
+			return
+		}
+		lc.emit(cs, cs, lc.open)
+		lc.trackSel(lc.base+max(cs, lc.lineSelStart)+*lc.delta, lc.base+min(ce, lc.lineSelEnd)+*lc.delta)
+		lc.emit(ce, ce, lc.close)
+		return
+	}
 	if !isEditableColorSeg(seg) {
 		return
 	}
@@ -525,6 +567,12 @@ func (lc *lineColorCursor) applyWrapper(tag inlineHTMLSpan, wSegs []mdInlineSeg,
 
 	if sameColor {
 		for _, seg := range wSegs {
+			if seg.kind == mdSpanCode || seg.kind == mdSpanMath {
+				if cs, ce, ok := lc.codeElementBounds(seg, bodyStart, bodyEnd); ok && lc.lineSelEnd > cs && lc.lineSelStart < ce {
+					lc.trackSel(lc.base+max(cs, lc.lineSelStart)+*lc.delta, lc.base+min(ce, lc.lineSelEnd)+*lc.delta)
+				}
+				continue
+			}
 			if !isEditableColorSeg(seg) {
 				continue
 			}
@@ -576,8 +624,16 @@ func (lc *lineColorCursor) applyWrapper(tag inlineHTMLSpan, wSegs []mdInlineSeg,
 	}
 
 	segParts := make([][][2]int, len(wSegs))
+	codeSegSelected := make([]bool, len(wSegs))
 	hasAny := false
 	for idx, seg := range wSegs {
+		if seg.kind == mdSpanCode || seg.kind == mdSpanMath {
+			if cs, ce, ok := lc.codeElementBounds(seg, bodyStart, bodyEnd); ok && lc.lineSelEnd > cs && lc.lineSelStart < ce && !overlapsAny(cs, ce, lc.protected) {
+				codeSegSelected[idx] = true
+				hasAny = true
+			}
+			continue
+		}
 		parts := validSegParts(lc.line, seg, lc.lineSelStart, lc.lineSelEnd, lc.protected, lc.open, lc.close)
 		if len(parts) > 0 {
 			segParts[idx] = parts
@@ -614,8 +670,18 @@ func (lc *lineColorCursor) applyWrapper(tag inlineHTMLSpan, wSegs []mdInlineSeg,
 		seg := wSegs[idx]
 		if seg.kind == mdSpanCode || seg.kind == mdSpanMath {
 			if cs, ce, ok := lc.codeElementBounds(seg, prevEnd, bodyEnd); ok {
-				lc.emit(cs, cs, oldOpen)
-				lc.emit(ce, ce, oldClose)
+				if codeSegSelected[idx] {
+					if lc.open != "" {
+						lc.emit(cs, cs, lc.open)
+					}
+					lc.trackSel(lc.base+max(cs, lc.lineSelStart)+*lc.delta, lc.base+min(ce, lc.lineSelEnd)+*lc.delta)
+					if lc.close != "" {
+						lc.emit(ce, ce, lc.close)
+					}
+				} else if !overlapsAny(cs, ce, lc.protected) {
+					lc.emit(cs, cs, oldOpen)
+					lc.emit(ce, ce, oldClose)
+				}
 				if ce > prevEnd {
 					prevEnd = ce
 				}
@@ -729,7 +795,8 @@ func applyLineTextColor(lc *lineColorCursor) {
 }
 
 // SetSelectionTextColor colors Markdown prose without spanning line breaks or
-// changing the text inside code, formulas, links' destinations or block markers.
+// changing links' destinations or block markers; inline code and inline math are
+// wrapped outside their delimiters without altering code or formula syntax.
 // An empty color removes the formatting. All edits share one undo step.
 func SetSelectionTextColor(st *editor.State, color string) bool {
 	if st == nil || st.ReadOnly || st.Buffer == nil || len(st.Selections()) != 1 {

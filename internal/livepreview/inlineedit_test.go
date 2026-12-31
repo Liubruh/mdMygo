@@ -261,6 +261,72 @@ func TestInsertStyledTextColorAndCodeClosingOrder(t *testing.T) {
 	}
 }
 
+func TestInsertStyledTextColorAndCodeMultipleChars(t *testing.T) {
+	st := &editor.State{Buffer: editor.NewBuffer("")}
+	style := InlineStyle{Color: "#EF4444", Code: true}
+	if !InsertStyledText(st, "h", style) {
+		t.Fatal("expected insert 'h' to succeed")
+	}
+	if !InsertStyledText(st, "e", style) {
+		t.Fatal("expected insert 'e' to succeed")
+	}
+	const openTag = `<span style="color:#EF4444">`
+	const closeTag = `</span>`
+	want := openTag + "`he`" + closeTag
+	if got := st.Buffer.String(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	dec := Compute(st, Options{})
+	wantColor, ok := textColorTag(openTag)
+	if !ok {
+		t.Fatal("expected #EF4444 span color to parse")
+	}
+	hiddenRanges := [][2]int{
+		{0, len(openTag)},
+		{len(openTag), len(openTag) + 1},
+		{len(openTag) + 3, len(openTag) + 4},
+		{len(want) - len(closeTag), len(want)},
+	}
+	for _, hr := range hiddenRanges {
+		found := false
+		for _, r := range dec.Replacements {
+			if r.Start == hr[0] && r.End == hr[1] && r.Text == "" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected hidden replacement for %q [%d,%d), got %+v", want[hr[0]:hr[1]], hr[0], hr[1], dec.Replacements)
+		}
+	}
+	for _, ch := range []struct {
+		off  int
+		text string
+	}{
+		{len(openTag) + 1, "h"},
+		{len(openTag) + 2, "e"},
+	} {
+		found := false
+		for _, r := range dec.Replacements {
+			if r.Start == ch.off && r.End == ch.off+1 && r.Text == ch.text && r.Color == wantColor {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected red replacement for %q at %d, got %+v", ch.text, ch.off, dec.Replacements)
+		}
+	}
+	for i := 0; i < len(dec.Replacements); i++ {
+		for j := i + 1; j < len(dec.Replacements); j++ {
+			a, b := dec.Replacements[i], dec.Replacements[j]
+			if a.Start < b.End && b.Start < a.End {
+				t.Fatalf("overlapping replacements: %+v and %+v", a, b)
+			}
+		}
+	}
+}
+
 func TestCombinedBoldItalicWrappers(t *testing.T) {
 	st := &editor.State{Buffer: editor.NewBuffer("")}
 	both := InlineStyle{Bold: true, Italic: true}

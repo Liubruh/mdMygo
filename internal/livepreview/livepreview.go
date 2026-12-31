@@ -944,18 +944,35 @@ func Compute(st *editor.State, opts Options) Decorations {
 			}
 		}
 
+		mdLinkBounds := markdownLinkExcludeBounds(line, mathSpans)
+		htmlExclude := make([][2]int, 0, len(mathSpans)+len(codeBounds)+len(mdLinkBounds))
+		htmlExclude = append(htmlExclude, mathSpans...)
+		htmlExclude = append(htmlExclude, codeBounds...)
+		htmlExclude = append(htmlExclude, mdLinkBounds...)
+		htmlSpans := findInlineHTMLSpans(line, htmlExclude)
+		var htmlCodeBounds [][2]int
+		for _, hs := range htmlSpans {
+			if hs.isCode && hs.openEnd < hs.closeStart {
+				htmlCodeBounds = append(htmlCodeBounds, [2]int{hs.openEnd, hs.closeStart})
+			}
+		}
+
 		// 9. 行内数学公式 $...$（仅光标触碰该公式区间时展开）
 		for _, ms := range mathSpans {
-			if caretTouchesRange(sels, start+ms[0], start+ms[1]) {
+			if overlapsAny(ms[0], ms[1], htmlCodeBounds) || caretTouchesRange(sels, start+ms[0], start+ms[1]) {
 				continue
 			}
 			formatted := mathfmt.FormatInline(line[ms[0]+1 : ms[1]-1])
 			if formatted != "" {
-				out.Replacements = append(out.Replacements, editor.Replacement{
+				repl := editor.Replacement{
 					Start: start + ms[0],
 					End:   start + ms[1],
 					Text:  formatted,
-				})
+				}
+				if col, ok := enclosingTextColor(line, htmlSpans, ms[0], ms[1]); ok {
+					repl.Color = col
+				}
+				out.Replacements = append(out.Replacements, repl)
 			}
 		}
 
@@ -970,6 +987,9 @@ func Compute(st *editor.State, opts Options) Decorations {
 		}
 		inlineHidden := make([][2]int, 0, len(inlineSpans)*2)
 		for _, sp := range inlineSpans {
+			if overlapsAny(sp.openStart, sp.closeEnd, htmlCodeBounds) {
+				continue
+			}
 			if sp.isCode && sp.openEnd < sp.closeStart {
 				out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
 					Start: start + sp.openEnd,
@@ -989,14 +1009,14 @@ func Compute(st *editor.State, opts Options) Decorations {
 
 		// 11. 链接 [label](url) 隐藏括号与目标地址（支持含成对括号的维基百科 URL 与本地文件名），
 		//     并在末尾呈现精致可点击跳转微图标（同时支持 Ctrl+点击链接任意位置跳转）
-		mdLinkBounds := markdownLinkExcludeBounds(line, mathSpans)
 		for _, lk := range findMarkdownLinks(line) {
-			if lk.isImage || overlapsAny(lk.start, lk.end, mathSpans) {
+			if lk.isImage || overlapsAny(lk.start, lk.end, mathSpans) || overlapsAny(lk.start, lk.end, htmlCodeBounds) {
 				continue
 			}
 			if caretTouchesRange(sels, start+lk.start, start+lk.end) {
 				continue
 			}
+			inlineHidden = append(inlineHidden, [2]int{lk.openStart, lk.openEnd}, [2]int{lk.tailStart, lk.tailEnd})
 			out.Replacements = append(out.Replacements,
 				editor.Replacement{Start: start + lk.openStart, End: start + lk.openEnd},
 			)
@@ -1013,12 +1033,13 @@ func Compute(st *editor.State, opts Options) Decorations {
 			wikiTint = ui.RGBA(37, 99, 235, 0.10)
 		}
 		for _, wl := range findWikiLinks(line) {
-			if overlapsAny(wl.start, wl.end, mathSpans) || overlapsAny(wl.start, wl.end, codeBounds) {
+			if overlapsAny(wl.start, wl.end, mathSpans) || overlapsAny(wl.start, wl.end, codeBounds) || overlapsAny(wl.start, wl.end, htmlCodeBounds) {
 				continue
 			}
 			if caretTouchesRange(sels, start+wl.start, start+wl.end) {
 				continue
 			}
+			inlineHidden = append(inlineHidden, [2]int{wl.start, wl.openEnd}, [2]int{wl.tailStart, wl.end})
 			if wl.openEnd < wl.tailStart {
 				out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
 					Start: start + wl.openEnd,
@@ -1038,22 +1059,20 @@ func Compute(st *editor.State, opts Options) Decorations {
 
 		// 13. 脚注引用 [^1]：渲染为可点击上标胶囊，点击弹出注文预览卡片并支持一键跳转定义行
 		for _, fn := range findFootnoteRefs(line) {
-			if overlapsAny(fn.start, fn.end, mathSpans) || overlapsAny(fn.start, fn.end, codeBounds) {
+			if overlapsAny(fn.start, fn.end, mathSpans) || overlapsAny(fn.start, fn.end, codeBounds) || overlapsAny(fn.start, fn.end, htmlCodeBounds) {
 				continue
 			}
 			if caretTouchesRange(sels, start+fn.start, start+fn.end) {
 				continue
 			}
 			def, hasDef := fnDefs[fn.id]
+			inlineHidden = append(inlineHidden, [2]int{fn.start, fn.end})
 			out.Replacements = append(out.Replacements, footnoteBadge(start+fn.start, start+fn.end, fn.id, def, hasDef, i, opts.UIState))
 		}
 
 		// 14. 词元级行内 HTML 标签与实体（行内 HTML 标签始终隐藏，仅 HTML 注释与实体在光标触碰时保留源码可见）
-		htmlExclude := make([][2]int, 0, len(mathSpans)+len(codeBounds)+len(mdLinkBounds))
-		htmlExclude = append(htmlExclude, mathSpans...)
-		htmlExclude = append(htmlExclude, codeBounds...)
-		htmlExclude = append(htmlExclude, mdLinkBounds...)
-		for _, cm := range findInlineHTMLComments(line, htmlExclude) {
+		commentExclude := append(htmlExclude, htmlCodeBounds...)
+		for _, cm := range findInlineHTMLComments(line, commentExclude) {
 			if !caretTouchesRange(sels, start+cm[0], start+cm[1]) {
 				out.Replacements = append(out.Replacements, editor.Replacement{Start: start + cm[0], End: start + cm[1]})
 			}
@@ -1064,16 +1083,32 @@ func Compute(st *editor.State, opts Options) Decorations {
 			markBg = ui.RGBA(250, 204, 21, 0.28)
 			kbdBg = ui.RGBA(255, 255, 255, 0.12)
 		}
-		htmlSpans := findInlineHTMLSpans(line, htmlExclude)
 		handledEntity := make([]bool, len(htmlSpans))
+		coloredByInline := make([]bool, len(htmlSpans))
 		remaining := maxInlineColorRunes
 		for idx, hs := range htmlSpans {
 			if hs.openEnd < hs.closeStart {
 				if color, ok := inlineTextColor(line[hs.start:hs.openEnd], line[hs.openEnd:hs.closeStart], &remaining); ok {
+					coloredByInline[idx] = true
 					appendInlineColoredReplacements(&out.Replacements, line, start, hs, color, htmlSpans, idx, handledEntity, sels, inlineHidden)
 				}
 				switch {
 				case hs.isCode:
+					enclosingColored := false
+					for p := 0; p < idx; p++ {
+						if coloredByInline[p] && htmlSpans[p].openEnd <= hs.start && hs.end <= htmlSpans[p].closeStart {
+							enclosingColored = true
+							break
+						}
+					}
+					if !enclosingColored {
+						if col, ok := enclosingTextColor(line, htmlSpans, hs.start, hs.end); ok {
+							if n := utf8.RuneCountInString(line[hs.openEnd:hs.closeStart]); remaining-n >= 0 {
+								remaining -= n
+								appendInlineColoredReplacements(&out.Replacements, line, start, hs, col, htmlSpans, idx, handledEntity, sels, inlineHidden)
+							}
+						}
+					}
 					out.TextBackgrounds = append(out.TextBackgrounds, editor.TextBackground{
 						Start: start + hs.openEnd,
 						End:   start + hs.closeStart,
