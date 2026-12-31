@@ -342,7 +342,8 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 				})
 			}
 			if tab.LiveUI.TableLine >= 0 {
-				tab.LiveUI.CloseTableEditor()
+				livepreview.CommitTableCell(tab.Editor.Buffer, tab.LiveUI)
+				w.syncTabBufferToHost(tab)
 			}
 			if tab.LiveUI.CodeLine >= 0 {
 				for _, sess := range tab.LiveUI.CodeSessions {
@@ -3097,6 +3098,16 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 				if edBounds.W > 120 {
 					tab.lastViewportW = edBounds.W
 				}
+				if tab.LiveUI != nil && tab.LiveUI.TableLine >= 0 {
+					if w.ActivePane == paneIdx {
+						ppx, ppy, over := edBox.PointerPosition()
+						tab.LiveUI.CellFormatBarActive = (w.textColorPicker.open && w.textColorPicker.tabID == tab.ID && w.textColorPicker.targetEd == tab.LiveUI.CellEditor) ||
+							(tab.LiveUI.CellFormatBarRect.W > 0 && over && tab.LiveUI.CellFormatBarRect.Contains(ppx, ppy))
+					} else {
+						tab.LiveUI.CellFormatBarActive = false
+						tab.LiveUI.CellFormatBarRect = ui.Rect{}
+					}
+				}
 				edBox.Children(func() {
 					edEl := editor.View(c.Key(fmt.Sprintf("md-editor-%d-%d", paneIdx, tab.ID)), tab.Editor).
 						Fill().FocusRingColor(ui.Transparent).
@@ -3247,7 +3258,7 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 						}
 						w.renderSlashMenuForTab(c, cfg, tab, edBounds.W, edBounds.H)
 						w.renderWikiLinkMenuForTab(c, cfg, tab, edBounds.W, edBounds.H)
-						w.renderSelectionAnnotationBarForTab(c, cfg, tab, edBounds.W, edBounds.H, floatMinTop)
+						w.renderSelectionAnnotationBarForTab(c, cfg, tab, edBounds, floatMinTop)
 						w.Guard.RenderUI(c, "ai", func() {
 							w.renderAIInlinePopoverForTab(c, cfg, tab, edBounds.W, edBounds.H, floatMinTop)
 						})

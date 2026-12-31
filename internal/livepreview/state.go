@@ -352,6 +352,9 @@ type InteractiveState struct {
 	CellDecHead          int
 	CellNeedFocus        bool // 单元格刚切换或点击时请求键盘焦点
 	CellCodeBgs          []editor.TextBackground
+	CellEditorBounds     ui.Rect
+	CellFormatBarRect    ui.Rect
+	CellFormatBarActive  bool
 	cellFit              subEditorFitState
 	cellPress            htmlBlockPressState
 	CellUsePopover       bool // 含行内 LaTeX 公式的单元格采用原地渲染 + 锚定浮层编辑
@@ -566,6 +569,9 @@ func (s *InteractiveState) Reset() {
 	s.CellDecHead = -1
 	s.CellNeedFocus = false
 	s.CellCodeBgs = nil
+	s.CellEditorBounds = ui.Rect{}
+	s.CellFormatBarRect = ui.Rect{}
+	s.CellFormatBarActive = false
 	s.CellUsePopover = false
 	s.TableCellPopoverOpen = false
 	s.cellFit = subEditorFitState{}
@@ -1638,6 +1644,9 @@ func (s *InteractiveState) SelectTableCell(tableLine, row, col int, initialText 
 	s.TableCellPopoverOpen = usePop
 	s.CellNeedFocus = true
 	s.CellCodeBgs = nil
+	s.CellEditorBounds = ui.Rect{}
+	s.CellFormatBarRect = ui.Rect{}
+	s.CellFormatBarActive = false
 	s.cellFit.resetEdit()
 	s.Rev++
 }
@@ -1671,6 +1680,9 @@ func (s *InteractiveState) SelectTableAxis(tableLine int, kind string, idx int) 
 	s.CellDecHead = -1
 	s.CellNeedFocus = false
 	s.CellCodeBgs = nil
+	s.CellEditorBounds = ui.Rect{}
+	s.CellFormatBarRect = ui.Rect{}
+	s.CellFormatBarActive = false
 	s.CellUsePopover = false
 	s.TableCellPopoverOpen = false
 	s.TableSelKind = kind
@@ -1702,6 +1714,9 @@ func (s *InteractiveState) CloseTableEditor() {
 	s.CellDecHead = -1
 	s.CellNeedFocus = false
 	s.CellCodeBgs = nil
+	s.CellEditorBounds = ui.Rect{}
+	s.CellFormatBarRect = ui.Rect{}
+	s.CellFormatBarActive = false
 	s.CellUsePopover = false
 	s.TableCellPopoverOpen = false
 	s.cellFit.resetEdit()

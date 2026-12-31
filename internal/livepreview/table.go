@@ -969,42 +969,55 @@ func resolveCompactNoteTableWidths(c *ui.Context, td TableData, availW float32, 
 	return out, totalW, false
 }
 
+// SyncTableCell flushes any unsynced inline cell editor draft into the table at uiState.TableLine
+// (preserving the leading '|' so block anchors stay stable) while keeping the cell editor open.
+func SyncTableCell(buf *editor.Buffer, uiState *InteractiveState) bool {
+	if uiState == nil || uiState.TableLine < 0 {
+		return false
+	}
+	if buf == nil || uiState.CellEditor == nil || uiState.CellEditor.Buffer == nil ||
+		uiState.CellEditor.Buffer.Version() == uiState.CellEditorSyncVer {
+		return false
+	}
+	uiState.CellEditorSyncVer = uiState.CellEditor.Buffer.Version()
+	val := editableToCellMarkdown(uiState.CellEditor.Buffer.String())
+	uiState.CellDraft = val
+	startLine := uiState.TableLine
+	if startLine < 0 || startLine+1 >= buf.LineCount() ||
+		!strings.HasPrefix(strings.TrimSpace(buf.Line(startLine)), "|") || !isTableDelimiter(buf.Line(startLine+1)) {
+		return false
+	}
+	endLine := startLine + 1
+	for endLine+1 < buf.LineCount() && strings.HasPrefix(strings.TrimSpace(buf.Line(endLine+1)), "|") {
+		endLine++
+	}
+	liveLines := make([]string, 0, endLine-startLine+1)
+	for i := startLine; i <= endLine; i++ {
+		liveLines = append(liveLines, buf.Line(i))
+	}
+	cur := ParseTable(liveLines)
+	if len(cur.Headers) == 0 {
+		return false
+	}
+	cur.SetCell(uiState.TableRow, uiState.TableCol, val)
+	formatted := FormatTable(cur)
+	startOff := buf.Offset(editor.Pos{Line: startLine, Col: 0})
+	endOff := buf.Offset(editor.Pos{Line: endLine, Col: len(buf.Line(endLine))})
+	if len(formatted) > 0 && startOff < endOff && buf.Slice(startOff, startOff+1) == formatted[:1] {
+		buf.Edit(editor.Edit{Start: startOff + 1, End: endOff, Text: formatted[1:]})
+	} else {
+		buf.Edit(editor.Edit{Start: startOff, End: endOff, Text: formatted})
+	}
+	return true
+}
+
 // CommitTableCell flushes any unsynced inline cell editor draft into the table at uiState.TableLine
 // (preserving the leading '|' so block anchors stay stable) and closes the table editor.
 func CommitTableCell(buf *editor.Buffer, uiState *InteractiveState) {
 	if uiState == nil || uiState.TableLine < 0 {
 		return
 	}
-	if buf != nil && uiState.CellEditor != nil && uiState.CellEditor.Buffer != nil &&
-		uiState.CellEditor.Buffer.Version() != uiState.CellEditorSyncVer {
-		uiState.CellEditorSyncVer = uiState.CellEditor.Buffer.Version()
-		val := editableToCellMarkdown(uiState.CellEditor.Buffer.String())
-		uiState.CellDraft = val
-		startLine := uiState.TableLine
-		if startLine >= 0 && startLine+1 < buf.LineCount() &&
-			strings.HasPrefix(strings.TrimSpace(buf.Line(startLine)), "|") && isTableDelimiter(buf.Line(startLine+1)) {
-			endLine := startLine + 1
-			for endLine+1 < buf.LineCount() && strings.HasPrefix(strings.TrimSpace(buf.Line(endLine+1)), "|") {
-				endLine++
-			}
-			liveLines := make([]string, 0, endLine-startLine+1)
-			for i := startLine; i <= endLine; i++ {
-				liveLines = append(liveLines, buf.Line(i))
-			}
-			cur := ParseTable(liveLines)
-			if len(cur.Headers) > 0 {
-				cur.SetCell(uiState.TableRow, uiState.TableCol, val)
-				formatted := FormatTable(cur)
-				startOff := buf.Offset(editor.Pos{Line: startLine, Col: 0})
-				endOff := buf.Offset(editor.Pos{Line: endLine, Col: len(buf.Line(endLine))})
-				if len(formatted) > 0 && startOff < endOff && buf.Slice(startOff, startOff+1) == formatted[:1] {
-					buf.Edit(editor.Edit{Start: startOff + 1, End: endOff, Text: formatted[1:]})
-				} else {
-					buf.Edit(editor.Edit{Start: startOff, End: endOff, Text: formatted})
-				}
-			}
-		}
-	}
+	SyncTableCell(buf, uiState)
 	uiState.CloseTableEditor()
 }
 
@@ -1111,7 +1124,7 @@ func compactNoteTableBlock(st *editor.State, first, last int, fontFamily string,
 
 			e.Padding(4, 0).Children(func() {
 				wrap := ui.Box(c.Key(fmt.Sprintf("cnt-wrap-%d", blk.Line))).FillWidth()
-				if uiState != nil && uiState.TableLine == blk.Line && wrap.PressedOutside() {
+				if uiState != nil && uiState.TableLine == blk.Line && !uiState.CellFormatBarActive && wrap.PressedOutside() {
 					flushCellEdit()
 					uiState.CloseTableEditor()
 				}
@@ -1291,6 +1304,9 @@ func compactNoteTableBlock(st *editor.State, first, last int, fontFamily string,
 							AttachSubEditorCodePills(pillWrap, cellEd, uiState.CellCodeBgs)
 							pillWrap.Children(func() {
 								edEl := editor.View(c.Key(cellKey+"-ed"), cellEd).FillWidth().FocusRingColor(ui.Transparent)
+								if b := edEl.Bounds(); b.W > 0 && b.H > 0 {
+									uiState.CellEditorBounds = b
+								}
 								guardSubEditorFitContent(edEl, cellEd, &uiState.cellFit, cellKeyID, 0)
 								if uiState.CellNeedFocus {
 									edEl.Focus()
@@ -1844,7 +1860,7 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 				tableHovered := tableWrap.Hovered()
 
 				// 仅在未打开弹出菜单且未在拖拽时，点击表格外部自动退出编辑态
-				if isTableActive && !uiState.TableMenuOpen && !uiState.TableCellPopoverOpen && !isTableDragging && tableWrap.PressedOutside() {
+				if isTableActive && !uiState.TableMenuOpen && !uiState.TableCellPopoverOpen && !isTableDragging && !uiState.CellFormatBarActive && tableWrap.PressedOutside() {
 					flushCellEdit()
 					uiState.CloseTableEditor()
 					isTableActive = false
@@ -2224,6 +2240,9 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 												pillWrap.Children(func() {
 													edEl := editor.View(c.Key(cellKey+"-ed"), cellEd).
 														Grow(1).FillWidth().FocusRingColor(ui.Transparent)
+													if b := edEl.Bounds(); b.W > 0 && b.H > 0 {
+														uiState.CellEditorBounds = b
+													}
 													fallbackCellH := float32(0)
 													if liveLay != nil && liveLay.MeasuredRowH[rowIdx] > cellPadV*2 {
 														fallbackCellH = liveLay.MeasuredRowH[rowIdx] - cellPadV*2
@@ -2350,7 +2369,8 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 										})
 										if popEdActive && cellEd != nil {
 											popOpen := uiState.TableCellPopoverOpen
-											ui.PopoverBase(c, cellBox, &popOpen, func(panel ui.Element) {
+											ui.Overlay(c, func() {
+												panel := ui.Box(c).Role(ui.RolePopup).AttachTo(cellBox, ui.AnchorBottomStart, ui.AnchorTopStart).OnClick(func() {})
 												panel.Margin(4, 0, 0, 0).MinWidth(clampFloat32(colWidths[colIdx], 240, 440)).MaxWidth(480).
 													Transition(uianim.MicroPop())
 												styleMenuPanel(fmt.Sprintf("tbl-cellpop-%d-%d-%d", blk.Line, rowIdx, colIdx), panel)
@@ -2361,6 +2381,9 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 														inBox.Children(func() {
 															edEl := editor.View(c.Key(cellKey+"-ed"), cellEd).
 																FillWidth().FocusRingColor(ui.Transparent)
+															if b := edEl.Bounds(); b.W > 0 && b.H > 0 {
+																uiState.CellEditorBounds = b
+															}
 															if uiState.CellNeedFocus {
 																edEl.Focus()
 																uiState.CellNeedFocus = false
@@ -2373,9 +2396,12 @@ func tableBlock(st *editor.State, first, last int, fontFamily string, baseSize f
 															mutateTable(func(d *TableData) { d.SetCell(rowIdx, colIdx, val) })
 														}
 														ui.Text(c, i18n.T("实时预览 · Tab 下一格 · Esc 完成", "Live preview · Tab next · Esc done")).
-															FontSize(10.5).TextColor(faintText)
+															FontSize(10.5).TextColor(faintText).KeepFocus()
 													})
 												})
+												if panel.OverlayShortcut(0, ui.KeyEscape) || (!uiState.CellFormatBarActive && panel.PressedOutside()) {
+													popOpen = false
+												}
 											})
 											if !popOpen && uiState.TableLine == blk.Line && uiState.TableRow == rowIdx && uiState.TableCol == colIdx {
 												flushCellEdit()

@@ -1714,6 +1714,14 @@ func isInsideUnclosedMathBefore(b *editor.Buffer, lineIdx int) bool {
 }
 
 func (w *WindowController) wrapSelection(prefix, suffix, placeholder string) {
+	if tab := w.activeTab(); tab != nil {
+		if cellEd, ok := canFormatTableCell(tab); ok {
+			if toggleWrapInEditor(cellEd, prefix, suffix, placeholder) {
+				w.syncActiveTableCellToHost(tab)
+			}
+			return
+		}
+	}
 	if w.Editor == nil || w.Editor.Buffer == nil {
 		return
 	}
