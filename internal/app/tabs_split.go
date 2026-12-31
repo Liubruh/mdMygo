@@ -3096,6 +3096,10 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 				}
 				if edBounds.W > 120 {
 					tab.lastViewportW = edBounds.W
+					if cfg.EnableLivePreview && w.Guard.IsHealthy("livepreview") && tab.complexMounted &&
+						quantizeViewportWidth(edBounds.W) != tab.lastDecViewportW {
+						c.AnimationFrame()
+					}
 				}
 				edBox.Children(func() {
 					edEl := editor.View(c.Key(fmt.Sprintf("md-editor-%d-%d", paneIdx, tab.ID)), tab.Editor).
@@ -3762,6 +3766,13 @@ func (w *WindowController) syncVisiblePanesEditorConfig(theme *ui.Theme, spec th
 	}
 }
 
+func quantizeViewportWidth(w float32) float32 {
+	if w > 120 {
+		return float32(int(w) / 8 * 8)
+	}
+	return 0
+}
+
 func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, spec themes.Spec, cfg config.Config, topSpacer float32) {
 	if tab == nil || tab.IsPDF || tab.Editor == nil || tab.Editor.Buffer == nil {
 		return
@@ -3851,10 +3862,7 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 		}
 	}
 
-	viewportW := float32(0)
-	if tab.lastViewportW > 120 {
-		viewportW = float32(int(tab.lastViewportW) / 16 * 16)
-	}
+	viewportW := quantizeViewportWidth(tab.lastViewportW)
 
 	sourceLineCount := tab.Editor.Buffer.LineCount()
 	nonCaretChange := liveActive != tab.lastDecEnabled || tab.complexMounted != tab.lastDecComplex ||

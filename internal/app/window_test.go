@@ -2990,3 +2990,72 @@ func TestReplacedBlockBoundaryEditingAndGuards(t *testing.T) {
 		}
 	})
 }
+
+func TestImageRescalesWhenContentMaxWidthChanges(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "diagram.png")
+	rgba := image.NewRGBA(image.Rect(0, 0, 1920, 716))
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, rgba); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	ctrl, store, _ := newTestController(t)
+	_ = store.Update(func(c *config.Config) {
+		c.EnableLivePreview = true
+		c.ShowSidebar = false
+		c.ContentMaxWidth = 1400
+	})
+	docPath := filepath.Join(dir, "doc.md")
+	src := "![diagram](diagram.png)\n\n正文"
+	if err := os.WriteFile(docPath, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.OpenFileInNewTab(docPath); err != nil {
+		t.Fatalf("failed to open %s: %v", docPath, err)
+	}
+	tab := ctrl.activeTab()
+	tester := ui.NewTester(ctrl.View, 1480, 900)
+	waitDecoded := func() {
+		t.Helper()
+		for i := 0; i < 60; i++ {
+			tester.Frame()
+			if tester.HasText("1920×716") {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for async PNG decode")
+	}
+	waitDecoded()
+	tester.Frame()
+	wideVP := tab.lastDecViewportW
+	wideCap, ok := tester.Access("1920×716")
+	if !ok {
+		t.Fatalf("expected wide caption")
+	}
+
+	// Narrow paper width via updateConfigLive without clicking or editing the document.
+	ctrl.updateConfigLive(func(c *config.Config) {
+		c.ContentMaxWidth = 600
+	})
+	for i := 0; i < 4; i++ {
+		tester.Frame()
+	}
+	narrowVP := tab.lastDecViewportW
+	narrowCap, ok := tester.Access("1920×716")
+	if !ok {
+		t.Fatalf("expected narrow caption")
+	}
+	if narrowVP >= wideVP {
+		t.Fatalf("expected lastDecViewportW to shrink when ContentMaxWidth narrowed: wide=%v narrow=%v", wideVP, narrowVP)
+	}
+	if narrowCap.Bounds.Y >= wideCap.Bounds.Y {
+		t.Fatalf("expected image height to shrink when ContentMaxWidth narrowed: wideY=%v narrowY=%v", wideCap.Bounds.Y, narrowCap.Bounds.Y)
+	}
+}

@@ -1461,3 +1461,111 @@ func TestBlockquoteExitFlushesUnsyncedEditsBeforeClosing(t *testing.T) {
 		}
 	})
 }
+
+func TestFitBlockImageClampsToPaperWidth(t *testing.T) {
+	// Plain Markdown 1920x716 image scales proportionally with availW and restores when widened.
+	w1200, h1200 := fitBlockImage(1920, 716, imageSpec{}, 1200)
+	w800, h800 := fitBlockImage(1920, 716, imageSpec{}, 800)
+	w440, h440 := fitBlockImage(1920, 716, imageSpec{}, 440)
+	if math.Abs(float64(w1200-1200)) > 0.5 || math.Abs(float64(w800-800)) > 0.5 || math.Abs(float64(w440-440)) > 0.5 {
+		t.Fatalf("expected plain image fitted to availW, got 1200->%v 800->%v 440->%v", w1200, w800, w440)
+	}
+	wantAspect := float64(716) / float64(1920)
+	if math.Abs(float64(h800)/float64(w800)-wantAspect) > 0.01 || !(h1200 > h800 && h800 > h440) {
+		t.Fatalf("expected preserved aspect ratio, got (%v,%v) (%v,%v) (%v,%v)", w1200, h1200, w800, h800, w440, h440)
+	}
+
+	// Explicit HTML width="1200" clamps down to 800 when paper narrows, and expands back to 1200 when widened.
+	exp := imageSpec{WidthPx: 1200}
+	ew800, eh800 := fitBlockImage(1920, 716, exp, 800)
+	if math.Abs(float64(ew800-800)) > 0.5 || math.Abs(float64(eh800)-800*wantAspect) > 1.0 {
+		t.Fatalf("expected explicit 1200px image clamped to 800px, got %vx%v", ew800, eh800)
+	}
+	ew1400, eh1400 := fitBlockImage(1920, 716, exp, 1400)
+	if math.Abs(float64(ew1400-1200)) > 0.5 || math.Abs(float64(eh1400)-1200*wantAspect) > 1.0 {
+		t.Fatalf("expected explicit 1200px image restored to 1200px on wide paper, got %vx%v", ew1400, eh1400)
+	}
+}
+
+func TestImageAdaptsWhenViewportNarrows(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "wide.png")
+	rgba := image.NewRGBA(image.Rect(0, 0, 1920, 716))
+	rgba.SetRGBA(10, 10, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, rgba); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	for _, tc := range []struct {
+		name string
+		md   string
+	}{
+		{name: "markdown", md: "![wide](wide.png)\n\n正文"},
+		{name: "explicit_html_width", md: `<img src="wide.png" width="1400" />` + "\n\n正文"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &editor.State{Buffer: editor.NewBuffer(tc.md)}
+			st.Select(len(tc.md), len(tc.md))
+			uiState := NewInteractiveState()
+			var assetEpoch atomic.Uint64
+			curW := float32(1100)
+			compute := func() {
+				d := Compute(st, Options{
+					BaseFontSize:  15,
+					ViewportWidth: curW,
+					BaseDir:       dir,
+					UIState:       uiState,
+					OnAssetLoaded: func() { assetEpoch.Add(1) },
+				})
+				st.SetReplacements(d.Replacements)
+				st.SetBlocks(d.Blocks)
+				st.SetLineStyles(d.LineStyles)
+			}
+			compute()
+			lastAsset := assetEpoch.Load()
+			render := func(w float32) float32 {
+				curW = w
+				compute()
+				tester := ui.NewTester(func(c *ui.Context) {
+					if a := assetEpoch.Load(); a != lastAsset {
+						lastAsset = a
+						compute()
+					}
+					editor.View(c.Key("img-adapt"), st).Fill()
+				}, int(w), 720)
+				loaded := false
+				for i := 0; i < 60; i++ {
+					tester.Frame()
+					if tester.HasText("1920×716") {
+						loaded = true
+						break
+					}
+					time.Sleep(15 * time.Millisecond)
+				}
+				if !loaded {
+					t.Fatalf("timed out waiting for async PNG decode")
+				}
+				tester.Frame()
+				capInfo, ok := tester.Access("1920×716")
+				if !ok {
+					t.Fatalf("expected resolution caption")
+				}
+				if capInfo.Bounds.X+capInfo.Bounds.W > w {
+					t.Fatalf("image caption clipped right edge at viewport %v: %+v", w, capInfo.Bounds)
+				}
+				return capInfo.Bounds.Y
+			}
+			wideY := render(1100)
+			narrowY := render(640)
+			if narrowY >= wideY {
+				t.Fatalf("expected narrower viewport (640) to scale image shorter than 1100: wideY=%v narrowY=%v", wideY, narrowY)
+			}
+		})
+	}
+}
