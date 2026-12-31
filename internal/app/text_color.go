@@ -444,27 +444,24 @@ func (w *WindowController) renderCaretTextColorPickerForTab(c *ui.Context, cfg c
 	cr, hasCaret := tab.Editor.Rect(tab.Editor.Cursor())
 	px, py := palette.AnchorCaretMenu(cr, hasCaret, popW, popH, viewW, viewH)
 
-	var pendingHex *string
 	panel := ui.Column(c.Key("caret-text-color-popover")).Absolute().Left(px).Top(py).KeepFocus()
 	picker.state.Open = picker.open
 	picker.render(c, panel, cfg.GlassEffect, func(hex string) {
-		v := hex
-		pendingHex = &v
-	})
-	if panel.PressedOutside() {
-		picker.open = false
-		picker.caretMode = false
-		picker.state.Reset()
-		c.AnimationFrame()
-		return
-	}
-	if pendingHex != nil {
-		hex := *pendingHex
+		if !picker.open || !picker.caretMode || picker.tabID != tab.ID {
+			return
+		}
 		picker.open = false
 		picker.caretMode = false
 		picker.state.Reset()
 		w.applyTypingTextColor(tab, hex)
 		c.AnimationFrame()
+	})
+	if picker.open && panel.PressedOutside() {
+		picker.open = false
+		picker.caretMode = false
+		picker.state.Reset()
+		c.AnimationFrame()
+		return
 	}
 }
 

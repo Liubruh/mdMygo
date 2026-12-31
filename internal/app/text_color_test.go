@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Liubruh/mdMygo/internal/colorpicker"
 	"github.com/Liubruh/mdMygo/internal/config"
 	"github.com/Liubruh/mdMygo/internal/i18n"
 	"github.com/egoist/mygo/ui"
@@ -721,5 +723,101 @@ func TestToggleInlineFormatIgnoredInSubEditor(t *testing.T) {
 	ctrl.toggleInlineFormat(tab, "**")
 	if tab.Editor.Buffer.String() != "main text" || tab.typingStyleArmed {
 		t.Fatalf("expected toggleInlineFormat to ignore active sub-editor, got %q armed=%v", tab.Editor.Buffer.String(), tab.typingStyleArmed)
+	}
+}
+
+func TestSlashColorRosettePickerCommitsAndDoesNotReopen(t *testing.T) {
+	prevLang := i18n.Current()
+	i18n.Set(string(i18n.ZH))
+	defer i18n.Set(string(prevLang))
+
+	colorpicker.SetActiveRosette(&colorpicker.RosetteSpec{
+		PluginID:    "cozy-color-picker",
+		GlowRing:    true,
+		Diameter:    212,
+		OuterRing:   []ui.Color{ui.Hex("#FF5B4A"), ui.Hex("#3B9EFF")},
+		InnerRing:   []ui.Color{ui.Hex("#E8E3E1")},
+		CenterColor: ui.Hex("#EF4444"),
+	})
+	defer colorpicker.SetActiveRosette(nil)
+
+	ctrl, _, _ := newTestController(t)
+	ctrl.updateConfig(func(c *config.Config) {
+		c.EnableLivePreview = true
+		c.GlassEffect = false
+	})
+	tab := ctrl.activeTab()
+	ctrl.replaceTabContent(tab, "", "slash-rosette.md")
+	tab.Editor.Select(0, 0)
+
+	view := ui.NewTester(ctrl.View, 1000, 680)
+	frame := func() { view.Frame(); view.Frame() }
+	frame()
+
+	// Part 1: /color + Enter opens rosette picker; clicking center petal commits #EF4444,
+	// closes the picker without reopening on subsequent frames, and keeps editor focus.
+	view.Type("/color")
+	frame()
+	view.Key(0, ui.KeyEnter)
+	frame()
+	view.Advance(400 * time.Millisecond)
+	view.Frame()
+	if !ctrl.textColorPicker.open || !ctrl.textColorPicker.caretMode {
+		t.Fatalf("expected caret rosette picker open after /color Enter, open=%v caretMode=%v", ctrl.textColorPicker.open, ctrl.textColorPicker.caretMode)
+	}
+	wheel, ok := view.Access("花瓣色盘")
+	if !ok || wheel.Bounds.W <= 0 || wheel.Bounds.H <= 0 {
+		t.Fatalf("expected rosette wheel bounds visible, ok=%v info=%+v", ok, wheel)
+	}
+	cx := wheel.Bounds.X + wheel.Bounds.W*0.5
+	cy := wheel.Bounds.Y + wheel.Bounds.H*0.5
+	view.Move(cx, cy)
+	view.Frame()
+	view.Press(cx, cy)
+	view.Release(cx, cy)
+	frame()
+	frame()
+	if ctrl.textColorPicker.open || ctrl.textColorPicker.caretMode {
+		t.Fatalf("expected rosette picker closed and not reopened after commit, open=%v caretMode=%v", ctrl.textColorPicker.open, ctrl.textColorPicker.caretMode)
+	}
+	if !tab.typingStyleArmed || tab.typingStyle.Color != "#EF4444" {
+		t.Fatalf("expected armed color #EF4444 after rosette commit, armed=%v style=%+v", tab.typingStyleArmed, tab.typingStyle)
+	}
+	view.Type("hi")
+	frame()
+	if got := tab.Editor.Buffer.String(); got != `<span style="color:#EF4444">hi</span>` {
+		t.Fatalf("expected typed text colored with #EF4444 without refocusing, got %q", got)
+	}
+
+	// Part 2: mouse-clicking "文字颜色" in /color slash menu opens DiceUI caret picker,
+	// keeps it open on the next frame, and clicking "红色" commits and keeps focus.
+	colorpicker.SetActiveRosette(nil)
+	ctrl.replaceTabContent(tab, "", "slash-dice.md")
+	tab.Editor.Select(0, 0)
+	frame()
+	view.Type("/color")
+	frame()
+	if err := view.Click("文字颜色"); err != nil {
+		t.Fatalf("click 文字颜色 in slash menu: %v", err)
+	}
+	frame()
+	frame()
+	if !ctrl.textColorPicker.open || !ctrl.textColorPicker.caretMode {
+		t.Fatalf("expected DiceUI caret picker to remain open after clicking 文字颜色, open=%v caretMode=%v", ctrl.textColorPicker.open, ctrl.textColorPicker.caretMode)
+	}
+	if err := view.Click("红色"); err != nil {
+		t.Fatalf("click 红色 swatch: %v", err)
+	}
+	frame()
+	if ctrl.textColorPicker.open || ctrl.textColorPicker.caretMode {
+		t.Fatalf("expected DiceUI caret picker closed after swatch click, open=%v caretMode=%v", ctrl.textColorPicker.open, ctrl.textColorPicker.caretMode)
+	}
+	if !tab.typingStyleArmed || tab.typingStyle.Color != "#EF4444" {
+		t.Fatalf("expected armed color #EF4444 after swatch click, armed=%v style=%+v", tab.typingStyleArmed, tab.typingStyle)
+	}
+	view.Type("ok")
+	frame()
+	if got := tab.Editor.Buffer.String(); got != `<span style="color:#EF4444">ok</span>` {
+		t.Fatalf("expected typed text colored with #EF4444 after DiceUI swatch click, got %q", got)
 	}
 }
