@@ -617,6 +617,10 @@ func blockquoteBlock(
 									uiState.QuoteNeedFocus = true
 									return false
 								}
+								if HandleSubEditorInlineKeys(ed, ev, true, flushQuote) {
+									c.AnimationFrame()
+									return true
+								}
 								if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
 									flushQuote()
 									uiState.CloseQuoteEditor()
@@ -926,6 +930,10 @@ func githubAlertBlock(
 									CollapseMainEditorSelection(st, uiState)
 									uiState.AlertNeedFocus = true
 									return false
+								}
+								if HandleSubEditorInlineKeys(ed, ev, true, flushAlert) {
+									c.AnimationFrame()
+									return true
 								}
 								if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape {
 									flushAlert()

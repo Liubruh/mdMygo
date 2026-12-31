@@ -1896,10 +1896,24 @@ func TestClickingInlineCodeOnWrappedLineNoMathBlockTwitch(t *testing.T) {
 	}
 	tab.Editor.Select(targetIdx+3, targetIdx+3)
 
-	// 第 1 帧与第 2 帧之间公式块 Y 坐标必须完全稳定（不先上跳再回落抽动）
+	// 第 1 帧与第 2 帧之间公式块 Y 坐标必须完全稳定，且行内反引号始终保持隐藏
 	tester.Frame()
-	if replAfter := len(tab.Editor.Replacements()); replAfter >= replBefore {
-		t.Fatalf("expected clicking inline code to reveal backticks (reduce replacements from %d, got %d)", replBefore, replAfter)
+	if replAfter := len(tab.Editor.Replacements()); replAfter != replBefore {
+		t.Fatalf("expected inline code backticks to stay hidden (replacements %d, got %d)", replBefore, replAfter)
+	}
+	targetOpen := strings.LastIndex(src[:targetIdx], "`")
+	targetClose := targetIdx + strings.IndexByte(src[targetIdx:], '`')
+	openH, closeH := false, false
+	for _, r := range tab.Editor.Replacements() {
+		if r.Start == targetOpen && r.End == targetOpen+1 && r.Text == "" && r.Content == nil {
+			openH = true
+		}
+		if r.Start == targetClose && r.End == targetClose+1 && r.Text == "" && r.Content == nil {
+			closeH = true
+		}
+	}
+	if !openH || !closeH {
+		t.Fatalf("expected target inline code backticks hidden with empty Text and nil Content (open=%v close=%v)", openH, closeH)
 	}
 	mathY1, ok1 := findMathY()
 	tester.Frame()
@@ -1958,30 +1972,34 @@ func TestClickingInsideInlineCodeDoesNotFlickerOrCollapse(t *testing.T) {
 	pos2 := strings.Index(src, "max_downloads") + 3
 
 	backticksHidden := func() bool {
+		openH, closeH := false, false
 		for _, r := range tab.Editor.Replacements() {
-			if (r.Start == openBt && r.End == openBt+1) || (r.Start == closeBt && r.End == closeBt+1) {
-				return true
+			if r.Start == openBt && r.End == openBt+1 && r.Text == "" && r.Content == nil {
+				openH = true
+			}
+			if r.Start == closeBt && r.End == closeBt+1 && r.Text == "" && r.Content == nil {
+				closeH = true
 			}
 		}
-		return false
+		return openH && closeH
 	}
 
-	// 1. 先点入行内代码的第一处位置：反引号应处于展开显示状态
+	// 1. 先点入行内代码的第一处位置：即时渲染模式下反引号始终保持隐藏
 	tab.Editor.Select(pos1, pos1)
 	tester.Frame()
-	if backticksHidden() {
-		t.Fatalf("expected opening/closing backticks to be revealed at initial caret position")
+	if !backticksHidden() {
+		t.Fatalf("expected opening/closing backticks to stay hidden at initial caret position")
 	}
 
-	// 2. 在同一段 `...` 内按下鼠标点向另一位置，松手前/松手后反引号均不得先折叠再展开闪烁
+	// 2. 在同一段 `...` 内按下鼠标点向另一位置，松手前/松手后反引号均稳定保持隐藏
 	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: 260, Y: 90})
 	tab.Editor.Select(pos2, pos2)
 	tester.Frame()
 	if !tab.pointerSelecting {
 		t.Fatalf("expected pointerSelecting armed on pointer down")
 	}
-	if backticksHidden() {
-		t.Fatalf("backticks collapsed/flickered on pointer down when clicking another position inside the same inline code span")
+	if !backticksHidden() {
+		t.Fatalf("expected backticks to stay hidden on pointer down inside inline code span")
 	}
 
 	ctrl.handleTabInput(tab, ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: 260, Y: 90})
@@ -1989,8 +2007,8 @@ func TestClickingInsideInlineCodeDoesNotFlickerOrCollapse(t *testing.T) {
 	if tab.pointerSelecting {
 		t.Fatalf("expected pointerSelecting cleared on pointer up")
 	}
-	if backticksHidden() {
-		t.Fatalf("expected backticks to remain revealed after pointer up inside the same inline code span")
+	if !backticksHidden() {
+		t.Fatalf("expected backticks to stay hidden after pointer up inside the same inline code span")
 	}
 }
 
@@ -2251,10 +2269,17 @@ func TestClickOutOfQuoteEditorOntoFollowingLineReleasesSuppressReveal(t *testing
 	if tab.lastDecSuppressReveal {
 		t.Fatalf("expected lastDecSuppressReveal cleared after PointerUp on inline code")
 	}
+	openHidden, closeHidden := false, false
 	for _, r := range tab.Editor.Replacements() {
-		if (r.Start == tailOpen && r.End == tailOpen+1) || (r.Start == tailClose && r.End == tailClose+1) {
-			t.Fatalf("expected backticks around `tail` revealed after PointerUp, found hidden replacement %+v", r)
+		if r.Start == tailOpen && r.End == tailOpen+1 && r.Text == "" && r.Content == nil {
+			openHidden = true
 		}
+		if r.Start == tailClose && r.End == tailClose+1 && r.Text == "" && r.Content == nil {
+			closeHidden = true
+		}
+	}
+	if !openHidden || !closeHidden {
+		t.Fatalf("expected backticks around `tail` to stay hidden after PointerUp (open=%v close=%v)", openHidden, closeHidden)
 	}
 }
 

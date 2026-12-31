@@ -140,6 +140,16 @@ type EditorTab struct {
 	sbDragging             bool
 	sbDragThumbStart       float32
 	sbDragAccumY           float32
+
+	// 待输入行内样式（Notion 风格：无选区先选色/加粗再打字，回车/点击/Esc 自动退出）
+	typingStyle             livepreview.InlineStyle
+	typingStyleArmed        bool
+	typingStyleOff          int
+	typingStyleVer          uint64
+	typingStyleBufLen       int
+	typingStyleLinePrefix   string
+	typingStyleComposeStart int
+	typingStyleComposeEnd   int
 }
 
 // EditorPane 表示一个独立的编辑窗格（每个分屏窗格可独立维护自己的多标签页列表）。
@@ -231,6 +241,11 @@ func (w *WindowController) syncActivePointers() {
 		if w.AI.open && w.AI.target.tab != tab {
 			w.CloseAIInline()
 		}
+		if w.textColorPicker.open {
+			w.textColorPicker.open = false
+			w.textColorPicker.caretMode = false
+			w.textColorPicker.state.Reset()
+		}
 		w.ScheduleMemoryReclaim(false)
 	}
 	w.lastActiveTab = tab
@@ -317,6 +332,12 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 		tab.restoreScrollFrames = 0
 	}
 	if ev.Kind == ui.InputPointerDown {
+		w.clearTypingStyle(tab)
+		if w.textColorPicker.caretMode {
+			w.textColorPicker.open = false
+			w.textColorPicker.caretMode = false
+			w.textColorPicker.state.Reset()
+		}
 		tab.restoreScrollFrames = 0
 		w.findScrollConverge = 0
 		if idx := w.paneIndexOfTab(tab); idx >= 0 && w.ActivePane != idx {
@@ -441,6 +462,22 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 	if tab.Editor.ReadOnly {
 		return false
 	}
+	// Clear armed typing style before paste/undo/redo/cut/selectAll can return early (e.g. image paste).
+	if ev.Kind == ui.InputCommand {
+		switch ev.Text {
+		case "undo", "redo", "paste", "pasteAndMatchStyle", "cut", "selectAll":
+			w.clearTypingStyle(tab)
+		}
+	}
+	if ev.Kind == ui.InputKeyDown && ev.Mods == ui.Shift && (ev.Key == ui.KeyInsert || ev.Key == ui.KeyDelete) {
+		w.clearTypingStyle(tab)
+	}
+	if ev.Kind == ui.InputKeyDown && ev.Mods&(ui.Ctrl|ui.Cmd) != 0 && ev.Mods&ui.Alt == 0 {
+		switch ev.Key {
+		case ui.KeyZ, ui.KeyY, ui.KeyV, ui.KeyX, ui.KeyA:
+			w.clearTypingStyle(tab)
+		}
+	}
 	// 0.5 快捷键 Ctrl+V / Ctrl+Shift+V / 系统粘贴命令：优先识别剪贴板截图并保存插入
 	if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyV && (ev.Mods&(ui.Ctrl|ui.Cmd)) != 0 && (ev.Mods&ui.Alt) == 0 {
 		if (ev.Mods & ui.Shift) != 0 {
@@ -560,10 +597,78 @@ func (w *WindowController) handleTabInput(tab *EditorTab, ev ui.InputEvent) bool
 	if ev.Kind == ui.InputKeyDown && ev.Mods == 0 && (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) && w.deleteListRows(tab) {
 		return true
 	}
+	// 1.95 即时渲染模式下保护隐藏的行内样式与颜色标签边界（Backspace/Delete 不误伤标签、删空自动清理空标签）
+	if w.currentConfig().EnableLivePreview && canChangeTextColor(tab) {
+		if ev.Kind == ui.InputCommand && ev.Text == "delete" {
+			if livepreview.DeleteInlineBoundary(tab.Editor, false) {
+				w.syncTabBufferToHost(tab)
+				if tab.typingStyleArmed {
+					w.markTypingStyleSynced(tab, -1, 0)
+				}
+				return true
+			}
+		}
+		if ev.Kind == ui.InputKeyDown && ev.Mods == 0 {
+			switch ev.Key {
+			case ui.KeyBackspace, ui.KeyDelete:
+				if livepreview.DeleteInlineBoundary(tab.Editor, ev.Key == ui.KeyDelete) {
+					w.syncTabBufferToHost(tab)
+					if tab.typingStyleArmed {
+						w.markTypingStyleSynced(tab, -1, 0)
+					}
+					return true
+				}
+			case ui.KeyRight:
+				sels := tab.Editor.Selections()
+				if len(sels) == 1 {
+					if sels[0].Start() != sels[0].End() {
+						if tab.typingStyleArmed && tab.typingStyleVer == tab.Editor.Buffer.Version() && tab.typingStyleOff == sels[0].End() {
+							// Keep armed so pressing → after coloring a selection continues that color.
+						}
+					} else if tab.typingStyleArmed {
+						if livepreview.StepOutInlineEnd(tab.Editor) {
+							w.clearTypingStyle(tab)
+							return true
+						}
+					}
+				}
+			case ui.KeyLeft, ui.KeyUp, ui.KeyDown:
+				w.clearTypingStyle(tab)
+			case ui.KeyEscape:
+				if tab.typingStyleArmed && !w.Palette.Open && !w.Settings.Open && !w.Finding &&
+					!w.WorkspaceSearchOpen && !w.QuickFinderOpen && !(w.textColorPicker.open && w.textColorPicker.tabID == tab.ID) {
+					livepreview.StepOutInlineEnd(tab.Editor)
+					w.clearTypingStyle(tab)
+					return true
+				}
+			}
+		}
+		if ev.Kind == ui.InputText && ev.Text != "" && ev.Text != "/" && ev.Text != "\\" {
+			w.syncArmedTypingStyleOnBufferChange(tab)
+			if _, inSlash := detectActiveSlashQuery(tab); !inSlash {
+				if _, inWiki := detectActiveWikiLinkQuery(tab); !inWiki {
+					if style, armed := w.effectiveTypingStyle(tab); armed {
+						if livepreview.InsertStyledText(tab.Editor, ev.Text, style) {
+							w.syncTabBufferToHost(tab)
+							w.markTypingStyleSynced(tab, -1, 0)
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
 	// 2. Markdown 无序列表 / 有序列表 / 任务清单 / 引用块：回车自动续行与空项退出
 	if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEnter && ev.Mods == 0 {
+		w.clearTypingStyle(tab)
 		if w.handleMarkdownListEnter(tab) {
 			return true
+		}
+		if w.currentConfig().EnableLivePreview && canChangeTextColor(tab) {
+			if livepreview.PrepareEnterInInlineWrappers(tab.Editor) {
+				w.syncTabBufferToHost(tab)
+				return true
+			}
 		}
 	}
 	// 3. 列表行按 Tab / Shift+Tab 自动缩进/反缩进（支持嵌套子列表）
@@ -916,10 +1021,22 @@ func (w *WindowController) handleMarkdownListEnter(tab *EditorTab) bool {
 		return true
 	}
 
-	insert := "\n" + nextPrefix
+	editStart, editEnd := off, off
+	var inlineClose, midWS, inlineReopen string
+	if w.currentConfig().EnableLivePreview && canChangeTextColor(tab) {
+		if es, ee, cMarks, mw, rMarks, ok := livepreview.InlineEnterSplitAt(tab.Editor); ok {
+			editStart, editEnd = es, ee
+			inlineClose, midWS, inlineReopen = cMarks, mw, rMarks
+		} else {
+			editStart = tab.Editor.Selection().Head
+			editEnd = editStart
+		}
+	}
+	insert := inlineClose + midWS + "\n" + nextPrefix + inlineReopen
 	b.Transact(func() {
-		b.Edit(editor.Edit{Start: off, End: off, Text: insert})
-		caret := off + len(insert)
+		b.Edit(editor.Edit{Start: editStart, End: editEnd, Text: insert})
+		// Keep caret before inlineReopen so typing on the new line starts in default style.
+		caret := editStart + len(inlineClose) + len(midWS) + 1 + len(nextPrefix)
 		tab.Editor.Select(caret, caret)
 		renumberList(b, pos.Line+1, w.currentConfig().TabWidth, item)
 	})
@@ -3247,7 +3364,20 @@ func (w *WindowController) renderPaperEditorForTab(c *ui.Context, cfg config.Con
 						}
 						w.renderSlashMenuForTab(c, cfg, tab, edBounds.W, edBounds.H)
 						w.renderWikiLinkMenuForTab(c, cfg, tab, edBounds.W, edBounds.H)
+						w.renderCaretTextColorPickerForTab(c, cfg, tab, edBounds.W, edBounds.H)
 						w.renderSelectionAnnotationBarForTab(c, cfg, tab, edBounds.W, edBounds.H, floatMinTop)
+						if cfg.EnableLivePreview && tab.typingStyleArmed && tab.typingStyle.Color != "" && canChangeTextColor(tab) &&
+							tab.typingStyleVer == tab.Editor.Buffer.Version() && tab.typingStyleOff == tab.Editor.Cursor() {
+							if cr, ok := tab.Editor.Rect(tab.Editor.Cursor()); ok && cr.H > 0 {
+								accent := ui.Hex(tab.typingStyle.Color)
+								ui.Box(c.Key(fmt.Sprintf("typing-color-bar-%d-%d", paneIdx, tab.ID))).
+									Absolute().Fill().PassThrough().DrawOver(func(p *ui.Painter, r ui.Rect) {
+									barX := r.X + cr.X - 3
+									barY := r.Y + cr.Y + cr.H - 1
+									p.Fill(ui.Rect{X: barX, Y: barY, W: 7, H: 2.5}, accent, 1.2)
+								})
+							}
+						}
 						w.Guard.RenderUI(c, "ai", func() {
 							w.renderAIInlinePopoverForTab(c, cfg, tab, edBounds.W, edBounds.H, floatMinTop)
 						})
@@ -3793,6 +3923,9 @@ func (w *WindowController) syncTabEditorConfig(tab *EditorTab, theme *ui.Theme, 
 	docPath := ""
 	if tab.Host != nil {
 		docPath = tab.Host.State().Path
+	}
+	if liveActive {
+		w.syncArmedTypingStyleOnBufferChange(tab)
 	}
 	ver := tab.Editor.Buffer.Version()
 	caretKey := caretSignatureOf(tab.Editor)
